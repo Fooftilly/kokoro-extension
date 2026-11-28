@@ -110,8 +110,9 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
     });
 
     test('cold-start cancel never reaches native synthesize after initialize', async () => {
-        // MediaPipe initialize() can take a long time after idle release. Cancel
-        // during that window must not start native synthesis once init finishes.
+        // MediaPipe-only eager initialize() can take a long time after idle
+        // release. Cancel during that window must not start native synthesis
+        // once init finishes. ONNX keeps dictionary-first init inside synthesize.
         const finishInit = deferred();
         let nativeCalls = 0;
         provider.initialize.mockImplementationOnce(() => finishInit.promise);

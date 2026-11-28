@@ -89,11 +89,11 @@ describe('AudioManager', () => {
     });
 
     test('ONNX missing data or dictionary fails closed without server fallback', async () => {
+        const initialize = jest.fn(async () => {});
         const synthesize = jest.fn().mockRejectedValue(new Error(
             'English dictionary missing; use model manager to install it.'));
         OnnxKokoroProvider.mockImplementation(() => ({
-            initialize: jest.fn(async () => {}),
-            synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
+            initialize, synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn();
         browser.storage.local.get.mockResolvedValue({
@@ -105,6 +105,9 @@ describe('AudioManager', () => {
             await expect(audioManager.getAudio(0)).rejects.toThrow(/English dictionary missing/);
             await expect(audioManager.getAudio(0)).rejects.toThrow(/English dictionary missing/);
             expect(synthesize).toHaveBeenCalledTimes(2); // User can retry after repair.
+            // #179: AudioManager must not eagerly initialize ONNX before
+            // dictionary / text preflight inside synthesize.
+            expect(initialize).not.toHaveBeenCalled();
             expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
             expect(URL.createObjectURL).not.toHaveBeenCalled();
         } finally {
