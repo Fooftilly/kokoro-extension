@@ -178,6 +178,9 @@ if (window.nlp) {
 }
 
 closeBtn.addEventListener('click', () => {
+    // Stop scoped export before the host hides/pauses the player. Already-
+    // accepted browser downloads keep their leases until onChanged.
+    abortActiveExport('session');
     postToHostPage('CLOSE_KOKORO_PLAYER');
 });
 
@@ -246,7 +249,14 @@ if (dragHandle) {
 // Keep the source audio blob pinned until the browser reports a terminal
 // download state. downloads.download() resolves when the download starts, not
 // when the browser finishes reading the blob URL.
-async function downloadPinnedSentence(url, filename, release) {
+/**
+ * Start a browser download and release the lease on terminal state.
+ * When `awaitTerminal` is true (multi-part export), the promise settles only
+ * after `complete` or `interrupted` — interruptions reject so later parts stop.
+ */
+async function downloadPinnedSentence(url, filename, release, {
+    awaitTerminal = false,
+} = {}) {
     const events = browser.downloads.onChanged;
     if (!events?.addListener || !events?.removeListener) {
         // Older/mocked browser API: release at the only available completion
@@ -259,27 +269,45 @@ async function downloadPinnedSentence(url, filename, release) {
     }
     let downloadId = null;
     let finished = false;
-    const earlyTerminals = new Set();
-    const finish = () => {
-        if (finished) return;
-        finished = true;
-        events.removeListener(onChanged);
-        release();
-    };
-    const onChanged = delta => {
-        if (!['complete', 'interrupted'].includes(delta.state?.current)) return;
-        if (downloadId === null) earlyTerminals.add(delta.id);
-        else if (delta.id === downloadId) finish();
-    };
-    try {
+    const earlyTerminals = new Map();
+    return new Promise((resolve, reject) => {
+        const finish = (state) => {
+            if (finished) return;
+            finished = true;
+            events.removeListener(onChanged);
+            release();
+            if (state === 'interrupted') {
+                reject(new Error('Download interrupted'));
+                return;
+            }
+            resolve(downloadId);
+        };
+        const onChanged = delta => {
+            const state = delta.state?.current;
+            if (state !== 'complete' && state !== 'interrupted') return;
+            if (downloadId === null) earlyTerminals.set(delta.id, state);
+            else if (delta.id === downloadId) finish(state);
+        };
         events.addListener(onChanged);
-        downloadId = await browser.downloads.download({ url, filename, saveAs: true });
-        if (earlyTerminals.has(downloadId)) finish();
-        return downloadId;
-    } catch (error) {
-        finish();
-        throw error;
-    }
+        void browser.downloads.download({ url, filename, saveAs: true }).then((id) => {
+            downloadId = id;
+            if (earlyTerminals.has(downloadId)) {
+                finish(earlyTerminals.get(downloadId));
+                return;
+            }
+            if (!awaitTerminal) {
+                // Single-shot Save: resolve when the browser accepts the download;
+                // lease still releases on the later terminal onChanged event.
+                resolve(downloadId);
+            }
+        }, (error) => {
+            if (finished) return;
+            finished = true;
+            events.removeListener(onChanged);
+            release();
+            reject(error);
+        });
+    });
 }
 
 function exportSourceKind() {
@@ -372,7 +400,11 @@ async function downloadExportBlob(blob, filename, release) {
         release?.();
     };
     try {
-        await downloadPinnedSentence(url, filename, releaseBoth);
+        // Multi-part export must wait for complete/interrupted so a failed
+        // part cannot report success or start synthesizing the next part.
+        await downloadPinnedSentence(url, filename, releaseBoth, {
+            awaitTerminal: true,
+        });
     } catch (error) {
         releaseBoth();
         throw error;
@@ -624,6 +656,9 @@ window.addEventListener('message', (event) => {
     } else if (event.source === window.parent && event.origin === window.location.origin &&
         event.data === 'PAUSE_KOKORO_PLAYER') {
         readerPauseRequested = true;
+        // Reader Close sends PAUSE (iframe stays loaded). Stop scoped export so
+        // synthesis / Save As dialogs cannot continue behind the document picker.
+        abortActiveExport('session');
         // Invalidate an in-flight getAudio so a delayed result cannot start playing.
         navigationRequestId++;
         pause();
