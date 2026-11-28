@@ -541,9 +541,15 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
 const ttsFetchControllers = new Map();
 
 function cancelTtsFetch(requestId) {
+    if (requestId == null) return { success: true };
     const controller = ttsFetchControllers.get(requestId);
     if (controller) {
         try { controller.abort(); } catch (_) { /* ignore */ }
+        // Only drop the matching controller — never delete a replacement that
+        // another player may have registered under a colliding key.
+        if (ttsFetchControllers.get(requestId) === controller) {
+            ttsFetchControllers.delete(requestId);
+        }
     }
     return { success: true };
 }
@@ -567,6 +573,13 @@ async function fetchTtsAudio(request) {
     const fetchController = new AbortController();
     const requestId = request.requestId;
     if (requestId != null) {
+        // Refuse to overwrite another in-flight controller under the same key.
+        if (ttsFetchControllers.has(requestId)) {
+            return {
+                success: false,
+                error: 'Duplicate TTS request id',
+            };
+        }
         ttsFetchControllers.set(requestId, fetchController);
     }
     try {
@@ -607,7 +620,10 @@ async function fetchTtsAudio(request) {
         console.error("Background fetch failed:", e);
         return { success: false, error: e.message };
     } finally {
-        if (requestId != null) ttsFetchControllers.delete(requestId);
+        if (requestId != null &&
+            ttsFetchControllers.get(requestId) === fetchController) {
+            ttsFetchControllers.delete(requestId);
+        }
     }
 }
 

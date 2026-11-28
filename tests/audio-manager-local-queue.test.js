@@ -108,6 +108,37 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
         expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
     });
 
+    test('export cancelPendingSynthesis joins cancel into the local inference lane', async () => {
+        const firstAudio = deferred();
+        const started = deferred();
+        const finishCancellation = deferred();
+        provider.synthesize.mockImplementationOnce(() => {
+            started.resolve();
+            return firstAudio.promise;
+        }).mockResolvedValueOnce(pcm());
+        provider.cancel.mockImplementationOnce(() => finishCancellation.promise);
+
+        manager.setSentences([{ text: 'export owned' }, { text: 'next play' }]);
+        const first = manager.getAudio(0);
+        await started.promise;
+        const entry = manager.audioCache.get(0);
+        expect(entry.executing).toBe(true);
+        manager.cancelPendingSynthesis(entry);
+        manager.evictAudio(0, entry);
+
+        // Synth settles before cancel finishes — next getAudio must still wait.
+        firstAudio.resolve(pcm());
+        await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+        const second = manager.getAudio(1);
+        await nextTick();
+        expect(provider.cancel).toHaveBeenCalledTimes(1);
+        expect(provider.synthesize).toHaveBeenCalledTimes(1);
+
+        finishCancellation.resolve();
+        await expect(second).resolves.toBe('blob:next');
+        expect(provider.synthesize).toHaveBeenCalledTimes(2);
+    });
+
     test('failed cancellation is logged and cannot poison the local queue', async () => {
         const firstAudio = deferred();
         const started = deferred();

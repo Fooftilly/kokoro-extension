@@ -52,8 +52,19 @@ function arrayBufferView(bytes) {
 const MPEG1_L3_BITRATE_KBPS = Object.freeze([
     0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
 ]);
-/** MPEG-1 sample rates (Hz); index 3 = reserved. */
-const MPEG1_SAMPLE_RATE_HZ = Object.freeze([44100, 48000, 32000]);
+/** MPEG-2 / MPEG-2.5 Layer III bitrate table (kbps). */
+const MPEG2_L3_BITRATE_KBPS = Object.freeze([
+    0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160,
+]);
+/** Sample rates (Hz) by MPEG version; index 3 = reserved. */
+const MPEG_SAMPLE_RATE_HZ = Object.freeze({
+    // versionBits 3 = MPEG-1
+    3: Object.freeze([44100, 48000, 32000]),
+    // versionBits 2 = MPEG-2 (includes Kokoro FastAPI 24 kHz)
+    2: Object.freeze([22050, 24000, 16000]),
+    // versionBits 0 = MPEG-2.5
+    0: Object.freeze([11025, 12000, 8000]),
+});
 
 /**
  * ID3v2 tag byte length including the 10-byte header (and optional footer).
@@ -75,34 +86,41 @@ function id3v2TagLength(u8) {
 }
 
 /**
- * Byte length of one MPEG-1 Layer III frame starting at `offset`, or -1.
- * Requires a complete frame (header + payload) to be present in `u8`.
+ * Byte length of one MPEG Layer III frame starting at `offset`, or -1.
+ * Accepts MPEG-1 / MPEG-2 / MPEG-2.5 Layer III with a complete frame payload.
+ * Kokoro-FastAPI emits 24 kHz audio as MPEG-2 Layer III.
  */
-function mpeg1Layer3FrameLength(u8, offset) {
+function mpegLayer3FrameLength(u8, offset) {
     if (offset + 4 > u8.length) return -1;
     if (u8[offset] !== 0xFF || (u8[offset + 1] & 0xE0) !== 0xE0) return -1;
     const b1 = u8[offset + 1];
     const b2 = u8[offset + 2];
     const versionBits = (b1 >> 3) & 0x3;
     const layerBits = (b1 >> 1) & 0x3;
-    // Only MPEG-1 (3) Layer III (1). Reject MPEG-2/2.5 and Layers I/II.
-    if (versionBits !== 3 || layerBits !== 1) return -1;
+    // Layer III only. versionBits 1 is reserved.
+    if (layerBits !== 1 || versionBits === 1) return -1;
     const bitrateIdx = (b2 >> 4) & 0xf;
     const sampleIdx = (b2 >> 2) & 0x3;
     const padding = (b2 >> 1) & 0x1;
     if (bitrateIdx === 0 || bitrateIdx === 15 || sampleIdx === 3) return -1;
-    const bitrate = MPEG1_L3_BITRATE_KBPS[bitrateIdx] * 1000;
-    const sampleRate = MPEG1_SAMPLE_RATE_HZ[sampleIdx];
-    // MPEG-1 Layer III: frame_length = floor(144 * bitrate / sampleRate) + padding
-    const frameLen = Math.floor((144 * bitrate) / sampleRate) + padding;
+    const rates = MPEG_SAMPLE_RATE_HZ[versionBits];
+    if (!rates) return -1;
+    const bitrateKbps = versionBits === 3
+        ? MPEG1_L3_BITRATE_KBPS[bitrateIdx]
+        : MPEG2_L3_BITRATE_KBPS[bitrateIdx];
+    if (!bitrateKbps) return -1;
+    const sampleRate = rates[sampleIdx];
+    // MPEG-1 Layer III uses 144; MPEG-2/2.5 Layer III uses 72.
+    const coeff = versionBits === 3 ? 144 : 72;
+    const frameLen = Math.floor((coeff * bitrateKbps * 1000) / sampleRate) + padding;
     if (frameLen < 4 || offset + frameLen > u8.length) return -1;
     return frameLen;
 }
 
 /**
- * True when bytes contain a valid MPEG-1 Layer III audio frame, optionally
- * preceded by a well-bounded ID3v2 tag. Rejects metadata-only payloads,
- * truncated frames, free/bad bitrate, and non-Layer-III sync words.
+ * True when bytes contain a valid MPEG Layer III audio frame (MPEG-1/2/2.5),
+ * optionally preceded by a well-bounded ID3v2 tag. Rejects metadata-only
+ * payloads, truncated frames, free/bad bitrate, and non-Layer-III sync words.
  */
 export function looksLikeMp3(bytes) {
     const u8 = asUint8(bytes);
@@ -112,7 +130,7 @@ export function looksLikeMp3(bytes) {
         if (tagLen < 0) return false;
         offset = tagLen;
     }
-    return mpeg1Layer3FrameLength(u8, offset) > 0;
+    return mpegLayer3FrameLength(u8, offset) > 0;
 }
 
 /**

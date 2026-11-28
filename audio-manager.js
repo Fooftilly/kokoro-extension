@@ -25,6 +25,19 @@ export function fingerprintAudioSettings(data) {
     }).join('\0');
 }
 
+// Extension-page-wide sequence so two AudioManager instances never mint the
+// same FETCH_TTS_AUDIO token (background cancel map is process-global).
+let remoteRequestSeq = 0;
+
+/** Globally unique request token for abortable FastAPI fetches. */
+export function allocateRemoteRequestId() {
+    remoteRequestSeq += 1;
+    const rand = typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : Math.random().toString(36).slice(2) + Date.now().toString(36);
+    return 'tts-' + remoteRequestSeq + '-' + rand;
+}
+
 export class AudioManager {
     constructor({ localProviderIdleMs = 5 * 60 * 1000 } = {}) {
         if (!Number.isInteger(localProviderIdleMs) || localProviderIdleMs < 1 ||
@@ -49,9 +62,6 @@ export class AudioManager {
         this.localActivityRevision = 0;
         this.objectUrls = new Set();
         this.generation = 0;
-        // Monotonic id for background FETCH_TTS_AUDIO so export cancel can
-        // abort a hung HTTP request without cloning AbortSignal across MV3.
-        this.nextRemoteRequestId = 1;
         // Provider/voice/endpoint snapshot for this loaded player document.
         // Export and playback share it so cross-tab pending* writes cannot
         // redirect synthesis until the next initialize()/clear().
@@ -337,6 +347,8 @@ export class AudioManager {
      * Best-effort cancel of an export-owned in-flight synthesis. Does not
      * touch playback's current sentence — callers must skip that index.
      * Aborts background HTTP via requestId and local WASM via provider.cancel.
+     * Local cancel is joined into `localInferenceQueue` so the next synthesize
+     * / switch / close waits for cancel to finish (same contract as clear()).
      */
     cancelPendingSynthesis(entry) {
         if (!entry || entry.evicted) return;
@@ -348,11 +360,15 @@ export class AudioManager {
             }).catch(() => {});
         }
         if (entry.executing && this.localProvider) {
-            void Promise.resolve()
-                .then(() => this.localProvider.cancel())
+            const provider = this.localProvider;
+            const cancellation = Promise.resolve().then(() => provider.cancel())
                 .catch(error => {
                     console.warn('Local TTS cancellation failed', error);
                 });
+            this.localInferenceQueue = Promise.all([
+                this.localInferenceQueue.catch(() => {}),
+                cancellation,
+            ]).then(() => {});
         }
     }
 
@@ -448,7 +464,7 @@ export class AudioManager {
         const endpoint = new URL('audio/speech', data.pendingApiUrl).href;
         // Tag the cache entry so export cancel can CANCEL_FETCH_TTS_AUDIO
         // without cloning AbortSignal across the MV3 messaging boundary.
-        const requestId = this.nextRemoteRequestId++;
+        const requestId = allocateRemoteRequestId();
         if (entry) entry.remoteRequestId = requestId;
         // A server prefetch that already reached the background request is
         // useful if its sentence becomes active. Avoid issuing it twice.

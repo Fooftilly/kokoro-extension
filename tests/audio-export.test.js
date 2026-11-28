@@ -44,6 +44,21 @@ function encodeValidMp3Frame(fill = 0x00) {
     return frame;
 }
 
+/**
+ * MPEG-2 Layer III frame at 24 kHz / 64 kbps (Kokoro-FastAPI sample rate).
+ * Header `ff f3 84 c0`; length = floor(72 * 64000 / 24000) = 192.
+ */
+function encodeValidMpeg2Mp3Frame24k(fill = 0x00) {
+    const frameLen = 192;
+    const frame = new Uint8Array(frameLen);
+    frame[0] = 0xFF;
+    frame[1] = 0xF3; // MPEG-2 Layer III, no CRC
+    frame[2] = 0x84; // 64 kbps, 24 kHz, no padding
+    frame[3] = 0xC0; // mono
+    frame.fill(fill, 4);
+    return frame;
+}
+
 /** ID3v2 header (empty tag body) followed by one valid MPEG frame. */
 function encodeValidMp3WithId3() {
     const frame = encodeValidMp3Frame(0x11);
@@ -346,6 +361,10 @@ describe('runScopedAudioExport orchestration (#197)', () => {
     test('looksLikeMp3 requires a full MPEG Layer III frame (rejects ID3-only / truncated)', () => {
         expect(looksLikeMp3(encodeValidMp3Frame())).toBe(true);
         expect(looksLikeMp3(encodeValidMp3WithId3())).toBe(true);
+        // Kokoro-FastAPI 24 kHz → MPEG-2 Layer III.
+        expect(looksLikeMp3(encodeValidMpeg2Mp3Frame24k())).toBe(true);
+        // Truncated MPEG-2 header only (review fixture prefix).
+        expect(looksLikeMp3(Uint8Array.from([0xFF, 0xF3, 0x84, 0xC0]))).toBe(false);
         // Metadata-only / no Layer III frame.
         expect(looksLikeMp3(encodeFakeMp3('x'))).toBe(false);
         // Sync word without a complete frame payload.
@@ -359,6 +378,31 @@ describe('runScopedAudioExport orchestration (#197)', () => {
         expect(looksLikeMp3(freeBitrate)).toBe(false);
         expect(looksLikeMp3(encodeTinyWav(8))).toBe(false);
         expect(looksLikeMp3(Uint8Array.from([0x00, 0x01]))).toBe(false);
+    });
+
+    test('export path accepts Kokoro 24 kHz MPEG-2 Layer III MP3 parts', async () => {
+        let downloaded = false;
+        await runScopedAudioExport({
+            scope: EXPORT_SCOPE.SENTENCE,
+            currentIndex: 0,
+            sentences: [{ text: 'kokoro-24k' }],
+            backend: 'fastapi',
+            title: 'Kokoro24k',
+            fetchAudioBytes: async () => ({
+                bytes: encodeValidMpeg2Mp3Frame24k(0x2A),
+                contentType: 'audio/mpeg',
+                release: () => {},
+            }),
+            downloadFile: async ({ bytes, release }) => {
+                const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+                expect(view[0]).toBe(0xFF);
+                expect(view[1]).toBe(0xF3);
+                expect(view.length).toBe(192);
+                downloaded = true;
+                release();
+            },
+        });
+        expect(downloaded).toBe(true);
     });
 
     test('export path rejects ID3-only and truncated MPEG headers labelled as audio/mpeg', async () => {

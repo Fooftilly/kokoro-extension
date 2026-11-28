@@ -486,7 +486,7 @@ describe('background.js logic', () => {
         }));
         const pending = onMessageListener({
             action: 'FETCH_TTS_AUDIO',
-            requestId: 42,
+            requestId: 'tts-a-unique',
             endpoint: 'http://localhost:8880/v1/audio/speech',
             payload: { input: 'Hung' },
         }, {});
@@ -494,11 +494,87 @@ describe('background.js logic', () => {
         expect(fetchSignal).toBeTruthy();
         const cancelResult = await onMessageListener({
             action: 'CANCEL_FETCH_TTS_AUDIO',
-            requestId: 42,
+            requestId: 'tts-a-unique',
         }, {});
         expect(cancelResult).toEqual({ success: true });
         const result = await pending;
         expect(result).toMatchObject({ success: false, aborted: true });
+    });
+
+    test('concurrent FETCH_TTS_AUDIO request ids cancel independently', async () => {
+        const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        const signals = new Map();
+        fetch.mockImplementation((_url, opts = {}) => new Promise((resolve, reject) => {
+            const signal = opts.signal;
+            // Identify by registration order via open slots.
+            const key = signals.has('a') ? 'b' : 'a';
+            signals.set(key, signal);
+            signal?.addEventListener('abort', () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+            }, { once: true });
+        }));
+        const pendingA = onMessageListener({
+            action: 'FETCH_TTS_AUDIO',
+            requestId: 'player-a-1',
+            endpoint: 'http://localhost:8880/v1/audio/speech',
+            payload: { input: 'A' },
+        }, {});
+        await Promise.resolve();
+        const pendingB = onMessageListener({
+            action: 'FETCH_TTS_AUDIO',
+            requestId: 'player-b-1',
+            endpoint: 'http://localhost:8880/v1/audio/speech',
+            payload: { input: 'B' },
+        }, {});
+        await Promise.resolve();
+        expect(signals.size).toBe(2);
+        await onMessageListener({
+            action: 'CANCEL_FETCH_TTS_AUDIO',
+            requestId: 'player-a-1',
+        }, {});
+        const resultA = await pendingA;
+        expect(resultA).toMatchObject({ success: false, aborted: true });
+        expect(signals.get('b').aborted).toBe(false);
+        // B still lives until its own cancel / completion.
+        await onMessageListener({
+            action: 'CANCEL_FETCH_TTS_AUDIO',
+            requestId: 'player-b-1',
+        }, {});
+        await expect(pendingB).resolves.toMatchObject({
+            success: false, aborted: true,
+        });
+    });
+
+    test('duplicate FETCH_TTS_AUDIO requestId is rejected without overwrite', async () => {
+        const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        fetch.mockImplementation((_url, opts = {}) => new Promise((resolve, reject) => {
+            opts.signal?.addEventListener('abort', () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+            }, { once: true });
+        }));
+        const pending = onMessageListener({
+            action: 'FETCH_TTS_AUDIO',
+            requestId: 'shared-dup',
+            endpoint: 'http://localhost:8880/v1/audio/speech',
+            payload: { input: 'First' },
+        }, {});
+        await Promise.resolve();
+        const dup = await onMessageListener({
+            action: 'FETCH_TTS_AUDIO',
+            requestId: 'shared-dup',
+            endpoint: 'http://localhost:8880/v1/audio/speech',
+            payload: { input: 'Second' },
+        }, {});
+        expect(dup).toMatchObject({ success: false, error: expect.stringMatching(/duplicate/i) });
+        await onMessageListener({
+            action: 'CANCEL_FETCH_TTS_AUDIO',
+            requestId: 'shared-dup',
+        }, {});
+        await expect(pending).resolves.toMatchObject({ success: false, aborted: true });
     });
 
     test('FETCH_TTS_AUDIO leaves firstBodyByteMs null without a body stream', async () => {
