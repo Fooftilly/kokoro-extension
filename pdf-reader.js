@@ -1,0 +1,710 @@
+/**
+ * Local text-based PDF extraction for the packaged reader (#198).
+ * Uses extension-bundled PDF.js only — no remote scripts, uploads, or OCR.
+ */
+
+export const MAX_PDF_DOCUMENT_BYTES = 32 * 1024 * 1024;
+export const MAX_PDF_PAGES = 200;
+export const MAX_PDF_PAGE_TEXT_CHARS = 100_000;
+export const MAX_PDF_DOCUMENT_TEXT_CHARS = 2_000_000;
+export const MAX_PDF_PAGE_TEXT_ITEMS = 20_000;
+
+const PDF_PAGE_HREF_PREFIX = 'pdf:page:';
+
+function escapeSpeechText(text) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function speechBlock(type, text) {
+    const content = String(text || '').replace(/\s+/g, ' ').trim();
+    return content
+        ? { type, content, html: escapeSpeechText(content), ids: [] }
+        : null;
+}
+
+function throwIfCancelled(isCurrent) {
+    if (typeof isCurrent === 'function' && !isCurrent()) {
+        throw new DOMException('PDF work cancelled', 'AbortError');
+    }
+}
+
+/** Stable chapter href for page N (1-based). */
+export function pdfPageHref(pageNumber) {
+    const n = Number(pageNumber);
+    if (!Number.isInteger(n) || n < 1) {
+        throw new Error('PDF page number must be a positive integer');
+    }
+    return PDF_PAGE_HREF_PREFIX + n;
+}
+
+export function parsePdfPageHref(href) {
+    const match = /^pdf:page:(\d+)$/.exec(String(href || ''));
+    if (!match) return null;
+    const pageNumber = Number(match[1]);
+    return Number.isInteger(pageNumber) && pageNumber >= 1 ? pageNumber : null;
+}
+
+export function buildPdfPageToc(pageCount, title = 'PDF') {
+    const count = Number(pageCount);
+    if (!Number.isInteger(count) || count < 1) {
+        throw new Error('PDF contains no pages');
+    }
+    if (count > MAX_PDF_PAGES) {
+        throw new Error(
+            'PDF has too many pages (maximum ' + MAX_PDF_PAGES + ')');
+    }
+    const labelBase = String(title || 'PDF').trim() || 'PDF';
+    return Array.from({ length: count }, (_, index) => {
+        const pageNumber = index + 1;
+        return {
+            href: pdfPageHref(pageNumber),
+            label: labelBase + ' · page ' + pageNumber,
+        };
+    });
+}
+
+export function mapPdfJsOpenError(error) {
+    if (error?.name === 'AbortError') return error;
+    const name = String(error?.name || '');
+    const message = String(error?.message || error || '');
+    if (name === 'PasswordException' || /password/i.test(message)) {
+        return new Error(
+            'This PDF is password-protected. Remove the password and try again.');
+    }
+    if (name === 'InvalidPDFException' || /invalid\s*pdf/i.test(message)) {
+        return new Error('This file is not a valid PDF or the file is corrupt.');
+    }
+    if (name === 'MissingPDFException') {
+        return new Error('This file is not a valid PDF or the file is corrupt.');
+    }
+    if (name === 'UnexpectedResponseException') {
+        return new Error('Unable to open this PDF.');
+    }
+    return error instanceof Error ? error : new Error(message || 'Unable to open this PDF.');
+}
+
+/**
+ * PDF.js ReadableStream.cancel requires `reason instanceof Error` before it
+ * notifies the worker (message_handler StreamKind.CANCEL). Prefer a plain
+ * Error: DOMException can fail the instanceof check across realms (and in
+ * some Jest environments), which would leave the worker stream running.
+ */
+export function pdfStreamCancelReason(reason) {
+    if (reason instanceof Error
+        && !(typeof DOMException === 'function' && reason instanceof DOMException)) {
+        return reason;
+    }
+    const message = reason instanceof Error
+        ? (reason.message || reason.name || 'PDF text stream cancelled')
+        : String(reason || 'PDF text stream cancelled');
+    const error = new Error(message);
+    if (reason instanceof Error && reason.name) error.name = reason.name;
+    else error.name = 'AbortError';
+    return error;
+}
+
+function cancelPdfStreamReader(reader, reason) {
+    if (!reader || typeof reader.cancel !== 'function') return Promise.resolve();
+    return Promise.resolve(reader.cancel(pdfStreamCancelReason(reason)))
+        .catch(() => {});
+}
+
+export async function destroyPdfSession(session) {
+    if (!session || session._destroyed) return;
+    session._destroyed = true;
+    const reader = session.streamReader;
+    session.streamReader = null;
+    // Kick stream cancel with a valid Error reason, but do not await the worker
+    // acknowledgement — loadingTask.destroy() must still run promptly.
+    if (reader) {
+        void cancelPdfStreamReader(reader,
+            Object.assign(new Error('PDF session destroyed'), { name: 'AbortError' }));
+    }
+    const task = session.loadingTask;
+    const pdf = session.pdf;
+    if (task && typeof task.destroy === 'function') {
+        try { await task.destroy(); } catch { /* ignore */ }
+        return;
+    }
+    if (pdf && typeof pdf.cleanup === 'function') {
+        try { await pdf.cleanup(); } catch { /* ignore */ }
+    }
+}
+
+function buildPdfDocumentParams(buffer, options = {}) {
+    const documentParams = {
+        data: new Uint8Array(buffer),
+        // Local package only — never fetch fonts or cmaps from the network.
+        disableFontFace: true,
+        useSystemFonts: true,
+        isEvalSupported: false,
+        useWorkerFetch: false,
+        verbosity: 0,
+        ...options.documentParams,
+    };
+    // Packaged Adobe CMaps (binary .bcmap) so named predefined CMaps decode.
+    if (typeof options.cMapUrl === 'string' && options.cMapUrl) {
+        documentParams.cMapUrl = options.cMapUrl;
+        documentParams.cMapPacked = options.cMapPacked !== false;
+    }
+    return documentParams;
+}
+
+/**
+ * Create a cancellable PDF loading session immediately (before the worker
+ * finishes). Callers must hold the returned handle and destroyPdfSession() it
+ * on replacement / picker cancel — even while open() is still pending.
+ */
+export function createPdfLoadingSession(buffer, pdfjs, options = {}) {
+    if (Object.prototype.toString.call(buffer) !== '[object ArrayBuffer]') {
+        throw new Error('The selected PDF has no readable binary data');
+    }
+    if (buffer.byteLength > MAX_PDF_DOCUMENT_BYTES) {
+        throw new Error(
+            'PDF files larger than 32 MiB are not supported');
+    }
+    if (!pdfjs || typeof pdfjs.getDocument !== 'function') {
+        throw new Error('Packaged PDF.js reader is unavailable');
+    }
+
+    const loadingTask = pdfjs.getDocument(buildPdfDocumentParams(buffer, options));
+    const session = {
+        loadingTask,
+        pdf: null,
+        streamReader: null,
+        _destroyed: false,
+        attachStreamReader(reader) {
+            session.streamReader = reader || null;
+        },
+    };
+
+    session.open = async function openPdfLoadingSession() {
+        try {
+            // PDF.js destroy() rejects with a plain Error("Loading aborted");
+            // map that to AbortError only when we cancelled this session.
+            const pdf = await loadingTask.promise.catch((error) => {
+                if (session._destroyed) {
+                    throw Object.assign(new Error('PDF work cancelled'), {
+                        name: 'AbortError',
+                    });
+                }
+                throw error;
+            });
+            if (session._destroyed) {
+                throw Object.assign(new Error('PDF work cancelled'), {
+                    name: 'AbortError',
+                });
+            }
+            if (!Number.isInteger(pdf?.numPages) || pdf.numPages < 1) {
+                await destroyPdfSession(session);
+                throw new Error('PDF contains no pages');
+            }
+            if (pdf.numPages > MAX_PDF_PAGES) {
+                await destroyPdfSession(session);
+                throw new Error(
+                    'PDF has too many pages (maximum ' + MAX_PDF_PAGES + ')');
+            }
+            session.pdf = pdf;
+            return session;
+        } catch (error) {
+            if (!session._destroyed) await destroyPdfSession(session);
+            throw mapPdfJsOpenError(error);
+        }
+    };
+
+    return session;
+}
+
+/**
+ * Open a local PDF with the injected PDF.js getDocument API.
+ * Returns `{ pdf, loadingTask }` — always dispose with destroyPdfSession().
+ * Prefer createPdfLoadingSession when the caller must cancel mid-open.
+ */
+export async function openPdfDocument(buffer, pdfjs, options = {}) {
+    const session = createPdfLoadingSession(buffer, pdfjs, options);
+    return session.open();
+}
+function rowFromTextItem(item) {
+    const str = String(item?.str || '');
+    if (!str.trim()) return null;
+    const transform = Array.isArray(item.transform) ? item.transform : null;
+    return {
+        str,
+        x: transform ? Number(transform[4]) || 0 : 0,
+        y: transform ? Number(transform[5]) || 0 : 0,
+        width: Number(item.width) || 0,
+    };
+}
+
+function collectPdfTextRows(textContent, limits = {}) {
+    const maxChars = Number.isInteger(limits.maxChars)
+        ? limits.maxChars : MAX_PDF_PAGE_TEXT_CHARS;
+    const maxItems = Number.isInteger(limits.maxItems)
+        ? limits.maxItems : MAX_PDF_PAGE_TEXT_ITEMS;
+    const items = Array.isArray(textContent?.items) ? textContent.items : [];
+    const rows = [];
+    let chars = 0;
+    for (const item of items) {
+        const row = rowFromTextItem(item);
+        if (!row) continue;
+        chars += row.str.length;
+        if (rows.length >= maxItems || chars > maxChars) {
+            throw new Error(
+                'This PDF page exceeds the safe text extraction limit ' +
+                '(' + maxChars + ' characters).');
+        }
+        rows.push(row);
+    }
+    return rows;
+}
+
+function streamChunkItems(chunk) {
+    if (Array.isArray(chunk?.items)) return chunk.items;
+    if (Array.isArray(chunk)) return chunk;
+    return chunk == null ? [] : [chunk];
+}
+
+function appendPdfTextRows(items, state, limits) {
+    const maxChars = limits.maxChars;
+    const maxItems = limits.maxItems;
+    for (const item of items) {
+        const row = rowFromTextItem(item);
+        if (!row) continue;
+        state.chars += row.str.length;
+        if (state.rows.length >= maxItems || state.chars > maxChars) {
+            throw new Error(
+                'This PDF page exceeds the safe text extraction limit ' +
+                '(' + maxChars + ' characters).');
+        }
+        state.rows.push(row);
+    }
+}
+
+async function raceStreamRead(reader, isCurrent) {
+    const readPromise = reader.read();
+    if (typeof isCurrent !== 'function') return readPromise;
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setInterval(() => {
+            if (settled || isCurrent()) return;
+            settled = true;
+            clearInterval(timer);
+            const abortReason = Object.assign(
+                new Error('PDF work cancelled'), { name: 'AbortError' });
+            void cancelPdfStreamReader(reader, abortReason);
+            reject(abortReason);
+        }, 25);
+        readPromise.then(
+            (value) => {
+                if (settled) return;
+                settled = true;
+                clearInterval(timer);
+                resolve(value);
+            },
+            (error) => {
+                if (settled) return;
+                settled = true;
+                clearInterval(timer);
+                reject(error);
+            },
+        );
+    });
+}
+
+async function collectRowsFromReadableStream(reader, limits) {
+    const state = { rows: [], chars: 0 };
+    if (typeof limits.attachStreamReader === 'function') {
+        limits.attachStreamReader(reader);
+    }
+    try {
+        while (true) {
+            throwIfCancelled(limits.isCurrent);
+            const { done, value } = await raceStreamRead(reader, limits.isCurrent);
+            throwIfCancelled(limits.isCurrent);
+            if (done) break;
+            appendPdfTextRows(streamChunkItems(value), state, limits);
+        }
+    } catch (error) {
+        // Prefer the original error as the cancel reason when it is an Error;
+        // otherwise use AbortError so PDF.js accepts StreamKind.CANCEL.
+        void cancelPdfStreamReader(reader, error instanceof Error
+            ? error
+            : Object.assign(new Error('PDF text stream cancelled'), {
+                name: 'AbortError',
+            }));
+        throw error;
+    } finally {
+        if (typeof limits.attachStreamReader === 'function') {
+            limits.attachStreamReader(null);
+        }
+    }
+    return state.rows;
+}
+
+async function collectRowsFromAsyncIterable(stream, limits) {
+    const state = { rows: [], chars: 0 };
+    for await (const chunk of stream) {
+        throwIfCancelled(limits.isCurrent);
+        appendPdfTextRows(streamChunkItems(chunk), state, limits);
+    }
+    return state.rows;
+}
+
+async function collectRowsFromPageStream(page, limits = {}) {
+    const streamLimits = {
+        maxChars: Number.isInteger(limits.maxChars)
+            ? limits.maxChars : MAX_PDF_PAGE_TEXT_CHARS,
+        maxItems: Number.isInteger(limits.maxItems)
+            ? limits.maxItems : MAX_PDF_PAGE_TEXT_ITEMS,
+        isCurrent: limits.isCurrent,
+        attachStreamReader: limits.attachStreamReader,
+    };
+    const stream = page.streamTextContent({ includeMarkedContent: false });
+    // PDF.js may return a ReadableStream or an async iterable of chunks.
+    if (typeof stream?.getReader === 'function') {
+        return collectRowsFromReadableStream(stream.getReader(), streamLimits);
+    }
+    return collectRowsFromAsyncIterable(stream, streamLimits);
+}
+
+function blocksFromParagraphs(paragraphs) {
+    const blocks = [];
+    for (const paragraph of paragraphs) {
+        const entry = speechBlock('text', paragraph);
+        if (entry) blocks.push(entry);
+    }
+    return blocks;
+}
+
+/**
+ * Convert PDF.js text items into speech blocks with basic reading order:
+ * top-to-bottom, left-to-right, with a coarse two-column split on body bands
+ * when the partition accounts for every body item (no silent drops). Spanning
+ * titles/footers and short centered headings are separate horizontal bands.
+ */
+export function blocksFromPdfTextContent(textContent, options = {}) {
+    const rows = Array.isArray(textContent?.items)
+        ? collectPdfTextRows(textContent, options)
+        : (Array.isArray(textContent) ? textContent : []);
+    if (!rows.length) return [];
+    return blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+}
+
+function byReadingOrder(a, b) {
+    return (b.y - a.y) || (a.x - b.x);
+}
+
+/**
+ * Group items into baseline-tolerant lines (<4pt), sort each line left-to-right,
+ * then order lines top-to-bottom. Avoids exact-Y sorts that reverse slightly
+ * offset same-line fragments (e.g. raised/subscript glyphs).
+ * Single forward pass after descending-Y sort — O(n log n) overall, not O(n²).
+ */
+function sortPdfReadingOrder(rows) {
+    if (!rows.length) return [];
+    if (rows.length === 1) return [...rows];
+    const ordered = [...rows].sort(byReadingOrder);
+    const result = [];
+    let i = 0;
+    while (i < ordered.length) {
+        const seedY = ordered[i].y;
+        const band = [];
+        while (i < ordered.length && Math.abs(ordered[i].y - seedY) < 4) {
+            band.push(ordered[i]);
+            i += 1;
+        }
+        band.sort((a, b) => a.x - b.x);
+        result.push(...band);
+    }
+    return result;
+}
+
+function classifyPdfColumnRow(row, mid, gap) {
+    const rightEdge = row.x + (Number(row.width) || 0);
+    if (row.x < mid - gap && rightEdge > mid + gap) return 'span';
+    if (row.x < mid - gap && rightEdge <= mid + gap) return 'left';
+    if (row.x > mid + gap) return 'right';
+    return 'mid';
+}
+
+/**
+ * Infer column gutter from repeated body x starts and their occupied widths so
+ * a one-off spanning title at x=0 cannot skew the midpoint, and wide left-column
+ * lines are not classified as gutter-spanning. Full-width footers that share a
+ * left-column x start are excluded from the occupied-width estimate.
+ */
+function estimateBodyColumnGutter(rows) {
+    const clusters = new Map();
+    for (const row of rows) {
+        const key = Math.round(Number(row.x) / 5) * 5;
+        const cur = clusters.get(key) || { x: key, count: 0 };
+        cur.count += 1;
+        clusters.set(key, cur);
+    }
+    const strong = [...clusters.values()]
+        .filter((cluster) => cluster.count >= 2)
+        .sort((a, b) => a.x - b.x);
+    if (strong.length < 2) return null;
+    const left = strong[0];
+    const right = strong[strong.length - 1];
+    const span = right.x - left.x;
+    if (!(span > 120)) return null;
+    // Ignore lines wider than most of the column start span — those are
+    // spanning footers/titles, not column body text.
+    const maxBodyWidth = span * 0.75;
+    let leftMaxRight = -Infinity;
+    for (const row of rows) {
+        const key = Math.round(Number(row.x) / 5) * 5;
+        if (key !== left.x) continue;
+        const width = Number(row.width) || 0;
+        if (width > maxBodyWidth) continue;
+        leftMaxRight = Math.max(leftMaxRight, Number(row.x) + width);
+    }
+    if (!Number.isFinite(leftMaxRight)) leftMaxRight = left.x;
+    const clearGap = right.x - leftMaxRight;
+    if (!(clearGap >= 8)) return null;
+    return {
+        minX: left.x,
+        maxX: right.x,
+        mid: leftMaxRight + clearGap / 2,
+        gap: Math.max(clearGap * 0.2, 4),
+    };
+}
+
+/**
+ * Forms / two-column tables place a left label beside a right value on the
+ * same baseline. That is not independent flowing prose — keep row-major order.
+ * Wide body runs (even when baselines align) are treated as prose columns.
+ * Matching is a linear two-pointer pass after sorting both sides by Y.
+ */
+function isAlignedLabelValueTable(left, right) {
+    if (left.length < 2 || left.length !== right.length) return false;
+    const maxWidth = Math.max(
+        ...left.concat(right).map((row) => Number(row.width) || 0));
+    // Short cells look like label/value forms; wide runs are flowing prose.
+    if (maxWidth >= 80) return false;
+    const leftSorted = [...left].sort((a, b) => b.y - a.y);
+    const rightSorted = [...right].sort((a, b) => b.y - a.y);
+    let j = 0;
+    for (const row of leftSorted) {
+        while (j < rightSorted.length && rightSorted[j].y > row.y + 4) j += 1;
+        if (j >= rightSorted.length || Math.abs(row.y - rightSorted[j].y) >= 4) {
+            return false;
+        }
+        j += 1;
+    }
+    return j === rightSorted.length;
+}
+
+function tryColumnPartition(bodyRows, gutter) {
+    if (bodyRows.length < 6 || !gutter) return null;
+    const { mid, gap } = gutter;
+    const left = [];
+    const right = [];
+    for (const row of bodyRows) {
+        const kind = classifyPdfColumnRow(row, mid, gap);
+        if (kind === 'left') left.push(row);
+        else if (kind === 'right') right.push(row);
+        else return null;
+    }
+    // Need enough flowing items per side; short label/value pairs stay
+    // row-major even when x clusters look column-like.
+    if (left.length < 3 || right.length < 3 ||
+        left.length + right.length !== bodyRows.length) {
+        return null;
+    }
+    if (isAlignedLabelValueTable(left, right)) return null;
+    return sortPdfReadingOrder(left).concat(sortPdfReadingOrder(right));
+}
+
+function orderPdfTextItems(rows) {
+    if (rows.length < 4) {
+        return sortPdfReadingOrder(rows);
+    }
+    const gutter = estimateBodyColumnGutter(rows);
+    if (!gutter) {
+        return sortPdfReadingOrder(rows);
+    }
+    const { mid, gap, minX, maxX } = gutter;
+
+    const bands = [];
+    const body = [];
+    for (const row of rows) {
+        const kind = classifyPdfColumnRow(row, mid, gap);
+        if (kind === 'left' || kind === 'right') {
+            // Outliers far from repeated body x clusters are title/footer bands.
+            if (row.x < minX - 20 || row.x > maxX + 20) bands.push(row);
+            else body.push(row);
+        } else {
+            bands.push(row);
+        }
+    }
+
+    const orderedBody = tryColumnPartition(body, gutter);
+    if (!orderedBody) {
+        return sortPdfReadingOrder(rows);
+    }
+
+    // Spanning / centered items that overlap the body vertically are ambiguous.
+    const bodyMaxY = Math.max(...body.map((row) => row.y));
+    const bodyMinY = Math.min(...body.map((row) => row.y));
+    const above = [];
+    const below = [];
+    for (const row of bands) {
+        if (row.y > bodyMaxY + 4) above.push(row);
+        else if (row.y < bodyMinY - 4) below.push(row);
+        else return sortPdfReadingOrder(rows);
+    }
+    return sortPdfReadingOrder(above)
+        .concat(orderedBody)
+        .concat(sortPdfReadingOrder(below));
+}
+/**
+ * Decide whether two same-line PDF.js runs should be concatenated or spaced.
+ * Contiguous fragments (font/style splits inside a word or number) sit within
+ * a small horizontal gap; genuine word gaps are larger relative to glyph size.
+ * Never treat a backwards horizontal jump as contiguous.
+ */
+function joinPdfSameLineFragments(prev, next, currentText) {
+    if (/[\s-]$/.test(currentText) || /^\s/.test(next.str)) {
+        return currentText + next.str;
+    }
+    const prevRight = prev.x + (Number(prev.width) || 0);
+    const gap = next.x - prevRight;
+    const trimmed = String(prev.str || '').replace(/\s+/g, '');
+    const avgChar = trimmed.length && Number(prev.width) > 0
+        ? Number(prev.width) / trimmed.length
+        : Math.max(Math.abs(prev.transform?.[0]) || 0, 4) * 0.5;
+    const contiguousTol = Math.max(avgChar * 0.35, 1.25);
+    if (gap < -contiguousTol) {
+        return currentText + ' ' + next.str;
+    }
+    if (gap <= contiguousTol) {
+        return currentText + next.str;
+    }
+    return currentText + ' ' + next.str;
+}
+
+function groupPdfParagraphs(orderedItems) {
+    if (!orderedItems.length) return [];
+    const paragraphs = [];
+    let current = orderedItems[0].str;
+    let prev = orderedItems[0];
+    for (let i = 1; i < orderedItems.length; i++) {
+        const item = orderedItems[i];
+        const yGap = Math.abs(prev.y - item.y);
+        const sameLine = yGap < 4;
+        if (sameLine) {
+            current = joinPdfSameLineFragments(prev, item, current);
+        } else if (yGap < 16) {
+            current += (/[\s-]$/.test(current) ? '' : ' ') + item.str;
+        } else {
+            const trimmed = current.replace(/\s+/g, ' ').trim();
+            if (trimmed) paragraphs.push(trimmed);
+            current = item.str;
+        }
+        prev = item;
+    }
+    const trimmed = current.replace(/\s+/g, ' ').trim();
+    if (trimmed) paragraphs.push(trimmed);
+    return paragraphs;
+}
+
+export async function extractPdfPageBlocks(pdf, pageNumber, options = {}) {
+    const n = Number(pageNumber);
+    if (!pdf || typeof pdf.getPage !== 'function') {
+        throw new Error('PDF document is not open');
+    }
+    if (!Number.isInteger(n) || n < 1 || n > pdf.numPages) {
+        throw new Error('PDF page is out of range');
+    }
+    throwIfCancelled(options.isCurrent);
+    const page = await pdf.getPage(n);
+    let rows;
+    try {
+        throwIfCancelled(options.isCurrent);
+        if (typeof page.streamTextContent === 'function') {
+            rows = await collectRowsFromPageStream(page, options);
+        } else {
+            const textContent = await page.getTextContent({
+                includeMarkedContent: false,
+            });
+            throwIfCancelled(options.isCurrent);
+            rows = collectPdfTextRows(textContent, options);
+        }
+    } finally {
+        if (typeof page.cleanup === 'function') {
+            try { page.cleanup(); } catch { /* ignore */ }
+        }
+    }
+    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    if (!blocks.length) {
+        throw new Error(
+            'This PDF page has no extractable text. Scanned or image-only ' +
+            'PDFs are not supported without OCR.');
+    }
+    return blocks;
+}
+
+/**
+ * Session-wide character budget: each page counts at most once as the user
+ * navigates. Keeps open-time probing cheap (early exit) while still enforcing
+ * MAX_PDF_DOCUMENT_TEXT_CHARS across the document lifetime.
+ */
+export function createPdfDocumentCharBudget() {
+    return { chars: 0, countedPages: new Set() };
+}
+
+export function accountPdfPageChars(budget, pageNumber, blocks) {
+    if (!budget || budget.countedPages.has(pageNumber)) return;
+    const pageChars = (Array.isArray(blocks) ? blocks : []).reduce(
+        (sum, block) => sum + String(block?.content || '').length, 0);
+    const next = budget.chars + pageChars;
+    if (next > MAX_PDF_DOCUMENT_TEXT_CHARS) {
+        throw new Error(
+            'This PDF exceeds the safe document text extraction limit.');
+    }
+    budget.chars = next;
+    budget.countedPages.add(pageNumber);
+}
+
+/**
+ * Probe pages (up to the document page count / MAX_PDF_PAGES) for extractable
+ * text so image-only PDFs fail closed at open. Cancel via isCurrent().
+ * Returns `{ firstTextPage }` for fresh-open activation.
+ */
+export async function assertPdfHasExtractableText(pdf, options = {}) {
+    const probePages = Math.min(
+        pdf.numPages,
+        MAX_PDF_PAGES,
+        Number.isInteger(options.probePages) ? options.probePages : pdf.numPages,
+    );
+    for (let pageNumber = 1; pageNumber <= probePages; pageNumber++) {
+        throwIfCancelled(options.isCurrent);
+        try {
+            const blocks = await extractPdfPageBlocks(pdf, pageNumber, {
+                maxChars: MAX_PDF_PAGE_TEXT_CHARS,
+                isCurrent: options.isCurrent,
+                attachStreamReader: options.attachStreamReader,
+            });
+            if (options.charBudget) {
+                accountPdfPageChars(options.charBudget, pageNumber, blocks);
+            }
+            return { firstTextPage: pageNumber };
+        } catch (error) {
+            if (error?.name === 'AbortError') throw error;
+            if (/exceeds the safe .*extraction limit/i.test(
+                String(error?.message || error))) {
+                throw error;
+            }
+            if (!/no extractable text/i.test(String(error?.message || error))) {
+                throw error;
+            }
+        }
+    }
+    throw new Error(
+        'This PDF has no extractable text. Scanned or image-only PDFs ' +
+        'are not supported without OCR.');
+}

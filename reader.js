@@ -6,6 +6,18 @@ import {
 } from './document-formats.js';
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
 import {
+    MAX_PDF_DOCUMENT_BYTES,
+    accountPdfPageChars,
+    assertPdfHasExtractableText,
+    buildPdfPageToc,
+    createPdfDocumentCharBudget,
+    createPdfLoadingSession,
+    destroyPdfSession,
+    extractPdfPageBlocks,
+    parsePdfPageHref,
+    pdfPageHref,
+} from './pdf-reader.js';
+import {
     documentIdFromDigest,
     hexDigestFromBuffer,
     fingerprintChapterBlocks,
@@ -54,7 +66,10 @@ const addBookmarkButton = document.getElementById('addBookmark');
 const clearBookmarksButton = document.getElementById('clearBookmarks');
 
 let book = null; // EPUB object
-let textDocument = null; // parsed TXT/Markdown/HTML document, not an EPUB archive
+let textDocument = null; // parsed TXT/Markdown/HTML/DOCX document, not an EPUB archive
+let pdfDocument = null; // open PDF.js document + metadata (#198)
+let pendingPdfSession = null; // in-flight createPdfLoadingSession handle (#198)
+let pdfjsApi = null; // packaged pdf.min.mjs module
 let activeTextChapterWrite = Promise.resolve();
 let currentChapterBlocks = []; // For tracking progress
 let currentToc = []; // For resolving chapter titles
@@ -131,7 +146,46 @@ const fileNameDisplay = document.getElementById('file-name-display');
 // --- Event Listeners ---
 
 function hasOpenDocument() {
-    return Boolean(book || textDocument);
+    return Boolean(book || textDocument || pdfDocument);
+}
+
+async function ensurePdfjs() {
+    if (pdfjsApi) return pdfjsApi;
+    // Extension-packaged modules only (never CDN). Prefer runtime.getURL so
+    // Jest can require(reader.js) without import.meta.
+    const pdfUrl = typeof browser?.runtime?.getURL === 'function'
+        ? browser.runtime.getURL('pdf.min.mjs')
+        : 'pdf.min.mjs';
+    const workerUrl = typeof browser?.runtime?.getURL === 'function'
+        ? browser.runtime.getURL('pdf.worker.min.mjs')
+        : 'pdf.worker.min.mjs';
+    const mod = await import(pdfUrl);
+    const api = mod?.default && typeof mod.default.getDocument === 'function'
+        ? mod.default
+        : mod;
+    if (!api || typeof api.getDocument !== 'function') {
+        throw new Error('Packaged PDF.js reader is unavailable');
+    }
+    if (api.GlobalWorkerOptions) {
+        api.GlobalWorkerOptions.workerSrc = workerUrl;
+    }
+    pdfjsApi = api;
+    return pdfjsApi;
+}
+
+async function disposePdfDocument(source) {
+    if (!source) return;
+    try {
+        await destroyPdfSession(source);
+    } catch (error) {
+        console.warn('PDF cleanup failed', error);
+    }
+}
+
+function cancelPendingPdfSession() {
+    const pending = pendingPdfSession;
+    pendingPdfSession = null;
+    if (pending) void disposePdfDocument(pending);
 }
 
 function hideResumeBanner() {
@@ -316,9 +370,17 @@ async function clearCurrentDocumentProgress() {
 }
 
 function activateFirstPlayableChapter(continuePlaying = false, forcedStartIndex = null) {
-    const firstItem = chapterList.querySelector('.playable-chapter');
-    if (firstItem && flatToc[0]) {
-        activateChapter(flatToc[0], firstItem, continuePlaying, forcedStartIndex);
+    // Prefer a document-specific start (e.g. first PDF page with extractable text)
+    // when no saved resume target applies; fall back to TOC order.
+    const preferredHref = pdfDocument?.firstTextHref || null;
+    const item = (preferredHref && flatToc.find((entry) => entry.href === preferredHref))
+        || flatToc[0];
+    if (!item) return;
+    const itemEl = [...chapterList.querySelectorAll('.playable-chapter')]
+        .find((el) => el.dataset.href === item.href)
+        || chapterList.querySelector('.playable-chapter');
+    if (itemEl) {
+        activateChapter(item, itemEl, continuePlaying, forcedStartIndex);
     }
 }
 
@@ -600,6 +662,7 @@ function cancelDocumentPicker() {
     // the already committed chapter/player, even if old promises settle later.
     ++fileRequestId;
     ++documentIdentityGeneration;
+    cancelPendingPdfSession();
     if (activeFileReader && activeFileReader.readyState === FileReader.LOADING &&
         typeof activeFileReader.abort === 'function') {
         activeFileReader.abort();
@@ -669,6 +732,7 @@ async function handleFile(file) {
     const requestId = ++fileRequestId;
     // Aborting abandoned reads prevents large EPUB buffers from accumulating
     // when a second file is selected before the first read completes.
+    cancelPendingPdfSession();
     if (activeFileReader && activeFileReader.readyState === FileReader.LOADING &&
         typeof activeFileReader.abort === 'function') {
         activeFileReader.abort();
@@ -682,6 +746,7 @@ async function handleFile(file) {
     try {
         const format = detectDocumentFormat(file);
         if (format === 'epub') await loadEpub(file, requestId);
+        else if (format === 'pdf') await loadPdfDocument(file, requestId);
         else await loadTextDocument(file, format, requestId);
         // Only a successfully parsed and current document may hide the picker.
         if (requestId === fileRequestId) {
@@ -822,11 +887,14 @@ async function resolveEpubToc(candidate, requestId) {
 
 function commitOpenedEpub(candidate, toc) {
     const oldBook = book;
+    const oldPdf = pdfDocument;
     chapterRequestId++;
     book = candidate;
     textDocument = null;
+    pdfDocument = null;
     deferredChapterEndRevision = null;
     if (oldBook) retiringBooks.add(oldBook);
+    if (oldPdf) void disposePdfDocument(oldPdf);
     currentChapterBlocks = [];
     currentChapterCanonicalBlocks = [];
     currentActiveHref = null;
@@ -914,11 +982,14 @@ async function loadTextDocument(file, format, requestId) {
     // Preserve the existing EPUB if reading/parsing fails, and hand its image
     // URLs over only after the text chapter has rendered in the iframe.
     const oldBook = book;
+    const oldPdf = pdfDocument;
     chapterRequestId++;
     book = null;
     textDocument = { blocks, title: file.name };
+    pdfDocument = null;
     deferredChapterEndRevision = null;
     if (oldBook) retiringBooks.add(oldBook);
+    if (oldPdf) void disposePdfDocument(oldPdf);
     currentChapterBlocks = blocks;
     currentChapterCanonicalBlocks = blocks;
     currentActiveHref = null;
@@ -932,6 +1003,79 @@ async function loadTextDocument(file, format, requestId) {
     // async player write must *not* keep Cancel visible after this point.
     // Subsequent storage failures are reported by startTextChapterLoad() in
     // the reader's visible alert, without rolling back a committed document.
+}
+
+async function loadPdfDocument(file, requestId) {
+    if (Number.isFinite(file.size) && file.size > MAX_PDF_DOCUMENT_BYTES) {
+        throw new Error('PDF files larger than 32 MiB are not supported');
+    }
+    loadingStatus.textContent = 'Loading PDF...';
+    const bytes = await readDocumentBuffer(file);
+    if (requestId !== fileRequestId) return;
+    const identityGeneration = ++documentIdentityGeneration;
+    const priorProgressRevision = currentDocumentMeta?.progressRevision || 0;
+    const identityPromise = hashDocumentIdentity(
+        file, 'pdf', bytes, identityGeneration).catch((error) => {
+        console.warn('Cannot hash document for reader progress', error);
+        return null;
+    });
+    const pdfjs = await ensurePdfjs();
+    if (requestId !== fileRequestId) return;
+    const cMapUrl = typeof browser?.runtime?.getURL === 'function'
+        ? browser.runtime.getURL('cmaps/')
+        : 'cmaps/';
+    // Own the loading task immediately so Cancel / replacement can destroy the
+    // worker before open() settles.
+    const session = createPdfLoadingSession(bytes, pdfjs, {
+        cMapUrl,
+        cMapPacked: true,
+    });
+    pendingPdfSession = session;
+    let committed = false;
+    try {
+        await session.open();
+        if (requestId !== fileRequestId) return;
+        const charBudget = createPdfDocumentCharBudget();
+        const probe = await assertPdfHasExtractableText(session.pdf, {
+            isCurrent: () => requestId === fileRequestId && !session._destroyed,
+            charBudget,
+            attachStreamReader: (reader) => session.attachStreamReader(reader),
+        });
+        if (requestId !== fileRequestId) return;
+        const toc = buildPdfPageToc(session.pdf.numPages, file.name);
+        const identity = await identityPromise;
+        if (requestId !== fileRequestId) return;
+        if (!commitOrSkipDocumentIdentity(
+            identity, priorProgressRevision, identityGeneration)) return;
+
+        const oldBook = book;
+        const oldPdf = pdfDocument;
+        chapterRequestId++;
+        book = null;
+        textDocument = null;
+        pdfDocument = session;
+        pdfDocument.title = file.name;
+        pdfDocument.pageCount = session.pdf.numPages;
+        pdfDocument.firstTextHref = pdfPageHref(probe.firstTextPage);
+        pdfDocument.charBudget = charBudget;
+        deferredChapterEndRevision = null;
+        if (oldBook) retiringBooks.add(oldBook);
+        if (oldPdf) void disposePdfDocument(oldPdf);
+        currentChapterBlocks = [];
+        currentChapterCanonicalBlocks = [];
+        currentActiveHref = null;
+        currentToc = toc;
+        resumeAutoplayForNewDocument();
+        renderChapterList(toc, { autoActivate: false });
+        committed = true;
+        if (pendingPdfSession === session) pendingPdfSession = null;
+        resetBookmarkProgressFence();
+        await offerResumeOrStart();
+        await refreshBookmarksPanel();
+    } finally {
+        if (pendingPdfSession === session) pendingPdfSession = null;
+        if (!committed) await disposePdfDocument(session);
+    }
 }
 
 async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandidate = null,
@@ -972,6 +1116,98 @@ async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandid
     } catch (error) {
         if (source !== textDocument || requestId !== chapterRequestId) return;
         chapterErrorMsg.textContent = 'Failed to load document: ' + String(error.message || error);
+        chapterErrorMsg.hidden = false;
+        throw error;
+    }
+}
+
+function resolvePdfPagePlaybackStart(blocks, forcedStartIndex, resumeCandidate,
+    bookmarkJump) {
+    let startIndex = Number.isInteger(forcedStartIndex) ? forcedStartIndex : 0;
+    let suppressAutoplay = Boolean(resumeCandidate) ||
+        Number.isInteger(forcedStartIndex) || Boolean(bookmarkJump);
+    if (resumeCandidate && forcedStartIndex === 0 && !bookmarkJump) {
+        const target = resolveResumeTarget({
+            record: resumeCandidate,
+            flatToc,
+            chapterFingerprint: fingerprintChapterBlocks(blocks),
+            chapterBlockCount: blocks.length,
+        });
+        if (shouldOfferResumeChoice(
+            target, pdfDocument?.firstTextHref || flatToc[0]?.href)) {
+            showResumeBanner(target);
+            startIndex = 0;
+        } else if (!target.ok) {
+            void clearCurrentDocumentProgress();
+        }
+    }
+    if (bookmarkJump) {
+        const playback = applyBookmarkJumpPlayback(bookmarkJump, blocks);
+        startIndex = playback.startIndex;
+        suppressAutoplay = playback.suppressAutoplay;
+    }
+    return { startIndex, suppressAutoplay };
+}
+
+async function startPdfPageLoad(href, title, forcedStartIndex = null, resumeCandidate = null,
+    bookmarkJump = null) {
+    const source = pdfDocument;
+    const requestId = ++chapterRequestId;
+    resetBookmarkProgressFence();
+    chapterErrorMsg.hidden = true;
+    chapterErrorMsg.textContent = '';
+    if (!source?.pdf) return;
+    const pageNumber = parsePdfPageHref(href);
+    if (!pageNumber) {
+        throw new Error('Invalid PDF page reference');
+    }
+    try {
+        const blocks = await extractPdfPageBlocks(source.pdf, pageNumber, {
+            isCurrent: () => source === pdfDocument && requestId === chapterRequestId
+                && !source._destroyed,
+            attachStreamReader: (reader) => {
+                if (typeof source.attachStreamReader === 'function') {
+                    source.attachStreamReader(reader);
+                } else {
+                    source.streamReader = reader || null;
+                }
+            },
+        });
+        if (source !== pdfDocument || requestId !== chapterRequestId) return;
+        accountPdfPageChars(source.charBudget, pageNumber, blocks);
+        currentChapterBlocks = blocks;
+        currentChapterCanonicalBlocks = blocks;
+        const playback = resolvePdfPagePlaybackStart(
+            blocks, forcedStartIndex, resumeCandidate, bookmarkJump);
+        await sendToPlayer(blocks, title || source.title,
+            blocks.map((entry) => entry.content).join(' ').slice(0, 100),
+            playback.startIndex, requestId, null, false, href,
+            { suppressAutoplay: playback.suppressAutoplay });
+    } catch (error) {
+        if (source !== pdfDocument || requestId !== chapterRequestId) return;
+        // Blank / image-only pages are normal in mixed PDFs. Keep the sidebar
+        // selection but stop the previous page and clear the player so TTS
+        // cannot keep speaking under the new highlight.
+        currentChapterBlocks = [];
+        currentChapterCanonicalBlocks = [];
+        try {
+            playerFrame.contentWindow.postMessage(
+                'PAUSE_KOKORO_PLAYER', window.location.origin);
+        } catch {
+            /* ignore */
+        }
+        try {
+            await sendToPlayer([], title || source.title,
+                'No extractable text', 0, requestId, null, false, href,
+                { suppressAutoplay: true });
+        } catch {
+            /* ignore secondary publish failures */
+        }
+        // A newer page selection may have started while the empty publish
+        // awaited storage — do not overwrite its success with this error.
+        if (source !== pdfDocument || requestId !== chapterRequestId) return;
+        chapterErrorMsg.textContent = 'Failed to load PDF page: ' +
+            String(error.message || error);
         chapterErrorMsg.hidden = false;
         throw error;
     }
@@ -1223,6 +1459,11 @@ function activateChapter(item, itemEl, continuePlaying = false, forcedStartIndex
     updateNavButtons();
     if (book) {
         startChapterLoad(item.href, item.label, continuePlaying, forcedStartIndex, options);
+    } else if (pdfDocument) {
+        activeTextChapterWrite = startPdfPageLoad(
+            item.href, item.label, forcedStartIndex,
+            options.resumeCandidate || null, options.bookmarkJump || null);
+        void activeTextChapterWrite.catch(() => {});
     } else if (textDocument) {
         activeTextChapterWrite = startTextChapterLoad(
             item.label, forcedStartIndex, options.resumeCandidate || null,
