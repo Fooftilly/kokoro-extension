@@ -6,6 +6,16 @@
  * Overlay / reader UI wires synthesis + downloads on top of these helpers.
  */
 
+import {
+    DOCUMENT_EXPORT_LIMITS,
+    assertDocumentCollectionBudget,
+} from './document-export-limits.js';
+
+export {
+    DOCUMENT_EXPORT_LIMITS,
+    assertDocumentCollectionBudget,
+} from './document-export-limits.js';
+
 export const EXPORT_SCOPE = Object.freeze({
     SENTENCE: 'sentence',
     CHAPTER: 'chapter',
@@ -15,10 +25,10 @@ export const EXPORT_SCOPE = Object.freeze({
 
 /** Documented hard caps — refuse rather than freeze the reader or grow without bound. */
 export const EXPORT_LIMITS = Object.freeze({
-    MAX_SENTENCES: 500,
-    MAX_CHARS: 120_000,
+    MAX_SENTENCES: DOCUMENT_EXPORT_LIMITS.MAX_SENTENCES,
+    MAX_CHARS: DOCUMENT_EXPORT_LIMITS.MAX_CHARS,
     /** Cap chapters pulled into an Entire-document export. */
-    MAX_CHAPTERS: 100,
+    MAX_CHAPTERS: DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS,
     /** 30 minutes of 24 kHz mono PCM across the whole merged export. */
     MAX_PCM_SAMPLES: 24_000 * 60 * 30,
     MAX_CONCURRENCY: 1,
@@ -347,21 +357,6 @@ export function flattenDocumentExportSentences({
         throw new RangeError('Document export produced no speakable sentences');
     }
     return sentences;
-}
-
-/**
- * Running raw-text budget for reader chapter collection. Throws before the
- * caller appends `nextChars` when the document would exceed MAX_CHARS.
- */
-export function assertDocumentCollectionBudget(currentChars, nextChars = 0) {
-    const current = Number.isFinite(currentChars) ? currentChars : 0;
-    const next = Number.isFinite(nextChars) ? nextChars : 0;
-    if (current + next > EXPORT_LIMITS.MAX_CHARS) {
-        throw new RangeError(
-            'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
-            '-character length limit; choose a smaller scope');
-    }
-    return current + next;
 }
 
 /**

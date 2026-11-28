@@ -6,9 +6,9 @@ import {
 } from './document-formats.js';
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
 import {
-    EXPORT_LIMITS,
+    DOCUMENT_EXPORT_LIMITS,
     assertDocumentCollectionBudget,
-} from './audio-export.js';
+} from './document-export-limits.js';
 import {
     MAX_PDF_DOCUMENT_BYTES,
     accountPdfPageChars,
@@ -2150,9 +2150,9 @@ async function collectDocumentExportChapters({
     if (tocBaseToLabel.size === 0) {
         throw new Error('Document has no exportable chapters');
     }
-    if (tocBaseToLabel.size > EXPORT_LIMITS.MAX_CHAPTERS) {
+    if (tocBaseToLabel.size > DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS) {
         throw new RangeError(
-            'Export exceeds the ' + EXPORT_LIMITS.MAX_CHAPTERS +
+            'Export exceeds the ' + DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS +
             '-chapter limit; export chapters individually');
     }
 

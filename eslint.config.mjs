@@ -86,6 +86,7 @@ export default [
       'pdf-reader.js',
       'audio-manager.js',
       'audio-export.js',
+      'document-export-limits.js',
       'model-data-store.js',
       'onnx-kokoro-inputs.js',
       'model-catalog.js',
