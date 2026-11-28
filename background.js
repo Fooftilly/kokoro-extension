@@ -540,76 +540,92 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
 /** In-flight FastAPI fetches keyed by optional requestId for hard-cancel. */
 const ttsFetchControllers = new Map();
 
+function cancelTtsFetch(requestId) {
+    const controller = ttsFetchControllers.get(requestId);
+    if (controller) {
+        try { controller.abort(); } catch (_) { /* ignore */ }
+    }
+    return { success: true };
+}
+
+function ttsBackendCapabilitiesResponse(request) {
+    // Read-only metadata must never probe FastAPI or download/load a model.
+    // Real availability belongs to each runtime's status() path.
+    try {
+        return {
+            success: true,
+            capabilities: request.backend === undefined
+                ? TtsProviders.listCapabilities()
+                : [TtsProviders.getCapabilities(request.backend)],
+        };
+    } catch (error) {
+        return { success: false, kind: 'invalid-backend', error: error.message };
+    }
+}
+
+async function fetchTtsAudio(request) {
+    const fetchController = new AbortController();
+    const requestId = request.requestId;
+    if (requestId != null) {
+        ttsFetchControllers.set(requestId, fetchController);
+    }
+    try {
+        const selected = await browser.storage.sync.get({ ttsBackend: TtsProviders.FASTAPI });
+        const selectedBackend = TtsProviders.resolveBackend(selected.ttsBackend);
+        const requestedBackend = TtsProviders.resolveBackend(request.backend);
+        if (selectedBackend !== TtsProviders.FASTAPI ||
+            requestedBackend !== TtsProviders.FASTAPI) {
+            return TtsProviders.unavailableResponse(
+                selectedBackend !== TtsProviders.FASTAPI
+                    ? selectedBackend
+                    : requestedBackend
+            );
+        }
+        if (fetchController.signal.aborted) {
+            return { success: false, aborted: true, error: 'Aborted' };
+        }
+        const started = performance.now();
+        const response = await fetch(request.endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(request.payload),
+            signal: fetchController.signal,
+        });
+        if (!response.ok) {
+            const errText = await response.text();
+            throw new Error(`API Error: ${response.status} ${errText}`);
+        }
+        // Stream the body so firstBodyByteMs is time-to-first-byte, not
+        // full-buffer completion. This is TTFB, not decoded/playable TTFA.
+        const { dataUrl, firstBodyByteMs } =
+            await readTtsResponseAsDataUrl(response, started, fetchController.signal);
+        return { success: true, dataUrl, firstBodyByteMs };
+    } catch (e) {
+        if (e?.name === 'AbortError' || fetchController.signal.aborted) {
+            return { success: false, aborted: true, error: 'Aborted' };
+        }
+        console.error("Background fetch failed:", e);
+        return { success: false, error: e.message };
+    } finally {
+        if (requestId != null) ttsFetchControllers.delete(requestId);
+    }
+}
+
 browser.runtime.onMessage.addListener(async (request, sender) => {
     if (request.action === "REQUEST_TTS" && request.text) {
         if (sender.tab) {
             await handleTtsAction(sender.tab, "send-to-kokoro", request.text);
         }
-    } else if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
-        // Read-only metadata must never probe FastAPI or download/load a model.
-        // Real availability belongs to each runtime's status() path.
-        try {
-            return {
-                success: true,
-                capabilities: request.backend === undefined
-                    ? TtsProviders.listCapabilities()
-                    : [TtsProviders.getCapabilities(request.backend)],
-            };
-        } catch (error) {
-            return { success: false, kind: 'invalid-backend', error: error.message };
-        }
-    } else if (request.action === "CANCEL_FETCH_TTS_AUDIO") {
-        const controller = ttsFetchControllers.get(request.requestId);
-        if (controller) {
-            try { controller.abort(); } catch (_) { /* ignore */ }
-        }
-        return { success: true };
-    } else if (request.action === "FETCH_TTS_AUDIO") {
-        const fetchController = new AbortController();
-        const requestId = request.requestId;
-        if (requestId != null) {
-            ttsFetchControllers.set(requestId, fetchController);
-        }
-        try {
-            const selected = await browser.storage.sync.get({ ttsBackend: TtsProviders.FASTAPI });
-            const selectedBackend = TtsProviders.resolveBackend(selected.ttsBackend);
-            const requestedBackend = TtsProviders.resolveBackend(request.backend);
-            if (selectedBackend !== TtsProviders.FASTAPI || requestedBackend !== TtsProviders.FASTAPI) {
-                return TtsProviders.unavailableResponse(
-                    selectedBackend !== TtsProviders.FASTAPI ? selectedBackend : requestedBackend
-                );
-            }
-            if (fetchController.signal.aborted) {
-                return { success: false, aborted: true, error: 'Aborted' };
-            }
-            const started = performance.now();
-            const response = await fetch(request.endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(request.payload),
-                signal: fetchController.signal,
-            });
-
-            if (!response.ok) {
-                const errText = await response.text();
-                throw new Error(`API Error: ${response.status} ${errText}`);
-            }
-
-            // Stream the body so firstBodyByteMs is time-to-first-byte, not
-            // full-buffer completion. This is TTFB, not decoded/playable TTFA.
-            const { dataUrl, firstBodyByteMs } =
-                await readTtsResponseAsDataUrl(response, started, fetchController.signal);
-            return { success: true, dataUrl, firstBodyByteMs };
-
-        } catch (e) {
-            if (e?.name === 'AbortError' || fetchController.signal.aborted) {
-                return { success: false, aborted: true, error: 'Aborted' };
-            }
-            console.error("Background fetch failed:", e);
-            return { success: false, error: e.message };
-        } finally {
-            if (requestId != null) ttsFetchControllers.delete(requestId);
-        }
+        return;
+    }
+    if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
+        return ttsBackendCapabilitiesResponse(request);
+    }
+    if (request.action === "CANCEL_FETCH_TTS_AUDIO") {
+        return cancelTtsFetch(request.requestId);
+    }
+    if (request.action === "FETCH_TTS_AUDIO") {
+        return fetchTtsAudio(request);
     }
 });
 
