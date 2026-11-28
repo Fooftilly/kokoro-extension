@@ -25,6 +25,7 @@ describe('MediaPipe playback cross-tab cache lease', () => {
         let notifySynthesis;
         const synthesisStarted = new Promise(resolve => { notifySynthesis = resolve; });
         const provider = {
+            initialize: jest.fn(async () => {}),
             synthesize: jest.fn(() => {
                 notifySynthesis();
                 return new Promise(resolve => { releaseSynthesis = resolve; });
@@ -62,6 +63,7 @@ describe('MediaPipe playback cross-tab cache lease', () => {
 
     test('cancelling a queued synthesis aborts its requested lock before inference', async () => {
         const provider = {
+            initialize: jest.fn(async () => {}),
             synthesize: jest.fn(), close: jest.fn(), cancel: jest.fn(),
         };
         MediaPipeKokoroProvider.mockImplementation(() => provider);

@@ -26,6 +26,10 @@ export class MediaPipeKokoroProvider {
         this.modelUrl = null;
         this.loading = null;
         this.closing = null;
+        // Bumped by cancel() even while initialize() is still loading the SDK
+        // (engine is null). synthesize() rechecks after initialize so a cancel
+        // during cold start cannot start native inference once the engine is ready.
+        this.cancellationGeneration = 0;
     }
 
     get store() {
@@ -105,7 +109,9 @@ export class MediaPipeKokoroProvider {
             !/^[a-z]{2}_[a-z]+$/.test(voiceId)) {
             throw new TypeError('Invalid text, speaking rate, or MediaPipe voice');
         }
+        const generation = this.cancellationGeneration;
         await this.initialize();
+        this.assertNotCancelled(generation);
         // Diagnostic hook for cancel-join: fire only once native synth is pending.
         this.notifyInferenceStarted();
         const result = await this.engine.synthesize(text, { voiceId, speakingRate });
@@ -113,6 +119,12 @@ export class MediaPipeKokoroProvider {
         // Never validate a backend with silent, non-finite or unbounded PCM.
         validateKokoroPcm(result?.samples, result?.sampleRateHz);
         return { samples: result.samples, sampleRateHz: result.sampleRateHz, voiceId };
+    }
+
+    assertNotCancelled(generation) {
+        if (generation !== this.cancellationGeneration) {
+            throw new DOMException('MediaPipe speech cancelled', 'AbortError');
+        }
     }
 
     /** Optional diagnostic hook (cancel-join). Must not affect synthesis. */
@@ -127,6 +139,7 @@ export class MediaPipeKokoroProvider {
     }
 
     async cancel() {
+        this.cancellationGeneration++;
         if (this.engine && typeof this.engine.cancel === 'function') await this.engine.cancel();
     }
 

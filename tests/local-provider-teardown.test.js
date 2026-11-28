@@ -177,6 +177,30 @@ describe('local provider teardown retains no stale native resources', () => {
         expect(provider.loadDictionary).toHaveBeenCalledTimes(2);
     });
 
+    test('MediaPipe cancel during cold initialize aborts before native synthesize', async () => {
+        const provider = mediaProvider();
+        const ready = deferred();
+        const engine = {
+            synthesize: jest.fn(async () => ({
+                samples: new Float32Array([0.1, -0.1, 0.05]),
+                sampleRateHz: 24000,
+            })),
+            cancel: jest.fn(async () => {}),
+            close: jest.fn(async () => {}),
+        };
+        jest.spyOn(provider, 'loadEngine').mockImplementation(async () => {
+            await ready.promise;
+            provider.engine = engine;
+            provider.modelUrl = 'blob:cold-media';
+        });
+        const speech = provider.synthesize('Cold start sentence.');
+        await provider.cancel();
+        ready.resolve();
+        await expect(speech).rejects.toMatchObject({ name: 'AbortError' });
+        expect(engine.synthesize).not.toHaveBeenCalled();
+        await provider.close();
+    });
+
     test('failed initialization does not prevent close or a later clean retry', async () => {
         const provider = mediaProvider();
         const ready = deferred();

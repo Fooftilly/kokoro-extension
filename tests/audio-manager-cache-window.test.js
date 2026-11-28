@@ -24,6 +24,7 @@ describe('bounded playback sentence cache and download leases (#57)', () => {
         URL.createObjectURL = jest.fn(() => 'blob:kokoro-' + (++nextUrl));
         URL.revokeObjectURL = jest.fn();
         provider = {
+            initialize: jest.fn(async () => {}),
             synthesize: jest.fn().mockImplementation(async () => pcm()),
             cancel: jest.fn(async () => {}),
             close: jest.fn(async () => {}),

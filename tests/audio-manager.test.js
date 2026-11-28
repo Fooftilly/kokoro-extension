@@ -36,6 +36,7 @@ function installMediaPipeBlobUrls(...urls) {
         samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
     }));
     MediaPipeKokoroProvider.mockImplementation(() => ({
+        initialize: jest.fn(async () => {}),
         synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
     }));
     let i = 0;
@@ -69,6 +70,7 @@ describe('AudioManager', () => {
             samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
         }));
         OnnxKokoroProvider.mockImplementation(() => ({
+            initialize: jest.fn(async () => {}),
             synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn(() => 'blob:onnx-offline');
@@ -90,6 +92,7 @@ describe('AudioManager', () => {
         const synthesize = jest.fn().mockRejectedValue(new Error(
             'English dictionary missing; use model manager to install it.'));
         OnnxKokoroProvider.mockImplementation(() => ({
+            initialize: jest.fn(async () => {}),
             synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn();
@@ -242,6 +245,7 @@ describe('AudioManager', () => {
             samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
         }));
         MediaPipeKokoroProvider.mockImplementation(() => ({
+            initialize: jest.fn(async () => {}),
             synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn(() => 'blob:export-local');
@@ -287,6 +291,7 @@ describe('AudioManager', () => {
             samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
         }));
         MediaPipeKokoroProvider.mockImplementation(() => ({
+            initialize: jest.fn(async () => {}),
             synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn(() => 'blob:local-after-flip');
