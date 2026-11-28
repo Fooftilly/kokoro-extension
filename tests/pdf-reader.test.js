@@ -168,6 +168,25 @@ describe('text item ordering and paragraph grouping', () => {
         ]);
     });
 
+    test('keeps wide aligned-baseline columns in left-then-right order', () => {
+        // Same y on both sides must not collapse into label/value row-major
+        // when the left runs are wide prose, not short form cells.
+        const blocks = blocksFromPdfTextContent({
+            items: [
+                { str: 'Left wide one', transform: [1, 0, 0, 1, 40, 700], width: 200 },
+                { str: 'Left wide two', transform: [1, 0, 0, 1, 40, 660], width: 200 },
+                { str: 'Left wide three', transform: [1, 0, 0, 1, 40, 620], width: 200 },
+                { str: 'Right one', transform: [1, 0, 0, 1, 320, 700], width: 40 },
+                { str: 'Right two', transform: [1, 0, 0, 1, 320, 660], width: 40 },
+                { str: 'Right three', transform: [1, 0, 0, 1, 320, 620], width: 40 },
+            ],
+        });
+        expect(blocks.map((b) => b.content)).toEqual([
+            'Left wide one', 'Left wide two', 'Left wide three',
+            'Right one', 'Right two', 'Right three',
+        ]);
+    });
+
     test('joins contiguous same-line fragments without inventing spaces', () => {
         const blocks = blocksFromPdfTextContent({
             items: [
