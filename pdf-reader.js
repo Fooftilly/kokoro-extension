@@ -431,8 +431,24 @@ function estimateBodyColumnGutter(rows) {
     };
 }
 
+/**
+ * Forms / two-column tables place a left label beside a right value on the
+ * same baseline. That is not independent flowing prose — keep row-major order.
+ */
+function isAlignedLabelValueTable(left, right) {
+    if (left.length < 2 || left.length !== right.length) return false;
+    const used = new Set();
+    for (const row of left) {
+        const match = right.findIndex((other, index) =>
+            !used.has(index) && Math.abs(row.y - other.y) < 4);
+        if (match < 0) return false;
+        used.add(match);
+    }
+    return used.size === left.length;
+}
+
 function tryColumnPartition(bodyRows, gutter) {
-    if (bodyRows.length < 4 || !gutter) return null;
+    if (bodyRows.length < 6 || !gutter) return null;
     const { mid, gap } = gutter;
     const left = [];
     const right = [];
@@ -442,10 +458,13 @@ function tryColumnPartition(bodyRows, gutter) {
         else if (kind === 'right') right.push(row);
         else return null;
     }
-    if (left.length < 2 || right.length < 2 ||
+    // Need enough flowing items per side; short label/value pairs stay
+    // row-major even when x clusters look column-like.
+    if (left.length < 3 || right.length < 3 ||
         left.length + right.length !== bodyRows.length) {
         return null;
     }
+    if (isAlignedLabelValueTable(left, right)) return null;
     return left.sort(byReadingOrder).concat(right.sort(byReadingOrder));
 }
 
@@ -491,6 +510,28 @@ function orderPdfTextItems(rows) {
         .concat(orderedBody)
         .concat(below.sort(byReadingOrder));
 }
+/**
+ * Decide whether two same-line PDF.js runs should be concatenated or spaced.
+ * Contiguous fragments (font/style splits inside a word or number) sit within
+ * a small horizontal gap; genuine word gaps are larger relative to glyph size.
+ */
+function joinPdfSameLineFragments(prev, next, currentText) {
+    if (/[\s-]$/.test(currentText) || /^\s/.test(next.str)) {
+        return currentText + next.str;
+    }
+    const prevRight = prev.x + (Number(prev.width) || 0);
+    const gap = next.x - prevRight;
+    const trimmed = String(prev.str || '').replace(/\s+/g, '');
+    const avgChar = trimmed.length && Number(prev.width) > 0
+        ? Number(prev.width) / trimmed.length
+        : Math.max(Math.abs(prev.transform?.[0]) || 0, 4) * 0.5;
+    const contiguousTol = Math.max(avgChar * 0.35, 1.25);
+    if (gap <= contiguousTol) {
+        return currentText + next.str;
+    }
+    return currentText + ' ' + next.str;
+}
+
 function groupPdfParagraphs(orderedItems) {
     if (!orderedItems.length) return [];
     const paragraphs = [];
@@ -501,8 +542,7 @@ function groupPdfParagraphs(orderedItems) {
         const yGap = Math.abs(prev.y - item.y);
         const sameLine = yGap < 4;
         if (sameLine) {
-            current += (/[\s-]$/.test(current) || /^\s/.test(item.str) ? '' : ' ') +
-                item.str;
+            current = joinPdfSameLineFragments(prev, item, current);
         } else if (yGap < 16) {
             current += (/[\s-]$/.test(current) ? '' : ' ') + item.str;
         } else {

@@ -1185,6 +1185,24 @@ async function startPdfPageLoad(href, title, forcedStartIndex = null, resumeCand
             { suppressAutoplay: playback.suppressAutoplay });
     } catch (error) {
         if (source !== pdfDocument || requestId !== chapterRequestId) return;
+        // Blank / image-only pages are normal in mixed PDFs. Keep the sidebar
+        // selection but stop the previous page and clear the player so TTS
+        // cannot keep speaking under the new highlight.
+        currentChapterBlocks = [];
+        currentChapterCanonicalBlocks = [];
+        try {
+            playerFrame.contentWindow.postMessage(
+                'PAUSE_KOKORO_PLAYER', window.location.origin);
+        } catch {
+            /* ignore */
+        }
+        try {
+            await sendToPlayer([], title || source.title,
+                'No extractable text', 0, requestId, null, false, href,
+                { suppressAutoplay: true });
+        } catch {
+            /* ignore secondary publish failures */
+        }
         chapterErrorMsg.textContent = 'Failed to load PDF page: ' +
             String(error.message || error);
         chapterErrorMsg.hidden = false;

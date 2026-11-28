@@ -65,15 +65,21 @@ describe('text item ordering and paragraph grouping', () => {
     });
 
     test('uses left-then-right column order when every item is partitioned', () => {
+        // Stagger column baselines so aligned label/value tables are not
+        // mistaken for flowing prose columns.
         const blocks = blocksFromPdfTextContent({
             items: [
                 { str: 'L1', transform: [1, 0, 0, 1, 40, 700], width: 20 },
                 { str: 'L2', transform: [1, 0, 0, 1, 40, 660], width: 20 },
-                { str: 'R1', transform: [1, 0, 0, 1, 320, 700], width: 20 },
-                { str: 'R2', transform: [1, 0, 0, 1, 320, 660], width: 20 },
+                { str: 'L3', transform: [1, 0, 0, 1, 40, 620], width: 20 },
+                { str: 'R1', transform: [1, 0, 0, 1, 320, 695], width: 20 },
+                { str: 'R2', transform: [1, 0, 0, 1, 320, 655], width: 20 },
+                { str: 'R3', transform: [1, 0, 0, 1, 320, 615], width: 20 },
             ],
         });
-        expect(blocks.map((b) => b.content)).toEqual(['L1', 'L2', 'R1', 'R2']);
+        expect(blocks.map((b) => b.content)).toEqual([
+            'L1', 'L2', 'L3', 'R1', 'R2', 'R3',
+        ]);
     });
 
     test('keeps centered headings above a lossless two-column body', () => {
@@ -82,12 +88,14 @@ describe('text item ordering and paragraph grouping', () => {
                 { str: 'Centered heading', transform: [1, 0, 0, 1, 180, 740], width: 80 },
                 { str: 'L1', transform: [1, 0, 0, 1, 40, 700], width: 20 },
                 { str: 'L2', transform: [1, 0, 0, 1, 40, 660], width: 20 },
-                { str: 'R1', transform: [1, 0, 0, 1, 320, 700], width: 20 },
-                { str: 'R2', transform: [1, 0, 0, 1, 320, 660], width: 20 },
+                { str: 'L3', transform: [1, 0, 0, 1, 40, 620], width: 20 },
+                { str: 'R1', transform: [1, 0, 0, 1, 320, 695], width: 20 },
+                { str: 'R2', transform: [1, 0, 0, 1, 320, 655], width: 20 },
+                { str: 'R3', transform: [1, 0, 0, 1, 320, 615], width: 20 },
             ],
         });
         expect(blocks.map((b) => b.content)).toEqual([
-            'Centered heading', 'L1', 'L2', 'R1', 'R2',
+            'Centered heading', 'L1', 'L2', 'L3', 'R1', 'R2', 'R3',
         ]);
     });
 
@@ -96,14 +104,16 @@ describe('text item ordering and paragraph grouping', () => {
             items: [
                 { str: 'L1', transform: [1, 0, 0, 1, 40, 700], width: 20 },
                 { str: 'L2', transform: [1, 0, 0, 1, 40, 660], width: 20 },
-                { str: 'R1', transform: [1, 0, 0, 1, 320, 700], width: 20 },
-                { str: 'R2', transform: [1, 0, 0, 1, 320, 660], width: 20 },
+                { str: 'L3', transform: [1, 0, 0, 1, 40, 620], width: 20 },
+                { str: 'R1', transform: [1, 0, 0, 1, 320, 695], width: 20 },
+                { str: 'R2', transform: [1, 0, 0, 1, 320, 655], width: 20 },
+                { str: 'R3', transform: [1, 0, 0, 1, 320, 615], width: 20 },
                 // Same left edge as L*, but wide enough to cross the mid gutter.
-                { str: 'Footer across', transform: [1, 0, 0, 1, 40, 620], width: 360 },
+                { str: 'Footer across', transform: [1, 0, 0, 1, 40, 580], width: 360 },
             ],
         });
         expect(blocks.map((b) => b.content)).toEqual([
-            'L1', 'L2', 'R1', 'R2', 'Footer across',
+            'L1', 'L2', 'L3', 'R1', 'R2', 'R3', 'Footer across',
         ]);
     });
 
@@ -113,13 +123,50 @@ describe('text item ordering and paragraph grouping', () => {
                 { str: 'Wide title', transform: [1, 0, 0, 1, 0, 760], width: 20 },
                 { str: 'L1', transform: [1, 0, 0, 1, 100, 700], width: 20 },
                 { str: 'L2', transform: [1, 0, 0, 1, 100, 660], width: 20 },
-                { str: 'R1', transform: [1, 0, 0, 1, 230, 700], width: 20 },
-                { str: 'R2', transform: [1, 0, 0, 1, 230, 660], width: 20 },
+                { str: 'L3', transform: [1, 0, 0, 1, 100, 620], width: 20 },
+                { str: 'R1', transform: [1, 0, 0, 1, 280, 695], width: 20 },
+                { str: 'R2', transform: [1, 0, 0, 1, 280, 655], width: 20 },
+                { str: 'R3', transform: [1, 0, 0, 1, 280, 615], width: 20 },
             ],
         });
         expect(blocks.map((b) => b.content)).toEqual([
-            'Wide title', 'L1', 'L2', 'R1', 'R2',
+            'Wide title', 'L1', 'L2', 'L3', 'R1', 'R2', 'R3',
         ]);
+    });
+
+    test('keeps label/value form rows in reading order instead of column lists', () => {
+        const blocks = blocksFromPdfTextContent({
+            items: [
+                { str: 'Name:', transform: [1, 0, 0, 1, 40, 720], width: 30 },
+                { str: 'Alice', transform: [1, 0, 0, 1, 280, 720], width: 30 },
+                { str: 'Amount:', transform: [1, 0, 0, 1, 40, 700], width: 40 },
+                { str: '100 euros', transform: [1, 0, 0, 1, 280, 700], width: 50 },
+            ],
+        });
+        expect(blocks.map((b) => b.content)).toEqual([
+            'Name: Alice', 'Amount: 100 euros',
+        ]);
+    });
+
+    test('joins contiguous same-line fragments without inventing spaces', () => {
+        const blocks = blocksFromPdfTextContent({
+            items: [
+                { str: 'The result is', transform: [1, 0, 0, 1, 40, 720], width: 70 },
+                { str: '1', transform: [1, 0, 0, 1, 118, 720], width: 5 },
+                { str: '.25', transform: [1, 0, 0, 1, 123, 720], width: 12 },
+            ],
+        });
+        expect(blocks.map((b) => b.content)).toEqual(['The result is 1.25']);
+    });
+
+    test('joins font-split word fragments without a spurious space', () => {
+        const blocks = blocksFromPdfTextContent({
+            items: [
+                { str: 'micro', transform: [1, 0, 0, 1, 40, 720], width: 28 },
+                { str: 'scope', transform: [1, 0, 0, 1, 68, 720], width: 30 },
+            ],
+        });
+        expect(blocks.map((b) => b.content)).toEqual(['microscope']);
     });
 
     test('rejects pages that exceed the extraction character limit', () => {
