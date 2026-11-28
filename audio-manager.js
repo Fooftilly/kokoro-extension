@@ -32,10 +32,17 @@ let remoteRequestSeq = 0;
 /** Globally unique request token for abortable FastAPI fetches. */
 export function allocateRemoteRequestId() {
     remoteRequestSeq += 1;
-    const rand = typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : Math.random().toString(36).slice(2) + Date.now().toString(36);
-    return 'tts-' + remoteRequestSeq + '-' + rand;
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return 'tts-' + remoteRequestSeq + '-' + crypto.randomUUID();
+    }
+    // Extension pages always expose Web Crypto; avoid Math.random (Sonar S2245).
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return 'tts-' + remoteRequestSeq + '-' + hex;
 }
 
 export class AudioManager {
