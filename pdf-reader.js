@@ -182,9 +182,20 @@ export function createPdfLoadingSession(buffer, pdfjs, options = {}) {
 
     session.open = async function openPdfLoadingSession() {
         try {
-            const pdf = await loadingTask.promise;
+            // PDF.js destroy() rejects with a plain Error("Loading aborted");
+            // map that to AbortError only when we cancelled this session.
+            const pdf = await loadingTask.promise.catch((error) => {
+                if (session._destroyed) {
+                    throw Object.assign(new Error('PDF work cancelled'), {
+                        name: 'AbortError',
+                    });
+                }
+                throw error;
+            });
             if (session._destroyed) {
-                throw new DOMException('PDF work cancelled', 'AbortError');
+                throw Object.assign(new Error('PDF work cancelled'), {
+                    name: 'AbortError',
+                });
             }
             if (!Number.isInteger(pdf?.numPages) || pdf.numPages < 1) {
                 await destroyPdfSession(session);
@@ -393,15 +404,36 @@ function classifyPdfColumnRow(row, mid, gap) {
     return 'mid';
 }
 
-function tryColumnPartition(bodyRows) {
-    if (bodyRows.length < 4) return null;
-    const xs = bodyRows.map((row) => row.x).sort((a, b) => a - b);
-    const minX = xs[0];
-    const maxX = xs[xs.length - 1];
+/**
+ * Infer column gutter from repeated body x positions so a one-off spanning
+ * title at x=0 cannot skew the midpoint into the left column.
+ */
+function estimateBodyColumnGutter(rows) {
+    const counts = new Map();
+    for (const row of rows) {
+        const key = Math.round(Number(row.x) / 5) * 5;
+        counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const strong = [...counts.entries()]
+        .filter(([, count]) => count >= 2)
+        .map(([x]) => x)
+        .sort((a, b) => a - b);
+    if (strong.length < 2) return null;
+    const minX = strong[0];
+    const maxX = strong[strong.length - 1];
     const span = maxX - minX;
     if (!(span > 120)) return null;
-    const mid = minX + span / 2;
-    const gap = span * 0.08;
+    return {
+        minX,
+        maxX,
+        mid: minX + span / 2,
+        gap: span * 0.08,
+    };
+}
+
+function tryColumnPartition(bodyRows, gutter) {
+    if (bodyRows.length < 4 || !gutter) return null;
+    const { mid, gap } = gutter;
     const left = [];
     const right = [];
     for (const row of bodyRows) {
@@ -421,25 +453,26 @@ function orderPdfTextItems(rows) {
     if (rows.length < 4) {
         return [...rows].sort(byReadingOrder);
     }
-    const xs = rows.map((row) => row.x).sort((a, b) => a - b);
-    const minX = xs[0];
-    const maxX = xs[xs.length - 1];
-    const span = maxX - minX;
-    if (!(span > 120)) {
+    const gutter = estimateBodyColumnGutter(rows);
+    if (!gutter) {
         return [...rows].sort(byReadingOrder);
     }
-    const mid = minX + span / 2;
-    const gap = span * 0.08;
+    const { mid, gap, minX, maxX } = gutter;
 
     const bands = [];
     const body = [];
     for (const row of rows) {
         const kind = classifyPdfColumnRow(row, mid, gap);
-        if (kind === 'left' || kind === 'right') body.push(row);
-        else bands.push(row);
+        if (kind === 'left' || kind === 'right') {
+            // Outliers far from repeated body x clusters are title/footer bands.
+            if (row.x < minX - 20 || row.x > maxX + 20) bands.push(row);
+            else body.push(row);
+        } else {
+            bands.push(row);
+        }
     }
 
-    const orderedBody = tryColumnPartition(body);
+    const orderedBody = tryColumnPartition(body, gutter);
     if (!orderedBody) {
         return [...rows].sort(byReadingOrder);
     }

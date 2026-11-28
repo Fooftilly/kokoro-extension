@@ -1133,7 +1133,8 @@ function resolvePdfPagePlaybackStart(blocks, forcedStartIndex, resumeCandidate,
             chapterFingerprint: fingerprintChapterBlocks(blocks),
             chapterBlockCount: blocks.length,
         });
-        if (shouldOfferResumeChoice(target, flatToc[0]?.href)) {
+        if (shouldOfferResumeChoice(
+            target, pdfDocument?.firstTextHref || flatToc[0]?.href)) {
             showResumeBanner(target);
             startIndex = 0;
         } else if (!target.ok) {

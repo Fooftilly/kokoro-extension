@@ -107,6 +107,21 @@ describe('text item ordering and paragraph grouping', () => {
         ]);
     });
 
+    test('does not let a left-edge title skew the column gutter into the body', () => {
+        const blocks = blocksFromPdfTextContent({
+            items: [
+                { str: 'Wide title', transform: [1, 0, 0, 1, 0, 760], width: 20 },
+                { str: 'L1', transform: [1, 0, 0, 1, 100, 700], width: 20 },
+                { str: 'L2', transform: [1, 0, 0, 1, 100, 660], width: 20 },
+                { str: 'R1', transform: [1, 0, 0, 1, 230, 700], width: 20 },
+                { str: 'R2', transform: [1, 0, 0, 1, 230, 660], width: 20 },
+            ],
+        });
+        expect(blocks.map((b) => b.content)).toEqual([
+            'Wide title', 'L1', 'L2', 'R1', 'R2',
+        ]);
+    });
+
     test('rejects pages that exceed the extraction character limit', () => {
         const huge = 'x'.repeat(MAX_PDF_PAGE_TEXT_CHARS + 10);
         expect(() => blocksFromPdfTextContent({
@@ -164,7 +179,8 @@ function fakePdfjs({
                 async destroy() {
                     destroyed.count += 1;
                     if (rejectOpen) {
-                        rejectOpen(new DOMException('PDF work cancelled', 'AbortError'));
+                        // Match PDF.js handshake abort: plain Error, not AbortError.
+                        rejectOpen(new Error('Loading aborted'));
                         rejectOpen = null;
                         resolveOpen = null;
                     }

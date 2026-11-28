@@ -99,6 +99,8 @@ const PDFJS_WORKER_SRC = 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs';
 const PDFJS_WORKER_DEST = 'pdf.worker.min.mjs';
 const PDFJS_CMAPS_SRC = 'node_modules/pdfjs-dist/cmaps';
 const PDFJS_CMAPS_DEST = 'cmaps';
+const PDFJS_LICENSE_SRC = 'node_modules/pdfjs-dist/LICENSE';
+const PDFJS_LICENSE_DEST = 'pdfjs-LICENSE';
 
 // Executable TTS SDKs and WASM ship inside the signed extension package.
 // Model weights/data are downloaded separately, only with user consent.
@@ -392,10 +394,12 @@ function build() {
         copyFile(path.join(__dirname, EPUBJS_SRC), path.join(browserDist, EPUBJS_DEST));
         copyFile(path.join(__dirname, JSZIP_SRC), path.join(browserDist, JSZIP_DEST));
 
-        // Copy PDF.js + worker + packed CMaps (same-origin; never CDN).
+        // Copy PDF.js + worker + packed CMaps + Apache-2.0 license (same-origin; never CDN).
         copyFile(path.join(__dirname, PDFJS_SRC), path.join(browserDist, PDFJS_DEST));
         copyFile(path.join(__dirname, PDFJS_WORKER_SRC),
             path.join(browserDist, PDFJS_WORKER_DEST));
+        copyFile(path.join(__dirname, PDFJS_LICENSE_SRC),
+            path.join(browserDist, PDFJS_LICENSE_DEST));
         copyDir(path.join(__dirname, PDFJS_CMAPS_SRC),
             path.join(browserDist, PDFJS_CMAPS_DEST));
 
