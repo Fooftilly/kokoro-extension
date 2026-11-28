@@ -20,6 +20,11 @@ export const EXPORT_LIMITS = Object.freeze({
     /** 30 minutes of 24 kHz mono PCM across the whole merged export. */
     MAX_PCM_SAMPLES: 24_000 * 60 * 30,
     MAX_CONCURRENCY: 1,
+    /**
+     * Cap concurrent export download Blob URLs (independent of exportInFlight).
+     * Cancel/restart must not accumulate unbounded Save As leases.
+     */
+    MAX_OUTSTANDING_DOWNLOADS: 1,
 });
 
 const LOCAL_BACKENDS = new Set(['mediapipe', 'onnx']);

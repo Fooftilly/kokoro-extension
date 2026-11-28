@@ -643,5 +643,6 @@ describe('runScopedAudioExport orchestration (#197)', () => {
         expect(EXPORT_LIMITS.MAX_CHARS).toBeGreaterThan(0);
         expect(EXPORT_LIMITS.MAX_PCM_SAMPLES).toBeGreaterThan(0);
         expect(EXPORT_LIMITS.MAX_CONCURRENCY).toBe(1);
+        expect(EXPORT_LIMITS.MAX_OUTSTANDING_DOWNLOADS).toBe(1);
     });
 });

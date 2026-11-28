@@ -24,6 +24,7 @@ global.browser = {
     },
     downloads: {
         download: jest.fn(() => Promise.resolve(1)),
+        cancel: jest.fn(() => Promise.resolve()),
     },
     runtime: {
         sendMessage: jest.fn(),
@@ -657,7 +658,7 @@ describe('overlay.js logic', () => {
         expect(manager.retainWindow).toHaveBeenCalledWith(0);
     });
 
-    test('pins a local audio URL until Chrome/Firefox reports download completion', async () => {
+    test('releases source pin once download Blob owns bytes; revokes URL on complete', async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
         const { AudioManager } = require('../audio-manager.js');
         const manager = AudioManager.mock.results[0].value;
@@ -666,17 +667,20 @@ describe('overlay.js logic', () => {
         mockCachedGetAudio(manager);
         const listeners = installDownloadChangeListeners();
         browser.downloads.download.mockResolvedValue(17);
+        URL.revokeObjectURL.mockClear();
 
         document.getElementById('saveAudio').click();
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await waitForDownloadCalls(1);
         expect(manager.pinAudio).toHaveBeenCalledWith(
             0, expect.objectContaining({ settings: expect.any(Object) }));
-        expect(release).not.toHaveBeenCalled();
-        expect(listeners.size).toBe(1);
-        for (const fn of [...listeners]) fn({ id: 18, state: { current: 'complete' } });
-        expect(release).not.toHaveBeenCalled();
-        for (const fn of [...listeners]) fn({ id: 17, state: { current: 'complete' } });
+        // Independent download Blob owns the bytes — synthesis pin drops now.
         expect(release).toHaveBeenCalledTimes(1);
+        expect(listeners.size).toBe(1);
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        for (const fn of [...listeners]) fn({ id: 18, state: { current: 'complete' } });
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        for (const fn of [...listeners]) fn({ id: 17, state: { current: 'complete' } });
+        expect(URL.revokeObjectURL).toHaveBeenCalled();
         expect(listeners.size).toBe(0);
         delete browser.downloads.onChanged;
     });
@@ -854,7 +858,7 @@ describe('overlay.js logic', () => {
         }
     }
 
-    test('cancel during pending Save As unblocks export and keeps lease until terminal', async () => {
+    test('cancel during pending Save As unblocks export and keeps Blob URL until terminal', async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
         const { AudioManager } = require('../audio-manager.js');
         const manager = AudioManager.mock.results[0].value;
@@ -864,20 +868,87 @@ describe('overlay.js logic', () => {
         const listeners = installDownloadChangeListeners();
         browser.downloads.download.mockReset();
         browser.downloads.download.mockImplementation(async () => 77);
+        browser.downloads.cancel.mockClear();
+        URL.revokeObjectURL.mockClear();
         document.getElementById('saveAudio').click();
         await waitForDownloadCalls(1);
         expect(document.getElementById('saveAudio').disabled).toBe(true);
+        // Source pin already released; download Blob URL still leased.
+        expect(release).toHaveBeenCalled();
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
         document.getElementById('cancelExport').click();
         await new Promise(resolve => setTimeout(resolve, 40));
         expect(document.getElementById('status').textContent).toMatch(/cancel/i);
-        expect(document.getElementById('saveAudio').disabled).toBe(false);
-        // Lease retained until browser terminal state.
-        expect(release).not.toHaveBeenCalled();
+        // Budget still holds the outstanding download Blob URL lease.
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+        expect(browser.downloads.cancel).toHaveBeenCalledWith(77);
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
         for (const fn of [...listeners]) {
             fn({ id: 77, state: { current: 'complete' } });
         }
         await new Promise(resolve => setTimeout(resolve, 20));
-        expect(release).toHaveBeenCalled();
+        expect(URL.revokeObjectURL).toHaveBeenCalled();
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        delete browser.downloads.onChanged;
+    });
+
+    test('repeated cancel/restart cannot accumulate outstanding download Blob URLs', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
+        let downloadSeq = 0;
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(async () => {
+            downloadSeq += 1;
+            return 500 + downloadSeq;
+        });
+        browser.downloads.cancel.mockClear();
+        URL.createObjectURL.mockClear();
+        URL.revokeObjectURL.mockClear();
+
+        // First export accepts a download that never reaches terminal.
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1);
+        document.getElementById('cancelExport').click();
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(document.getElementById('status').textContent).toMatch(/cancel/i);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        // Save stays blocked while the outstanding lease occupies the budget.
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+
+        // Further cancel/restart attempts must not allocate more Blob URLs.
+        // Save is disabled while the budget is exhausted; also exercise the
+        // handler guard if a click is delivered anyway.
+        for (let i = 0; i < 4; i++) {
+            document.getElementById('saveAudio').disabled = false;
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(browser.downloads.download).toHaveBeenCalledTimes(1);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        expect(document.getElementById('status').textContent)
+            .toMatch(/still finishing|try again/i);
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+
+        // Delayed Save As terminal frees the budget for a new export.
+        for (const fn of [...listeners]) {
+            fn({ id: 501, state: { current: 'complete' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(2);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+        for (const fn of [...listeners]) {
+            fn({ id: 502, state: { current: 'complete' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
         delete browser.downloads.onChanged;
     });
 

@@ -1,6 +1,7 @@
 import { processContent } from './text-processor.js';
 import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
+    EXPORT_LIMITS,
     EXPORT_SCOPE,
     listAvailableScopes,
     runScopedAudioExport,
@@ -45,6 +46,11 @@ let lastDragScreenX = 0;
 let lastDragScreenY = 0;
 let exportAbortController = null;
 let exportInFlight = false;
+/**
+ * Browser-accepted export downloads still holding Blob URLs until terminal
+ * onChanged — independent of exportInFlight so Cancel cannot unbounded-accumulate.
+ */
+let outstandingExportDownloads = 0;
 /** Index currently awaited by an in-flight export fetch (not playback). */
 let exportActiveIndex = null;
 /** Generation + exact cache entry owned by the active export fetch. */
@@ -246,7 +252,25 @@ if (dragHandle) {
     });
 }
 
-// Keep the source audio blob pinned until the browser reports a terminal
+/**
+ * Ask the browser to stop an accepted download so its Blob URL can settle.
+ * Failures are ignored — the onChanged listener still owns terminal release.
+ */
+function requestBrowserDownloadCancel(downloadId) {
+    if (downloadId == null || typeof browser.downloads.cancel !== 'function') {
+        return;
+    }
+    try {
+        const pending = browser.downloads.cancel(downloadId);
+        if (pending && typeof pending.catch === 'function') {
+            pending.catch(() => {});
+        }
+    } catch {
+        // ignore
+    }
+}
+
+// Keep the download Blob URL leased until the browser reports a terminal
 // download state. downloads.download() resolves when the download starts, not
 // when the browser finishes reading the blob URL.
 /**
@@ -255,6 +279,7 @@ if (dragHandle) {
  * complete/interrupted — or immediately with AbortError if `signal` aborts.
  * Abort unblocks the export UI but keeps the Blob URL leased until the
  * browser reports a terminal download state (already-started Save As).
+ * Abort also requests downloads.cancel so stalled Save As can reach terminal.
  */
 async function downloadPinnedSentence(url, filename, release, {
     awaitTerminal = false,
@@ -299,8 +324,10 @@ async function downloadPinnedSentence(url, filename, release, {
             if (finished || exportAborted) return;
             exportAborted = true;
             // Keep onChanged + release until the browser finishes reading the
-            // blob; only unblock the export orchestration.
+            // blob; only unblock the export orchestration. Request cancel so a
+            // stalled Save As can reach terminal and free the lease.
             detachAbort();
+            requestBrowserDownloadCancel(downloadId);
             reject(new DOMException('Audio export cancelled', 'AbortError'));
         };
         const onChanged = delta => {
@@ -319,6 +346,9 @@ async function downloadPinnedSentence(url, filename, release, {
         events.addListener(onChanged);
         void browser.downloads.download({ url, filename, saveAs: true }).then((id) => {
             downloadId = id;
+            if (exportAborted) {
+                requestBrowserDownloadCancel(downloadId);
+            }
             if (earlyTerminals.has(downloadId)) {
                 finish(earlyTerminals.get(downloadId));
                 return;
@@ -377,13 +407,44 @@ function refreshExportScopeOptions() {
         : (availableIds[0] || EXPORT_SCOPE.SENTENCE);
 }
 
+function maxOutstandingExportDownloads() {
+    const cap = EXPORT_LIMITS.MAX_OUTSTANDING_DOWNLOADS;
+    return Number.isInteger(cap) && cap > 0 ? cap : 1;
+}
+
+function exportDownloadBudgetExhausted() {
+    return outstandingExportDownloads >= maxOutstandingExportDownloads();
+}
+
+/**
+ * Sync Save/Cancel UI from exportInFlight and the outstanding-download budget.
+ * Cancel clears in-flight export, but Save stays blocked while prior Blob URL
+ * leases still occupy the bounded outstanding-download budget.
+ */
 function setExportUiBusy(busy) {
     exportInFlight = busy;
-    if (saveAudioBtn) saveAudioBtn.disabled = busy;
-    if (exportScopeSelect) exportScopeSelect.disabled = busy;
+    const budgetBlocked = exportDownloadBudgetExhausted();
+    const saveBlocked = busy || budgetBlocked;
+    if (saveAudioBtn) saveAudioBtn.disabled = saveBlocked;
+    if (exportScopeSelect) exportScopeSelect.disabled = saveBlocked;
     if (cancelExportBtn) cancelExportBtn.hidden = !busy;
     if (exportProgressEl) exportProgressEl.hidden = !busy;
     if (!busy && exportProgressFill) exportProgressFill.style.width = '0%';
+}
+
+function acquireOutstandingExportDownload() {
+    if (exportDownloadBudgetExhausted()) {
+        throw new Error(
+            'A previous export download is still finishing; try again shortly');
+    }
+    outstandingExportDownloads += 1;
+    // Refresh Save enabled state while another export is not in flight.
+    if (!exportInFlight) setExportUiBusy(false);
+}
+
+function releaseOutstandingExportDownload() {
+    if (outstandingExportDownloads > 0) outstandingExportDownloads -= 1;
+    if (!exportInFlight) setExportUiBusy(false);
 }
 
 function updateExportProgress(progress) {
@@ -417,9 +478,18 @@ async function bytesFromAudioUrl(url) {
 }
 
 async function downloadExportBlob(blob, filename, release, signal = null) {
+    // Independent Blob owns the bytes — drop the synthesis pin immediately so
+    // Cancel/restart cannot retain source cache URLs for stalled Save As.
+    try {
+        release?.();
+    } catch {
+        // ignore
+    }
+    acquireOutstandingExportDownload();
+    let slotHeld = true;
     const url = URL.createObjectURL(blob);
     let released = false;
-    const releaseBoth = () => {
+    const releaseDownloadUrl = () => {
         if (released) return;
         released = true;
         try {
@@ -427,19 +497,23 @@ async function downloadExportBlob(blob, filename, release, signal = null) {
         } catch {
             // ignore
         }
-        release?.();
+        if (slotHeld) {
+            slotHeld = false;
+            releaseOutstandingExportDownload();
+        }
     };
     try {
         // Wait for complete/interrupted so a failed part cannot report success
         // or start the next part. Export AbortSignal unblocks immediately while
-        // the lease stays pinned until the browser's terminal onChanged.
-        await downloadPinnedSentence(url, filename, releaseBoth, {
+        // the download Blob URL stays leased until the browser's terminal
+        // onChanged (bounded by MAX_OUTSTANDING_DOWNLOADS).
+        await downloadPinnedSentence(url, filename, releaseDownloadUrl, {
             awaitTerminal: true,
             signal,
         });
     } catch (error) {
-        // Abort: downloadPinnedSentence retains the lease until terminal.
-        if (error?.name !== 'AbortError') releaseBoth();
+        // Abort: downloadPinnedSentence retains the Blob URL until terminal.
+        if (error?.name !== 'AbortError') releaseDownloadUrl();
         throw error;
     }
 }
@@ -586,6 +660,13 @@ function resolveExportBackend(settingsSnapshot) {
 /** Run one Save Audio click: fence generation, synthesize, download. */
 async function handleSaveAudioExportClick() {
     if (exportInFlight) return;
+    if (exportDownloadBudgetExhausted()) {
+        statusEl.textContent =
+            'Could not save audio: A previous export download is still finishing; try again shortly';
+        // Re-sync disabled state from the outstanding-download budget.
+        setExportUiBusy(false);
+        return;
+    }
     if (!sentences.length) {
         statusEl.textContent = 'Could not save audio: No selected sentence';
         return;
