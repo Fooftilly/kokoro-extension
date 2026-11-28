@@ -148,6 +148,26 @@ describe('text item ordering and paragraph grouping', () => {
         ]);
     });
 
+    test('orders wide left-column lines before the right column', () => {
+        // Left lines occupy x=40–240; right starts at 320 — gutter must sit in
+        // the clear gap, not at the midpoint of the start xs (which lands
+        // inside the left column and forces a row-major fallback).
+        const blocks = blocksFromPdfTextContent({
+            items: [
+                { str: 'Left wide one', transform: [1, 0, 0, 1, 40, 700], width: 200 },
+                { str: 'Left wide two', transform: [1, 0, 0, 1, 40, 660], width: 200 },
+                { str: 'Left wide three', transform: [1, 0, 0, 1, 40, 620], width: 200 },
+                { str: 'Right one', transform: [1, 0, 0, 1, 320, 695], width: 40 },
+                { str: 'Right two', transform: [1, 0, 0, 1, 320, 655], width: 40 },
+                { str: 'Right three', transform: [1, 0, 0, 1, 320, 615], width: 40 },
+            ],
+        });
+        expect(blocks.map((b) => b.content)).toEqual([
+            'Left wide one', 'Left wide two', 'Left wide three',
+            'Right one', 'Right two', 'Right three',
+        ]);
+    });
+
     test('joins contiguous same-line fragments without inventing spaces', () => {
         const blocks = blocksFromPdfTextContent({
             items: [
@@ -486,5 +506,15 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
         expect(source).toContain('firstTextHref');
         expect(source).toContain('accountPdfPageChars');
         expect(source).not.toContain('audio-export');
+    });
+
+    test('build.js packages the Firefox-compatible PDF.js legacy worker+module', () => {
+        const fs = require('fs');
+        const path = require('path');
+        const source = fs.readFileSync(path.join(__dirname, '..', 'build.js'), 'utf8');
+        expect(source).toContain('pdfjs-dist/legacy/build/pdf.min.mjs');
+        expect(source).toContain('pdfjs-dist/legacy/build/pdf.worker.min.mjs');
+        expect(source).not.toMatch(
+            /PDFJS_SRC\s*=\s*'node_modules\/pdfjs-dist\/build\/pdf\.min\.mjs'/);
     });
 });

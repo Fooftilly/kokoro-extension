@@ -93,9 +93,11 @@ const JSZIP_SRC = 'node_modules/jszip/dist/jszip.min.js';
 const JSZIP_DEST = 'jszip.min.js';
 
 // Packaged PDF.js (Apache-2.0) for local text PDF reading — never load from CDN.
-const PDFJS_SRC = 'node_modules/pdfjs-dist/build/pdf.min.mjs';
+// Use the legacy build so Map.prototype.getOrInsertComputed is polyfilled for
+// Firefox 142 (manifest strict_min_version). Modern build needs Firefox 144+.
+const PDFJS_SRC = 'node_modules/pdfjs-dist/legacy/build/pdf.min.mjs';
 const PDFJS_DEST = 'pdf.min.mjs';
-const PDFJS_WORKER_SRC = 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs';
+const PDFJS_WORKER_SRC = 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs';
 const PDFJS_WORKER_DEST = 'pdf.worker.min.mjs';
 const PDFJS_CMAPS_SRC = 'node_modules/pdfjs-dist/cmaps';
 const PDFJS_CMAPS_DEST = 'cmaps';

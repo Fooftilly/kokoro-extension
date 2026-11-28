@@ -8,7 +8,11 @@ Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: tr
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const mockExtractPdfPageBlocks = jest.fn();
-const mockDestroyPdfSession = jest.fn(async () => {});
+const mockDestroyPdfSession = jest.fn(async (session) => {
+    if (session) session._destroyed = true;
+});
+const mockCreatedSessions = [];
+let mockHangNextPdfOpen = false;
 
 jest.mock('pdf.min.mjs', () => ({
     getDocument: jest.fn(),
@@ -22,14 +26,24 @@ jest.mock('../pdf-reader.js', () => {
         extractPdfPageBlocks: (...args) => mockExtractPdfPageBlocks(...args),
         destroyPdfSession: (...args) => mockDestroyPdfSession(...args),
         createPdfLoadingSession: () => {
+            let resolveOpen;
+            const openGate = new Promise((resolve) => { resolveOpen = resolve; });
+            const hang = mockHangNextPdfOpen;
+            mockHangNextPdfOpen = false;
             const session = {
                 _destroyed: false,
+                _hang: hang,
                 streamReader: null,
                 pdf: { numPages: 3 },
+                resolveOpen,
                 attachStreamReader(reader) { this.streamReader = reader || null; },
-                async open() { return this.pdf; },
+                async open() {
+                    if (this._hang) await openGate;
+                    return this.pdf;
+                },
                 async destroy() { this._destroyed = true; },
             };
+            mockCreatedSessions.push(session);
             return session;
         },
         assertPdfHasExtractableText: jest.fn(async () => ({ firstTextPage: 1 })),
@@ -77,6 +91,8 @@ describe('PDF blank page selection while playing', () => {
     beforeEach(() => {
         jest.resetModules();
         jest.clearAllMocks();
+        mockCreatedSessions.length = 0;
+        mockHangNextPdfOpen = false;
         mountReaderDOM();
         readers = [];
         messages = [];
@@ -207,4 +223,34 @@ describe('PDF blank page selection while playing', () => {
         expect(page3.pendingContent.map((b) => b.content)).toEqual(['Page 3 text.']);
         expect(document.getElementById('chapterError').hidden).toBe(true);
     });
+
+    test('picker Cancel destroys a pending PDF loading session without replacing the active document',
+        async () => {
+            await openMixedPdf();
+            const activeChapters = document.querySelectorAll('.playable-chapter').length;
+            expect(activeChapters).toBe(3);
+            mockDestroyPdfSession.mockClear();
+
+            document.getElementById('openAnotherDocument').click();
+            expect(document.getElementById('cancelDocumentPicker').hidden).toBe(false);
+
+            mockHangNextPdfOpen = true;
+            selectPdf('pending.pdf').succeed();
+            for (let i = 0; i < 40 && mockCreatedSessions.length < 2; i++) await tick();
+            expect(mockCreatedSessions.length).toBeGreaterThanOrEqual(2);
+            const pending = mockCreatedSessions[mockCreatedSessions.length - 1];
+            expect(pending._hang).toBe(true);
+            expect(pending._destroyed).toBe(false);
+
+            document.getElementById('cancelDocumentPicker').click();
+            for (let i = 0; i < 40 && mockDestroyPdfSession.mock.calls.length === 0; i++) {
+                await tick();
+            }
+            expect(mockDestroyPdfSession).toHaveBeenCalled();
+            expect(pending._destroyed).toBe(true);
+            expect(document.querySelectorAll('.playable-chapter')).toHaveLength(3);
+            expect(document.getElementById('filePickerOverlay').style.display).toBe('none');
+            expect(latestPlayerContent().pendingContent.map((b) => b.content))
+                .toEqual(['Page 1 text.']);
+        });
 });

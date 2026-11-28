@@ -405,29 +405,46 @@ function classifyPdfColumnRow(row, mid, gap) {
 }
 
 /**
- * Infer column gutter from repeated body x positions so a one-off spanning
- * title at x=0 cannot skew the midpoint into the left column.
+ * Infer column gutter from repeated body x starts and their occupied widths so
+ * a one-off spanning title at x=0 cannot skew the midpoint, and wide left-column
+ * lines are not classified as gutter-spanning. Full-width footers that share a
+ * left-column x start are excluded from the occupied-width estimate.
  */
 function estimateBodyColumnGutter(rows) {
-    const counts = new Map();
+    const clusters = new Map();
     for (const row of rows) {
         const key = Math.round(Number(row.x) / 5) * 5;
-        counts.set(key, (counts.get(key) || 0) + 1);
+        const cur = clusters.get(key) || { x: key, count: 0 };
+        cur.count += 1;
+        clusters.set(key, cur);
     }
-    const strong = [...counts.entries()]
-        .filter(([, count]) => count >= 2)
-        .map(([x]) => x)
-        .sort((a, b) => a - b);
+    const strong = [...clusters.values()]
+        .filter((cluster) => cluster.count >= 2)
+        .sort((a, b) => a.x - b.x);
     if (strong.length < 2) return null;
-    const minX = strong[0];
-    const maxX = strong[strong.length - 1];
-    const span = maxX - minX;
+    const left = strong[0];
+    const right = strong[strong.length - 1];
+    const span = right.x - left.x;
     if (!(span > 120)) return null;
+    // Ignore lines wider than most of the column start span — those are
+    // spanning footers/titles, not column body text.
+    const maxBodyWidth = span * 0.75;
+    let leftMaxRight = -Infinity;
+    for (const row of rows) {
+        const key = Math.round(Number(row.x) / 5) * 5;
+        if (key !== left.x) continue;
+        const width = Number(row.width) || 0;
+        if (width > maxBodyWidth) continue;
+        leftMaxRight = Math.max(leftMaxRight, Number(row.x) + width);
+    }
+    if (!Number.isFinite(leftMaxRight)) leftMaxRight = left.x;
+    const clearGap = right.x - leftMaxRight;
+    if (!(clearGap >= 8)) return null;
     return {
-        minX,
-        maxX,
-        mid: minX + span / 2,
-        gap: span * 0.08,
+        minX: left.x,
+        maxX: right.x,
+        mid: leftMaxRight + clearGap / 2,
+        gap: Math.max(clearGap * 0.2, 4),
     };
 }
 
