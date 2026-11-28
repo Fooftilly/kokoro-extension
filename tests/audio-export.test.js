@@ -506,6 +506,53 @@ describe('runScopedAudioExport orchestration (#197)', () => {
         })).rejects.toThrow(/PCM limit|too long/i);
     });
 
+    test('abort during pending MP3 download rejects and does not report success', async () => {
+        const controller = new AbortController();
+        let resolveDownload;
+        const downloadStarted = new Promise(resolve => { resolveDownload = resolve; });
+        const run = runScopedAudioExport({
+            scope: EXPORT_SCOPE.SENTENCE,
+            currentIndex: 0,
+            sentences: [{ text: 'final' }],
+            backend: 'fastapi',
+            title: 'AbortDl',
+            signal: controller.signal,
+            fetchAudioBytes: async () => ({
+                bytes: encodeValidMpeg2Mp3Frame24k(),
+                contentType: 'audio/mpeg',
+                release: () => {},
+            }),
+            downloadFile: async () => {
+                resolveDownload();
+                await new Promise(() => {}); // never settles unless cancelled path wins
+            },
+        });
+        await downloadStarted;
+        controller.abort();
+        await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    test('abort during pending WAV download rejects after downloadFile returns', async () => {
+        const controller = new AbortController();
+        const run = runScopedAudioExport({
+            scope: EXPORT_SCOPE.SENTENCE,
+            currentIndex: 0,
+            sentences: [{ text: 'wav' }],
+            backend: 'mediapipe',
+            title: 'AbortWav',
+            signal: controller.signal,
+            fetchAudioBytes: async () => ({
+                bytes: encodeTinyWav(32),
+                contentType: 'audio/wav',
+                release: () => {},
+            }),
+            downloadFile: async () => {
+                controller.abort();
+            },
+        });
+        await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
     test('isSessionValid abort stops further chunk fetches after a reload fence', async () => {
         const sentences = [{ text: 'A' }, { text: 'B' }, { text: 'C' }];
         let generation = 1;

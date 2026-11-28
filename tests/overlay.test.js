@@ -854,6 +854,33 @@ describe('overlay.js logic', () => {
         }
     }
 
+    test('cancel during pending Save As unblocks export and keeps lease until terminal', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        const release = jest.fn();
+        manager.pinAudio.mockReturnValue(release);
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(async () => 77);
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1);
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+        document.getElementById('cancelExport').click();
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(document.getElementById('status').textContent).toMatch(/cancel/i);
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        // Lease retained until browser terminal state.
+        expect(release).not.toHaveBeenCalled();
+        for (const fn of [...listeners]) {
+            fn({ id: 77, state: { current: 'complete' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(release).toHaveBeenCalled();
+        delete browser.downloads.onChanged;
+    });
+
     test('export download awaits complete; interrupted part stops remaining parts', async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
         const { AudioManager } = require('../audio-manager.js');

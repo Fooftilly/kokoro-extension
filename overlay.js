@@ -251,17 +251,23 @@ if (dragHandle) {
 // when the browser finishes reading the blob URL.
 /**
  * Start a browser download and release the lease on terminal state.
- * When `awaitTerminal` is true (multi-part export), the promise settles only
- * after `complete` or `interrupted` — interruptions reject so later parts stop.
+ * When `awaitTerminal` is true (export), the promise settles on
+ * complete/interrupted — or immediately with AbortError if `signal` aborts.
+ * Abort unblocks the export UI but keeps the Blob URL leased until the
+ * browser reports a terminal download state (already-started Save As).
  */
 async function downloadPinnedSentence(url, filename, release, {
     awaitTerminal = false,
+    signal = null,
 } = {}) {
     const events = browser.downloads.onChanged;
     if (!events?.addListener || !events?.removeListener) {
         // Older/mocked browser API: release at the only available completion
         // signal. Chrome and Firefox support downloads.onChanged normally.
         try {
+            if (signal?.aborted) {
+                throw new DOMException('Audio export cancelled', 'AbortError');
+            }
             return await browser.downloads.download({ url, filename, saveAs: true });
         } finally {
             release();
@@ -269,18 +275,33 @@ async function downloadPinnedSentence(url, filename, release, {
     }
     let downloadId = null;
     let finished = false;
+    let exportAborted = false;
     const earlyTerminals = new Map();
     return new Promise((resolve, reject) => {
+        const detachAbort = () => {
+            signal?.removeEventListener('abort', onAbort);
+        };
         const finish = (state) => {
             if (finished) return;
             finished = true;
+            detachAbort();
             events.removeListener(onChanged);
             release();
+            // Export already settled via AbortError — only reclaim the lease.
+            if (exportAborted) return;
             if (state === 'interrupted') {
                 reject(new Error('Download interrupted'));
                 return;
             }
             resolve(downloadId);
+        };
+        const onAbort = () => {
+            if (finished || exportAborted) return;
+            exportAborted = true;
+            // Keep onChanged + release until the browser finishes reading the
+            // blob; only unblock the export orchestration.
+            detachAbort();
+            reject(new DOMException('Audio export cancelled', 'AbortError'));
         };
         const onChanged = delta => {
             const state = delta.state?.current;
@@ -288,6 +309,13 @@ async function downloadPinnedSentence(url, filename, release, {
             if (downloadId === null) earlyTerminals.set(delta.id, state);
             else if (delta.id === downloadId) finish(state);
         };
+        if (signal?.aborted) {
+            // Cancelled before the browser accepted the download — release now.
+            release();
+            reject(new DOMException('Audio export cancelled', 'AbortError'));
+            return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
         events.addListener(onChanged);
         void browser.downloads.download({ url, filename, saveAs: true }).then((id) => {
             downloadId = id;
@@ -295,7 +323,7 @@ async function downloadPinnedSentence(url, filename, release, {
                 finish(earlyTerminals.get(downloadId));
                 return;
             }
-            if (!awaitTerminal) {
+            if (!awaitTerminal && !exportAborted) {
                 // Single-shot Save: resolve when the browser accepts the download;
                 // lease still releases on the later terminal onChanged event.
                 resolve(downloadId);
@@ -303,8 +331,10 @@ async function downloadPinnedSentence(url, filename, release, {
         }, (error) => {
             if (finished) return;
             finished = true;
+            detachAbort();
             events.removeListener(onChanged);
             release();
+            if (exportAborted) return;
             reject(error);
         });
     });
@@ -386,7 +416,7 @@ async function bytesFromAudioUrl(url) {
     return { bytes, contentType: contentType || 'application/octet-stream' };
 }
 
-async function downloadExportBlob(blob, filename, release) {
+async function downloadExportBlob(blob, filename, release, signal = null) {
     const url = URL.createObjectURL(blob);
     let released = false;
     const releaseBoth = () => {
@@ -400,13 +430,16 @@ async function downloadExportBlob(blob, filename, release) {
         release?.();
     };
     try {
-        // Multi-part export must wait for complete/interrupted so a failed
-        // part cannot report success or start synthesizing the next part.
+        // Wait for complete/interrupted so a failed part cannot report success
+        // or start the next part. Export AbortSignal unblocks immediately while
+        // the lease stays pinned until the browser's terminal onChanged.
         await downloadPinnedSentence(url, filename, releaseBoth, {
             awaitTerminal: true,
+            signal,
         });
     } catch (error) {
-        releaseBoth();
+        // Abort: downloadPinnedSentence retains the lease until terminal.
+        if (error?.name !== 'AbortError') releaseBoth();
         throw error;
     }
 }
@@ -592,9 +625,15 @@ if (saveAudioBtn) {
                         release?.();
                         throw new DOMException('Audio export cancelled', 'AbortError');
                     }
-                    await downloadExportBlob(blob, filename, release);
+                    await downloadExportBlob(
+                        blob, filename, release, controller.signal);
                 },
             });
+            // A cancel that raced the final download must not report success.
+            if (controller.signal.aborted ||
+                audioManager.generation !== exportGeneration) {
+                throw new DOMException('Audio export cancelled', 'AbortError');
+            }
             statusEl.textContent = 'Download started';
         } catch (error) {
             if (error?.name === 'AbortError' || controller.signal.aborted) {

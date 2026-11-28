@@ -32,6 +32,27 @@ function ensureNotAborted(signal) {
     if (signal?.aborted) throwAbort();
 }
 
+/** Settle promptly when `signal` aborts, without cancelling the underlying work. */
+function raceAbortable(promise, signal) {
+    if (!signal) return promise;
+    if (signal.aborted) {
+        return Promise.reject(
+            new DOMException('Audio export cancelled', 'AbortError'));
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            cleanup();
+            reject(new DOMException('Audio export cancelled', 'AbortError'));
+        };
+        const cleanup = () => signal.removeEventListener('abort', onAbort);
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (value) => { cleanup(); resolve(value); },
+            (error) => { cleanup(); reject(error); },
+        );
+    });
+}
+
 function ensureExportSession(signal, isSessionValid) {
     ensureNotAborted(signal);
     if (typeof isSessionValid === 'function' && isSessionValid() === false) {
@@ -504,9 +525,17 @@ async function downloadCompressedParts({
             const blob = new Blob([bytes], {
                 type: chunk.contentType || 'audio/mpeg',
             });
-            await downloadFile({ blob, bytes, filename, release });
+            // Hand lease to downloadFile before await so abort/catch cannot
+            // double-release while the browser still needs the Blob URL.
             const at = releases.indexOf(release);
             if (at >= 0) releases.splice(at, 1);
+            // Race abort so Cancel unblocks even if Save As is still open;
+            // downloadFile retains the lease until browser terminal state.
+            await raceAbortable(
+                downloadFile({ blob, bytes, filename, release }),
+                signal,
+            );
+            ensureExportSession(signal, isSessionValid);
             onProgress({
                 phase: 'download',
                 completed: i + 1,
@@ -514,9 +543,11 @@ async function downloadCompressedParts({
                 message: partProgressMessage('Downloaded', i, total),
             });
         } catch (error) {
-            release();
-            const at = releases.indexOf(release);
-            if (at >= 0) releases.splice(at, 1);
+            if (releases.includes(release)) {
+                release();
+                const idx = releases.indexOf(release);
+                if (idx >= 0) releases.splice(idx, 1);
+            }
             throw error;
         }
     }
@@ -627,12 +658,14 @@ async function downloadMergedWavExport({
     });
     const blob = new Blob([outBytes], { type: 'audio/wav' });
     // Source leases were released as each chunk was copied; no-op release.
-    await downloadFile({
+    await raceAbortable(downloadFile({
         blob,
         bytes: outBytes,
         filename,
         release: () => {},
-    });
+    }), signal);
+    // Cancel during Save As must not return success after the download settles.
+    ensureExportSession(signal, isSessionValid);
     return 1;
 }
 
