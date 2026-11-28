@@ -657,20 +657,101 @@ function resolveExportBackend(settingsSnapshot) {
         : 'fastapi';
 }
 
-/** Run one Save Audio click: fence generation, synthesize, download. */
-async function handleSaveAudioExportClick() {
-    if (exportInFlight) return;
+/** False when Save should not start (busy, budget full, or empty content). */
+function canStartSaveAudioExport() {
+    if (exportInFlight) return false;
     if (exportDownloadBudgetExhausted()) {
         statusEl.textContent =
             'Could not save audio: A previous export download is still finishing; try again shortly';
         // Re-sync disabled state from the outstanding-download budget.
         setExportUiBusy(false);
-        return;
+        return false;
     }
     if (!sentences.length) {
         statusEl.textContent = 'Could not save audio: No selected sentence';
+        return false;
+    }
+    return true;
+}
+
+function makeExportDownloadFile(controller, exportGeneration) {
+    return async ({ blob, filename, release }) => {
+        if (controller.signal.aborted ||
+            audioManager.generation !== exportGeneration) {
+            release?.();
+            throwIfExportCancelled();
+        }
+        await downloadExportBlob(blob, filename, release, controller.signal);
+    };
+}
+
+function reportSaveAudioExportResult(error, controller) {
+    if (!error) {
+        statusEl.textContent = 'Download started';
         return;
     }
+    if (error?.name === 'AbortError' || controller.signal.aborted) {
+        statusEl.textContent = 'Export cancelled';
+        return;
+    }
+    statusEl.textContent = 'Could not save audio: ' +
+        String(error.message || error);
+}
+
+function clearSaveAudioExportSession(controller) {
+    if (exportAbortController === controller) exportAbortController = null;
+    exportActiveIndex = null;
+    exportOwnedEntry = null;
+    exportFenceGeneration = null;
+    setExportUiBusy(false);
+}
+
+/** Run synthesis + download for one Save click after UI fences are set. */
+async function executeScopedSaveAudioExport({
+    controller,
+    exportGeneration,
+    scope,
+    exportCurrentIndex,
+    exportSentences,
+}) {
+    if (audioManager.generation !== exportGeneration ||
+        controller.signal.aborted) {
+        throwIfExportCancelled();
+    }
+    // Use the document-load snapshot — never re-read shared pending*
+    // at Save time (another tab may already have flipped to FastAPI).
+    const settingsSnapshot = sessionAudioSettings;
+    if (!settingsSnapshot) {
+        throw new Error('No loaded document settings for export');
+    }
+    await runScopedAudioExport({
+        scope,
+        currentIndex: exportCurrentIndex,
+        sentences: exportSentences,
+        backend: resolveExportBackend(settingsSnapshot),
+        title: titleEl?.textContent || 'kokoro',
+        signal: controller.signal,
+        isSessionValid: () =>
+            isExportSessionLive(
+                controller, exportGeneration, settingsSnapshot),
+        onProgress: updateExportProgress,
+        fetchAudioBytes: (index) => fetchPinnedExportAudioBytes(index, {
+            controller,
+            exportGeneration,
+            settingsSnapshot,
+        }),
+        downloadFile: makeExportDownloadFile(controller, exportGeneration),
+    });
+    // A cancel that raced the final download must not report success.
+    if (controller.signal.aborted ||
+        audioManager.generation !== exportGeneration) {
+        throwIfExportCancelled();
+    }
+}
+
+/** Run one Save Audio click: fence generation, synthesize, download. */
+async function handleSaveAudioExportClick() {
+    if (!canStartSaveAudioExport()) return;
     const scope = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
     const controller = new AbortController();
     exportAbortController = controller;
@@ -687,66 +768,20 @@ async function handleSaveAudioExportClick() {
         message: 'Starting export…',
     });
 
+    let error = null;
     try {
-        if (audioManager.generation !== exportGeneration ||
-            controller.signal.aborted) {
-            throwIfExportCancelled();
-        }
-        // Use the document-load snapshot — never re-read shared pending*
-        // at Save time (another tab may already have flipped to FastAPI).
-        const settingsSnapshot = sessionAudioSettings;
-        if (!settingsSnapshot) {
-            throw new Error('No loaded document settings for export');
-        }
-        const backend = resolveExportBackend(settingsSnapshot);
-        const title = titleEl?.textContent || 'kokoro';
-
-        await runScopedAudioExport({
+        await executeScopedSaveAudioExport({
+            controller,
+            exportGeneration,
             scope,
-            currentIndex: exportCurrentIndex,
-            sentences: exportSentences,
-            backend,
-            title,
-            signal: controller.signal,
-            isSessionValid: () =>
-                isExportSessionLive(
-                    controller, exportGeneration, settingsSnapshot),
-            onProgress: updateExportProgress,
-            fetchAudioBytes: (index) => fetchPinnedExportAudioBytes(index, {
-                controller,
-                exportGeneration,
-                settingsSnapshot,
-            }),
-            downloadFile: async ({ blob, filename, release }) => {
-                if (controller.signal.aborted ||
-                    audioManager.generation !== exportGeneration) {
-                    release?.();
-                    throwIfExportCancelled();
-                }
-                await downloadExportBlob(
-                    blob, filename, release, controller.signal);
-            },
+            exportCurrentIndex,
+            exportSentences,
         });
-        // A cancel that raced the final download must not report success.
-        if (controller.signal.aborted ||
-            audioManager.generation !== exportGeneration) {
-            throwIfExportCancelled();
-        }
-        statusEl.textContent = 'Download started';
-    } catch (error) {
-        if (error?.name === 'AbortError' || controller.signal.aborted) {
-            statusEl.textContent = 'Export cancelled';
-        } else {
-            statusEl.textContent = 'Could not save audio: ' +
-                String(error.message || error);
-        }
-    } finally {
-        if (exportAbortController === controller) exportAbortController = null;
-        exportActiveIndex = null;
-        exportOwnedEntry = null;
-        exportFenceGeneration = null;
-        setExportUiBusy(false);
+    } catch (caught) {
+        error = caught;
     }
+    reportSaveAudioExportResult(error, controller);
+    clearSaveAudioExportSession(controller);
 }
 
 // Scoped export (#197): sentence / chapter / article from the loaded player
