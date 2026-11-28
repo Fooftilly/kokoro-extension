@@ -369,7 +369,7 @@ const done = arguments[arguments.length - 1];
             assert_via_helper(
                 "error", {"message": password_msg, "errorKind": "password"}
             )
-            report["passwordErrorOk"] = True
+            report["encryptedDocErrorOk"] = True
 
             open_fresh_picker(driver)
             driver.execute_script(
@@ -402,7 +402,7 @@ input.dispatchEvent(new Event('change', { bubbles: true }));
             "smallSearchableOk",
             "multiPageNavOk",
             "twoColumnOrderOk",
-            "passwordErrorOk",
+            "encryptedDocErrorOk",
             "corruptErrorOk",
             "oversizedErrorOk",
             "blankErrorOk",

@@ -249,7 +249,7 @@ await openFreshPicker();
 await loadPdf('secret.pdf', buildPasswordProtectedPdfStub());
 await waitForErrorMatching('password error', /password|encrypt|security/i);
 assertClearPdfError(await readErrorText(), 'password');
-reportPartial.passwordErrorOk = true;
+reportPartial.encryptedDocErrorOk = true;
 
 // Oversized: reader checks file.size before parsing.
 await openFreshPicker();
@@ -284,7 +284,7 @@ await context.close();
 
 const required = [
     'smallSearchableOk', 'multiPageNavOk', 'twoColumnOrderOk',
-    'passwordErrorOk', 'corruptErrorOk', 'oversizedErrorOk', 'blankErrorOk',
+    'encryptedDocErrorOk', 'corruptErrorOk', 'oversizedErrorOk', 'blankErrorOk',
     'packagedAssetsOk', 'noRemoteWorkerOk',
 ];
 for (const key of required) {

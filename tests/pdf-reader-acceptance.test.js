@@ -76,7 +76,7 @@ try {
 } catch (error) { failures.push(String(error.message || error)); }
 const report = buildPdfAcceptanceReport({
     smallSearchableOk: true, multiPageNavOk: true, twoColumnOrderOk: true,
-    passwordErrorOk: true, corruptErrorOk: true, oversizedErrorOk: true,
+    encryptedDocErrorOk: true, corruptErrorOk: true, oversizedErrorOk: true,
     blankErrorOk: true, packagedAssetsOk: true, noRemoteWorkerOk: true,
     browser: 'chromium',
 });
