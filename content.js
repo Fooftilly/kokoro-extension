@@ -643,7 +643,10 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             return;
         }
         const entries = pageScrollTextIndex();
-        const match = highlightApi.findUniqueTextEntry(entries, sourceText, blockText);
+        // Highlight must not relocate a sentence to a different paragraph when
+        // the original block context disappeared or became ambiguous (#199).
+        const match = highlightApi.findUniqueTextEntry(
+            entries, sourceText, blockText, { requireBlockContext: true });
         if (!match?.element) {
             clearPageSpokenHighlight();
             return;

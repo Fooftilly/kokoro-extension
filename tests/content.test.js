@@ -350,6 +350,33 @@ describe('content.js parseArticle', () => {
         }
     });
 
+    test('highlight-on-page clears when original block context is gone', () => {
+        document.body.innerHTML = `
+            <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>
+            <p id="other">Different context. The train leaves at noon.</p>`;
+        const iframe = document.getElementById('kokoro-player-frame');
+        iframe.src = browser.runtime.getURL('overlay.html');
+        const originalRects = Range.prototype.getClientRects;
+        Range.prototype.getClientRects = function getClientRects() {
+            return [{
+                top: 10, left: 20, width: 80, height: 12,
+                bottom: 22, right: 100, toJSON() { return this; },
+            }];
+        };
+        try {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'The train leaves at noon.',
+                blockText: 'Original context. The train leaves at noon.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).toBeNull();
+            expect(document.getElementById('other').innerHTML)
+                .toBe('Different context. The train leaves at noon.');
+        } finally {
+            Range.prototype.getClientRects = originalRects;
+        }
+    });
+
     test('highlight-on-page paints unique source text and clears on close', () => {
         document.body.innerHTML = `
             <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>

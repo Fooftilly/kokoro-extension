@@ -44,6 +44,25 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(findUniqueTextEntry(entries, 'Yes', 'Yes')).toBeNull();
     });
 
+    test('highlight matching refuses sentence-only fallback when block context is gone', () => {
+        // Original block removed; a different paragraph still contains the sentence.
+        const entries = [
+            {
+                element: { id: 'other' },
+                text: 'Different context. The train leaves at noon.',
+            },
+        ];
+        const source = 'The train leaves at noon.';
+        const missingBlock = 'Original context. The train leaves at noon.';
+        // Auto-scroll may still land on the unique remaining sentence.
+        expect(findUniqueTextEntry(entries, source, missingBlock).element.id)
+            .toBe('other');
+        // Highlight must clear instead of painting the wrong paragraph (#199).
+        expect(findUniqueTextEntry(entries, source, missingBlock, {
+            requireBlockContext: true,
+        })).toBeNull();
+    });
+
     test('findSentenceRangeInElement maps across inline nodes with source spelling', () => {
         document.body.innerHTML =
             '<p id="p">On Nov 8, the parcel weighed <strong>5 kg</strong>, and left.</p>';

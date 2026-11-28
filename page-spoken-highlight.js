@@ -27,21 +27,29 @@
     }
 
     /**
-     * Same unique-match policy as content.js auto-scroll: prefer a unique
+     * Unique-match policy shared with auto-scroll by default: prefer a unique
      * blockText hit, otherwise an exact/substring hit on sourceText. Never
      * guess among duplicates or tiny ambiguous needles.
+     *
+     * For origin-page highlighting (`requireBlockContext: true`), when the
+     * caller supplied block context that no longer uniquely identifies a
+     * location, refuse the sentence-only fallback so a repeated sentence in a
+     * different paragraph is not painted (#199).
      */
-    function findUniqueTextEntry(entries, sourceText, blockText) {
+    function findUniqueTextEntry(entries, sourceText, blockText, options = {}) {
         const source = normalizePageText(sourceText);
         const block = normalizePageText(blockText);
         if (!source || !Array.isArray(entries)) return null;
         const matches = (needle, exact = false) => entries.filter(({ text }) =>
             exact ? text === needle : text.includes(needle));
-        let options = block ? matches(block) : [];
-        if (options.length !== 1) {
-            options = matches(source, source.length < 20);
+        const requireBlock = options.requireBlockContext === true;
+        if (block) {
+            const blockHits = matches(block);
+            if (blockHits.length === 1) return blockHits[0];
+            if (requireBlock) return null;
         }
-        return options.length === 1 ? options[0] : null;
+        const sentenceHits = matches(source, source.length < 20);
+        return sentenceHits.length === 1 ? sentenceHits[0] : null;
     }
 
     function collectTextNodes(root) {
