@@ -21,6 +21,7 @@ import {
     openPdfDocument,
     parsePdfPageHref,
     pdfPageHref,
+    pdfStreamCancelReason,
 } from '../pdf-reader.js';
 
 describe('pdf page href helpers (#198)', () => {
@@ -263,6 +264,7 @@ describe('openPdfDocument and page extraction with injectable PDF.js', () => {
 
     test('streamTextContent cancels early when the page exceeds the char limit', async () => {
         let cancelled = false;
+        let lastCancelReason = null;
         const pdfjs = fakePdfjs({
             numPages: 1,
             textByPage: {},
@@ -279,7 +281,14 @@ describe('openPdfDocument and page extraction with injectable PDF.js', () => {
                                 if (index >= chunks.length) return { done: true, value: undefined };
                                 return { done: false, value: chunks[index++] };
                             },
-                            async cancel() { cancelled = true; },
+                            async cancel(reason) {
+                                // Match PDF.js message_handler: reason must be Error.
+                                if (!(reason instanceof Error)) {
+                                    throw new Error('cancel must have a valid reason');
+                                }
+                                cancelled = true;
+                                lastCancelReason = reason;
+                            },
                         };
                     },
                 };
@@ -289,7 +298,21 @@ describe('openPdfDocument and page extraction with injectable PDF.js', () => {
         await expect(extractPdfPageBlocks(session.pdf, 1))
             .rejects.toThrow(/safe text extraction limit/);
         expect(cancelled).toBe(true);
+        expect(lastCancelReason).toBeInstanceOf(Error);
+        expect(String(lastCancelReason.message)).toMatch(/safe text extraction limit/);
         await destroyPdfSession(session);
+    });
+
+    test('pdfStreamCancelReason always yields a plain Error for PDF.js cancel', () => {
+        expect(pdfStreamCancelReason(new TypeError('x'))).toBeInstanceOf(TypeError);
+        const fromString = pdfStreamCancelReason('nope');
+        expect(fromString).toBeInstanceOf(Error);
+        expect(fromString.name).toBe('AbortError');
+        const fromDom = pdfStreamCancelReason(
+            new DOMException('PDF work cancelled', 'AbortError'));
+        expect(fromDom).toBeInstanceOf(Error);
+        expect(fromDom).not.toBeInstanceOf(DOMException);
+        expect(fromDom.name).toBe('AbortError');
     });
 
     test('destroyPdfSession destroys the loading task on replacement', async () => {
@@ -337,6 +360,7 @@ describe('openPdfDocument and page extraction with injectable PDF.js', () => {
 
     test('destroy cancels a pending stream reader before read settles', async () => {
         let cancelCount = 0;
+        let lastReason = null;
         let releaseRead;
         const pdfjs = fakePdfjs({
             numPages: 1,
@@ -350,8 +374,12 @@ describe('openPdfDocument and page extraction with injectable PDF.js', () => {
                                     releaseRead = resolve;
                                 });
                             },
-                            async cancel() {
+                            async cancel(reason) {
+                                if (!(reason instanceof Error)) {
+                                    throw new Error('cancel must have a valid reason');
+                                }
                                 cancelCount += 1;
+                                lastReason = reason;
                                 if (releaseRead) {
                                     releaseRead({ done: true, value: undefined });
                                     releaseRead = null;
@@ -374,6 +402,7 @@ describe('openPdfDocument and page extraction with injectable PDF.js', () => {
         expect(session.streamReader).toBeTruthy();
         await destroyPdfSession(session);
         expect(cancelCount).toBeGreaterThanOrEqual(1);
+        expect(lastReason).toBeInstanceOf(Error);
         await expect(extractPromise).rejects.toMatchObject({ name: 'AbortError' });
     });
 });

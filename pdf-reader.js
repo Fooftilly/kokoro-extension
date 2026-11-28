@@ -85,13 +85,42 @@ export function mapPdfJsOpenError(error) {
     return error instanceof Error ? error : new Error(message || 'Unable to open this PDF.');
 }
 
+/**
+ * PDF.js ReadableStream.cancel requires `reason instanceof Error` before it
+ * notifies the worker (message_handler StreamKind.CANCEL). Prefer a plain
+ * Error: DOMException can fail the instanceof check across realms (and in
+ * some Jest environments), which would leave the worker stream running.
+ */
+export function pdfStreamCancelReason(reason) {
+    if (reason instanceof Error
+        && !(typeof DOMException === 'function' && reason instanceof DOMException)) {
+        return reason;
+    }
+    const message = reason instanceof Error
+        ? (reason.message || reason.name || 'PDF text stream cancelled')
+        : String(reason || 'PDF text stream cancelled');
+    const error = new Error(message);
+    if (reason instanceof Error && reason.name) error.name = reason.name;
+    else error.name = 'AbortError';
+    return error;
+}
+
+function cancelPdfStreamReader(reader, reason) {
+    if (!reader || typeof reader.cancel !== 'function') return Promise.resolve();
+    return Promise.resolve(reader.cancel(pdfStreamCancelReason(reason)))
+        .catch(() => {});
+}
+
 export async function destroyPdfSession(session) {
     if (!session || session._destroyed) return;
     session._destroyed = true;
     const reader = session.streamReader;
     session.streamReader = null;
-    if (reader && typeof reader.cancel === 'function') {
-        try { await reader.cancel(); } catch { /* ignore */ }
+    // Kick stream cancel with a valid Error reason, but do not await the worker
+    // acknowledgement — loadingTask.destroy() must still run promptly.
+    if (reader) {
+        void cancelPdfStreamReader(reader,
+            Object.assign(new Error('PDF session destroyed'), { name: 'AbortError' }));
     }
     const task = session.loadingTask;
     const pdf = session.pdf;
@@ -251,8 +280,10 @@ async function raceStreamRead(reader, isCurrent) {
             if (settled || isCurrent()) return;
             settled = true;
             clearInterval(timer);
-            Promise.resolve(reader.cancel()).catch(() => {});
-            reject(new DOMException('PDF work cancelled', 'AbortError'));
+            const abortReason = Object.assign(
+                new Error('PDF work cancelled'), { name: 'AbortError' });
+            void cancelPdfStreamReader(reader, abortReason);
+            reject(abortReason);
         }, 25);
         readPromise.then(
             (value) => {
@@ -285,7 +316,13 @@ async function collectRowsFromReadableStream(reader, limits) {
             appendPdfTextRows(streamChunkItems(value), state, limits);
         }
     } catch (error) {
-        try { await reader.cancel(); } catch { /* ignore */ }
+        // Prefer the original error as the cancel reason when it is an Error;
+        // otherwise use AbortError so PDF.js accepts StreamKind.CANCEL.
+        void cancelPdfStreamReader(reader, error instanceof Error
+            ? error
+            : Object.assign(new Error('PDF text stream cancelled'), {
+                name: 'AbortError',
+            }));
         throw error;
     } finally {
         if (typeof limits.attachStreamReader === 'function') {
