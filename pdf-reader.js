@@ -400,28 +400,25 @@ function byReadingOrder(a, b) {
  * Group items into baseline-tolerant lines (<4pt), sort each line left-to-right,
  * then order lines top-to-bottom. Avoids exact-Y sorts that reverse slightly
  * offset same-line fragments (e.g. raised/subscript glyphs).
+ * Single forward pass after descending-Y sort — O(n log n) overall, not O(n²).
  */
 function sortPdfReadingOrder(rows) {
     if (!rows.length) return [];
     if (rows.length === 1) return [...rows];
-    const remaining = [...rows].sort(byReadingOrder);
-    const bands = [];
-    const used = new Set();
-    for (const seed of remaining) {
-        if (used.has(seed)) continue;
+    const ordered = [...rows].sort(byReadingOrder);
+    const result = [];
+    let i = 0;
+    while (i < ordered.length) {
+        const seedY = ordered[i].y;
         const band = [];
-        for (const row of remaining) {
-            if (used.has(row)) continue;
-            if (Math.abs(row.y - seed.y) < 4) {
-                band.push(row);
-                used.add(row);
-            }
+        while (i < ordered.length && Math.abs(ordered[i].y - seedY) < 4) {
+            band.push(ordered[i]);
+            i += 1;
         }
         band.sort((a, b) => a.x - b.x);
-        bands.push({ y: Math.max(...band.map((row) => row.y)), items: band });
+        result.push(...band);
     }
-    bands.sort((a, b) => b.y - a.y);
-    return bands.flatMap((band) => band.items);
+    return result;
 }
 
 function classifyPdfColumnRow(row, mid, gap) {

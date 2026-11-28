@@ -210,6 +210,41 @@ describe('text item ordering and paragraph grouping', () => {
         expect(blocks.map((b) => b.content)).toEqual(['The answer is 42']);
     });
 
+    test('groups large multi-baseline pages without quadratic full-array rescans', () => {
+        // 20k items within the extraction cap: six runs per baseline band.
+        // Line spacing >16 so paragraph grouping keeps bands separate.
+        // Assert correct band LTR order; avoid a brittle wall-clock threshold.
+        const items = [];
+        for (let i = 0; i < 20_000; i++) {
+            const line = Math.floor(i / 6);
+            const col = i % 6;
+            items.push({
+                str: String.fromCharCode(65 + col),
+                // Tiny within-band y jitter (±0.5) still collapses into one band;
+                // lines themselves are 20pt apart.
+                transform: [
+                    1, 0, 0, 1,
+                    40 + col * 12,
+                    14000 - line * 20 + (col % 2) * 0.5,
+                ],
+                width: 5,
+            });
+        }
+        const blocks = blocksFromPdfTextContent({ items });
+        expect(blocks).toHaveLength(Math.ceil(20_000 / 6));
+        expect(blocks[0].content).toBe('A B C D E F');
+        expect(blocks[1].content).toBe('A B C D E F');
+        // Source must use the linear adjacent-band consume (no nested full scan).
+        const fs = require('fs');
+        const path = require('path');
+        const source = fs.readFileSync(path.join(__dirname, '..', 'pdf-reader.js'), 'utf8');
+        const fn = source.slice(
+            source.indexOf('function sortPdfReadingOrder'),
+            source.indexOf('function classifyPdfColumnRow'));
+        expect(fn).toMatch(/while \(i < ordered\.length/);
+        expect(fn).not.toMatch(/used\.has/);
+    });
+
     test('joins font-split word fragments without a spurious space', () => {
         const blocks = blocksFromPdfTextContent({
             items: [
