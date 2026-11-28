@@ -148,6 +148,33 @@ describe('text item ordering and paragraph grouping', () => {
         ]);
     });
 
+    test('keeps large aligned-pair forms row-major without nested match scans', () => {
+        // 20k short paired cells (10k baselines) stay within page caps and must
+        // remain row-major. Line spacing >16 so each pair is its own block.
+        const items = [];
+        for (let i = 0; i < 10_000; i++) {
+            const y = 60000 - i * 20;
+            items.push(
+                { str: 'L', transform: [1, 0, 0, 1, 40, y], width: 5 },
+                { str: 'R', transform: [1, 0, 0, 1, 280, y], width: 5 },
+            );
+        }
+        const blocks = blocksFromPdfTextContent({ items });
+        expect(blocks).toHaveLength(10_000);
+        expect(blocks[0].content).toBe('L R');
+        expect(blocks[1].content).toBe('L R');
+        expect(blocks[9999].content).toBe('L R');
+        const fs = require('fs');
+        const path = require('path');
+        const source = fs.readFileSync(path.join(__dirname, '..', 'pdf-reader.js'), 'utf8');
+        const fn = source.slice(
+            source.indexOf('function isAlignedLabelValueTable'),
+            source.indexOf('function tryColumnPartition'));
+        expect(fn).toMatch(/rightSorted/);
+        expect(fn).toMatch(/j \+= 1/);
+        expect(fn).not.toMatch(/findIndex/);
+    });
+
     test('orders wide left-column lines before the right column', () => {
         // Left lines occupy x=40–240; right starts at 320 — gutter must sit in
         // the clear gap, not at the midpoint of the start xs (which lands

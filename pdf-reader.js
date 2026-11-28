@@ -477,6 +477,7 @@ function estimateBodyColumnGutter(rows) {
  * Forms / two-column tables place a left label beside a right value on the
  * same baseline. That is not independent flowing prose — keep row-major order.
  * Wide body runs (even when baselines align) are treated as prose columns.
+ * Matching is a linear two-pointer pass after sorting both sides by Y.
  */
 function isAlignedLabelValueTable(left, right) {
     if (left.length < 2 || left.length !== right.length) return false;
@@ -484,14 +485,17 @@ function isAlignedLabelValueTable(left, right) {
         ...left.concat(right).map((row) => Number(row.width) || 0));
     // Short cells look like label/value forms; wide runs are flowing prose.
     if (maxWidth >= 80) return false;
-    const used = new Set();
-    for (const row of left) {
-        const match = right.findIndex((other, index) =>
-            !used.has(index) && Math.abs(row.y - other.y) < 4);
-        if (match < 0) return false;
-        used.add(match);
+    const leftSorted = [...left].sort((a, b) => b.y - a.y);
+    const rightSorted = [...right].sort((a, b) => b.y - a.y);
+    let j = 0;
+    for (const row of leftSorted) {
+        while (j < rightSorted.length && rightSorted[j].y > row.y + 4) j += 1;
+        if (j >= rightSorted.length || Math.abs(row.y - rightSorted[j].y) >= 4) {
+            return false;
+        }
+        j += 1;
     }
-    return used.size === left.length;
+    return j === rightSorted.length;
 }
 
 function tryColumnPartition(bodyRows, gutter) {
