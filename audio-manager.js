@@ -531,6 +531,54 @@ export class AudioManager {
         }
     }
 
+    /**
+     * Synthesize one export utterance without touching the playback sentence
+     * list or index-keyed cache (#197 entire-document). Shares the same
+     * provider / request lanes as normal playback.
+     */
+    async exportAudioForText(text, {
+        settings = null,
+        signal = null,
+        onSynthesisStart = null,
+    } = {}) {
+        if (typeof text !== 'string' || !text.trim()) {
+            throw new TypeError('Export text required');
+        }
+        if (signal?.aborted) {
+            throw new DOMException('Audio request cancelled', 'AbortError');
+        }
+        const entry = {
+            promise: null, evicted: false, url: null,
+            pending: true, speculative: false, executing: false,
+            settingsKey: null, remoteRequestId: null,
+        };
+        const onAbort = () => {
+            entry.evicted = true;
+            this.cancelPendingSynthesis(entry);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+            if (typeof onSynthesisStart === 'function') {
+                // Fired from routeAudio when native/remote work actually starts;
+                // stash so fetchAudio's onSynthesisStart can invoke it.
+                entry._exportOnStart = onSynthesisStart;
+            }
+            const generation = this.generation;
+            const promise = this.fetchAudio(text, generation, entry, settings);
+            entry.promise = promise;
+            const url = await promise;
+            entry.pending = false;
+            entry.url = url;
+            return { url, entry, release: () => {
+                entry.evicted = true;
+                if (url && this.objectUrls.delete(url)) URL.revokeObjectURL(url);
+            } };
+        } finally {
+            signal?.removeEventListener('abort', onAbort);
+            entry.pending = false;
+        }
+    }
+
     async fetchAudio(text, generation = this.generation, entry = null, settingsOverride = null) {
         const isStale = () => generation !== this.generation || entry?.evicted === true;
         // Export (and any caller) may pass an immutable snapshot so cross-tab
@@ -554,6 +602,10 @@ export class AudioManager {
             try {
                 const audio = await this.routeAudio(text, data, isStale, () => {
                     if (entry) entry.executing = true;
+                    const hook = entry?._exportOnStart;
+                    if (typeof hook === 'function') {
+                        try { hook(entry); } catch (_) { /* diagnostic */ }
+                    }
                 }, { entry });
                 if (isStale()) {
                     if (this.objectUrls.delete(audio)) URL.revokeObjectURL(audio);

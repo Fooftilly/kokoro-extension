@@ -9,6 +9,8 @@ const {
     resolveExportIndices,
     assertDocumentChapterPlan,
     flattenDocumentExportSentences,
+    assertDocumentCollectionBudget,
+    normalizeDocumentChapterBlocks,
     assertExportBounds,
     safeExportBasename,
     buildExportFilename,
@@ -129,25 +131,78 @@ describe('audio-export scopes and bounds (#197)', () => {
         expect(() => assertDocumentChapterPlan({
             chapters: [{ text: 'One.' }, { text: 'Two.' }],
         })).not.toThrow();
+        expect(() => assertDocumentChapterPlan({
+            chapters: [{
+                blocks: [{ type: 'text', content: 'x'.repeat(EXPORT_LIMITS.MAX_CHARS + 1) }],
+            }],
+        })).toThrow(/character length limit/i);
     });
 
-    test('flattenDocumentExportSentences preserves chapter order', () => {
-        const processContent = jest.fn((text) => ({
-            sentences: text.split(/\.\s*/).filter(Boolean).map(t => ({ text: t + '.' })),
-        }));
+    test('assertDocumentCollectionBudget fails before later chapters load', () => {
+        const used = assertDocumentCollectionBudget(0, 10);
+        expect(used).toBe(10);
+        expect(() => assertDocumentCollectionBudget(
+            EXPORT_LIMITS.MAX_CHARS - 5, 10,
+        )).toThrow(/character length limit/i);
+    });
+
+    test('flattenDocumentExportSentences uses real processContent contract', () => {
+        window.DOMPurify = { sanitize: (html) => html };
+        window.nlp = (text) => ({
+            contractions: () => ({ expand: () => {} }),
+            text: () => text,
+            topics: () => ({ out: () => [] }),
+        });
+        window.transliterate = (text) => text;
+        const { processContent } = require('../text-processor.js');
+        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
         const sentences = flattenDocumentExportSentences({
             chapters: [
                 { label: 'A', text: 'Hello world.' },
                 { label: 'B', text: '  ' },
-                { label: 'C', text: 'Next chapter.' },
+                {
+                    label: 'C',
+                    blocks: [{
+                        type: 'text',
+                        content: 'Next chapter.',
+                        html: 'Next chapter.',
+                    }],
+                },
             ],
             processContent,
+            segmenter,
         });
-        expect(processContent).toHaveBeenCalledTimes(2);
-        expect(sentences.map(s => s.text)).toEqual([
-            'Hello world.',
-            'Next chapter.',
-        ]);
+        expect(sentences.map(s => s.text).join(' ')).toMatch(/Hello world/);
+        expect(sentences.map(s => s.text).join(' ')).toMatch(/Next chapter/);
+        expect(normalizeDocumentChapterBlocks({ text: 'Plain <tag>.' })[0].html)
+            .toContain('&lt;tag&gt;');
+    });
+
+    test('flattenDocumentExportSentences stops when sentence budget is exceeded', () => {
+        const segmenter = { segment: (text) => [{ segment: text, index: 0, input: text }] };
+        let calls = 0;
+        const processContent = jest.fn(() => {
+            calls += 1;
+            if (calls === 1) {
+                return {
+                    sentences: Array.from(
+                        { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
+                        (_, i) => ({ text: 'Sentence ' + i + '.' }),
+                    ),
+                };
+            }
+            return { sentences: [{ text: 'Should not flatten.' }] };
+        });
+        expect(() => flattenDocumentExportSentences({
+            chapters: [
+                { text: 'first' },
+                { text: 'overflow' },
+            ],
+            processContent,
+            segmenter,
+        })).toThrow(/sentence limit/i);
+        // Cap is hit inside the first chapter — later chapters stay unloaded.
+        expect(processContent).toHaveBeenCalledTimes(1);
     });
 
     test('assertExportBounds enforces documented sentence and char limits', () => {

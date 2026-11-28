@@ -5,7 +5,10 @@ import {
     parseTextDocument,
 } from './document-formats.js';
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
-import { EXPORT_LIMITS } from './audio-export.js';
+import {
+    EXPORT_LIMITS,
+    assertDocumentCollectionBudget,
+} from './audio-export.js';
 import {
     MAX_PDF_DOCUMENT_BYTES,
     accountPdfPageChars,
@@ -2073,26 +2076,59 @@ function continueAfterChapter(revision) {
     activateChapter(next, nextEl, true);
 }
 
+/** Active entire-document export collection fence (#197). */
+let documentExportRequestId = null;
+let documentExportGeneration = 0;
+
+function documentExportIsCurrent(generation, requestId, exportBook) {
+    return documentExportGeneration === generation &&
+        documentExportRequestId === requestId &&
+        book === exportBook;
+}
+
+function cancelDocumentExportCollection(requestId = null) {
+    if (requestId != null && documentExportRequestId !== requestId) return;
+    documentExportRequestId = null;
+    documentExportGeneration += 1;
+}
+
+function labelForSpineHref(href) {
+    const base = String(href || '').split('#')[0];
+    const match = flatToc.find(item => String(item?.href || '').split('#')[0] === base);
+    return match?.label || base || 'Chapter';
+}
+
+function blocksRawCharCount(blocks) {
+    let chars = 0;
+    for (const block of blocks || []) {
+        if (typeof block?.content === 'string') chars += block.content.length;
+        else if (typeof block?.html === 'string') chars += block.html.length;
+    }
+    return chars;
+}
+
 /**
- * Collect ordered chapter plain text for Entire-document audio export (#197).
- * Does not navigate the player or mutate pending* playback storage.
+ * Collect ordered chapter blocks for Entire-document audio export (#197).
+ * Walks applicable spine sections once (no TOC-fragment duplicates). Does not
+ * navigate the player or mutate pending* playback storage.
  */
-async function collectDocumentExportChapters() {
+async function collectDocumentExportChapters({
+    requestId,
+    generation,
+    isCancelled = () => false,
+} = {}) {
     if (!hasOpenDocument()) {
         throw new Error('Open a document before exporting the entire book');
     }
     if (textDocument) {
-        const text = (textDocument.blocks || [])
-            .map(block => (typeof block?.content === 'string' ? block.content : ''))
-            .filter(Boolean)
-            .join(' ')
-            .trim();
+        const blocks = Array.isArray(textDocument.blocks) ? textDocument.blocks : [];
+        assertDocumentCollectionBudget(0, blocksRawCharCount(blocks));
         return {
             title: textDocument.title || currentDocumentMeta?.name || 'Document',
             chapters: [{
                 href: 'document',
                 label: textDocument.title || 'Document',
-                text,
+                blocks,
             }],
         };
     }
@@ -2102,39 +2138,82 @@ async function collectDocumentExportChapters() {
     if (!Array.isArray(flatToc) || flatToc.length === 0) {
         throw new Error('Document has no exportable chapters');
     }
-    if (flatToc.length > EXPORT_LIMITS.MAX_CHAPTERS) {
+
+    const exportBook = book;
+    const spine = exportBook.spine;
+    const tocBaseToLabel = new Map();
+    for (const item of flatToc) {
+        const base = String(item?.href || '').split('#')[0];
+        if (!base || tocBaseToLabel.has(base)) continue;
+        tocBaseToLabel.set(base, item.label || base);
+    }
+    if (tocBaseToLabel.size === 0) {
+        throw new Error('Document has no exportable chapters');
+    }
+    if (tocBaseToLabel.size > EXPORT_LIMITS.MAX_CHAPTERS) {
         throw new RangeError(
             'Export exceeds the ' + EXPORT_LIMITS.MAX_CHAPTERS +
             '-chapter limit; export chapters individually');
     }
-    const exportBook = book;
+
     const chapters = [];
-    for (const item of flatToc) {
-        if (book !== exportBook) {
+    let current = null;
+    let rawChars = 0;
+    const ensureCurrent = (href) => {
+        if (!current) {
+            current = {
+                href,
+                label: tocBaseToLabel.get(href) || labelForSpineHref(href),
+                blocks: [],
+            };
+        }
+    };
+
+    for (let i = 0; i < spine.length; i++) {
+        if (isCancelled() ||
+            !documentExportIsCurrent(generation, requestId, exportBook)) {
             throw new DOMException('Document export cancelled', 'AbortError');
         }
-        const href = item?.href;
-        if (typeof href !== 'string' || !href) continue;
-        const mergedBlocks = await loadEpubChapterMergedBlocks(href, {
-            requestId: chapterRequestId,
-            requestedBook: exportBook,
-            // Export must not be cancelled by ordinary chapter navigation
-            // requestId bumps — only by replacing/closing the open book.
-            isCurrent: () => book === exportBook,
+        const section = spine.get(i);
+        if (!section) continue;
+        const sectionHref = section.href;
+        // Start a new export chapter only at TOC base files; still include
+        // non-TOC continuation spine files under the preceding chapter.
+        if (tocBaseToLabel.has(sectionHref)) {
+            if (current?.blocks?.length) chapters.push(current);
+            current = {
+                href: sectionHref,
+                label: tocBaseToLabel.get(sectionHref),
+                blocks: [],
+            };
+        } else if (!current) {
+            // Spine content before the first TOC entry is skipped for export
+            // (same as playback chapter navigation, which starts at flatToc[0]).
+            continue;
+        }
+
+        const blocks = await consumeSection(section, exportBook, async doc => {
+            if (isCancelled() ||
+                !documentExportIsCurrent(generation, requestId, exportBook)) {
+                return null;
+            }
+            const body = doc.body || (doc.documentElement ? doc.documentElement : doc);
+            return extractBlocks(section, body, exportBook);
         });
-        if (book !== exportBook) {
+        if (!blocks) {
             throw new DOMException('Document export cancelled', 'AbortError');
         }
-        const text = (mergedBlocks || [])
-            .map(block => (typeof block?.content === 'string' ? block.content : ''))
-            .filter(Boolean)
-            .join(' ')
-            .trim();
-        chapters.push({
-            href,
-            label: item.label || href,
-            text,
-        });
+        if (isCancelled() ||
+            !documentExportIsCurrent(generation, requestId, exportBook)) {
+            throw new DOMException('Document export cancelled', 'AbortError');
+        }
+        rawChars = assertDocumentCollectionBudget(rawChars, blocksRawCharCount(blocks));
+        ensureCurrent(sectionHref);
+        current.blocks.push(...blocks);
+    }
+    if (current?.blocks?.length) chapters.push(current);
+    if (chapters.length === 0) {
+        throw new RangeError('Document export found no readable chapter text');
     }
     return {
         title: currentDocumentMeta?.name || 'Document',
@@ -2147,10 +2226,29 @@ window.addEventListener('message', (event) => {
     // without switching the active player chapter (#197).
     if (event.source === playerFrame.contentWindow &&
         event.origin === window.location.origin &&
+        event.data?.type === 'KOKORO_EXPORT_DOCUMENT_CANCEL' &&
+        typeof event.data.requestId === 'string') {
+        cancelDocumentExportCollection(event.data.requestId);
+    }
+    if (event.source === playerFrame.contentWindow &&
+        event.origin === window.location.origin &&
         event.data?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST' &&
         typeof event.data.requestId === 'string') {
         const requestId = event.data.requestId;
-        void collectDocumentExportChapters().then(payload => {
+        // A newer request supersedes any in-flight collector.
+        cancelDocumentExportCollection();
+        documentExportRequestId = requestId;
+        const generation = documentExportGeneration;
+        const exportBook = book;
+        void collectDocumentExportChapters({
+            requestId,
+            generation,
+            isCancelled: () =>
+                !documentExportIsCurrent(generation, requestId, exportBook),
+        }).then(payload => {
+            if (!documentExportIsCurrent(generation, requestId, exportBook)) {
+                return;
+            }
             playerFrame.contentWindow?.postMessage({
                 type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
                 requestId,
@@ -2159,12 +2257,21 @@ window.addEventListener('message', (event) => {
                 chapters: payload.chapters,
             }, window.location.origin);
         }, error => {
+            if (!documentExportIsCurrent(generation, requestId, exportBook) &&
+                error?.name === 'AbortError') {
+                return;
+            }
             playerFrame.contentWindow?.postMessage({
                 type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
                 requestId,
                 ok: false,
                 error: String(error?.message || error),
             }, window.location.origin);
+        }).finally(() => {
+            if (documentExportRequestId === requestId &&
+                documentExportGeneration === generation) {
+                documentExportRequestId = null;
+            }
         });
     }
     // Accept a successful reload only from our own extension iframe and

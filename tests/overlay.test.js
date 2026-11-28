@@ -782,6 +782,46 @@ describe('overlay.js logic', () => {
         }
     });
 
+    test('cancel during entire-document chapter collection notifies the reader', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        try {
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            browser.storage.local.get.mockResolvedValueOnce({
+                pendingText: 'Chapter one sentence.',
+                pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
+                pendingTitle: 'Chapter 1',
+                pendingAutoplay: false,
+                pendingTtsBackend: 'mediapipe',
+                pendingReaderReloadRevision: 9,
+            });
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await new Promise(resolve => setTimeout(resolve, 20));
+
+            let requestId = null;
+            window.parent.postMessage.mockImplementation((message) => {
+                if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
+                    requestId = message.requestId;
+                }
+            });
+
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(requestId).toEqual(expect.any(String));
+            document.getElementById('cancelExport').click();
+            await new Promise(resolve => setTimeout(resolve, 30));
+            expect(window.parent.postMessage).toHaveBeenCalledWith({
+                type: 'KOKORO_EXPORT_DOCUMENT_CANCEL',
+                requestId,
+            }, window.location.origin);
+            expect(document.getElementById('status').textContent)
+                .toMatch(/cancel/i);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
     test('entire-document export requests chapters then downloads merged audio', async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
@@ -801,14 +841,19 @@ describe('overlay.js logic', () => {
             const { AudioManager } = require('../audio-manager.js');
             const manager = AudioManager.mock.results[0].value;
             manager.generation = 1;
-            const playbackSentences = [{ text: 'Chapter one sentence.' }];
+            const playbackSentences = manager.sentences?.slice?.() ||
+                [{ text: 'Chapter one sentence.' }];
             manager.sentences = playbackSentences.slice();
             const setSentences = jest.fn((next) => { manager.sentences = next; });
             manager.setSentences = setSentences;
-            manager.isPinned = jest.fn(() => false);
-            manager.evictAudio = jest.fn();
-            manager.pinAudio = jest.fn(() => jest.fn());
-            mockCachedGetAudio(manager, 'blob:doc-export');
+            manager.exportAudioForText = jest.fn(async (text) => {
+                const url = 'blob:doc-export-' + encodeURIComponent(text.slice(0, 12));
+                return {
+                    url,
+                    entry: { pending: false, url, executing: true },
+                    release: jest.fn(),
+                };
+            });
             installExportAudioFetchMock();
             const listeners = installDownloadChangeListeners();
             browser.downloads.download.mockReset();
@@ -825,8 +870,24 @@ describe('overlay.js logic', () => {
                             ok: true,
                             title: 'Sample Book.epub',
                             chapters: [
-                                { href: 'c1.xhtml', label: 'One', text: 'First chapter.' },
-                                { href: 'c2.xhtml', label: 'Two', text: 'Second chapter.' },
+                                {
+                                    href: 'c1.xhtml',
+                                    label: 'One',
+                                    blocks: [{
+                                        type: 'text',
+                                        content: 'First chapter.',
+                                        html: 'First chapter.',
+                                    }],
+                                },
+                                {
+                                    href: 'c2.xhtml',
+                                    label: 'Two',
+                                    blocks: [{
+                                        type: 'text',
+                                        content: 'Second chapter.',
+                                        html: 'Second chapter.',
+                                    }],
+                                },
                             ],
                         },
                         source: window.parent,
@@ -842,7 +903,8 @@ describe('overlay.js logic', () => {
                 expect.objectContaining({ type: 'KOKORO_EXPORT_DOCUMENT_REQUEST' }),
                 window.location.origin,
             );
-            expect(setSentences).toHaveBeenCalled();
+            expect(manager.exportAudioForText).toHaveBeenCalled();
+            expect(setSentences).not.toHaveBeenCalled();
             expect(browser.downloads.download).toHaveBeenCalledWith(
                 expect.objectContaining({
                     filename: expect.stringMatching(/Sample Book_epub-document\.wav$/i),
@@ -854,7 +916,7 @@ describe('overlay.js logic', () => {
             await new Promise(resolve => setTimeout(resolve, 30));
             expect(document.getElementById('status').textContent)
                 .toBe('Download started');
-            // Playback sentence list restored after the document export lane.
+            // Playback sentence identity stays on the loaded chapter.
             expect(manager.sentences).toEqual(playbackSentences);
         } finally {
             window.history.replaceState({}, '', previousUrl);

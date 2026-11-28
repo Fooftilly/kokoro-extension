@@ -209,9 +209,60 @@ export function resolveExportIndices({ scope, currentIndex, sentenceCount }) {
     throw new RangeError('Unknown export scope: ' + String(scope));
 }
 
+function escapePlainTextAsHtml(text) {
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function chapterHasSpeakableContent(chapter) {
+    if (Array.isArray(chapter?.blocks) && chapter.blocks.some(block => {
+        if (!block || typeof block !== 'object') return false;
+        if (typeof block.content === 'string' && block.content.trim()) return true;
+        if (typeof block.html === 'string' && block.html.trim()) return true;
+        return false;
+    })) {
+        return true;
+    }
+    return typeof chapter?.text === 'string' && Boolean(chapter.text.trim());
+}
+
 /**
- * Validate ordered chapter plain-text parts before sentence flattening.
- * @param {{ chapters: Array<{ href?: string, label?: string, text?: string }> }} opts
+ * Normalize a document-export chapter into processContent blocks.
+ * Prefer structured blocks from the reader; fall back to escaped plain text.
+ */
+export function normalizeDocumentChapterBlocks(chapter) {
+    if (Array.isArray(chapter?.blocks) && chapter.blocks.length > 0) {
+        return chapter.blocks.filter(block => block && typeof block === 'object');
+    }
+    const plain = typeof chapter?.text === 'string' ? chapter.text.trim() : '';
+    if (!plain) return [];
+    return [{
+        type: 'text',
+        content: plain,
+        html: escapePlainTextAsHtml(plain),
+    }];
+}
+
+/** Raw character weight for incremental collection / flatten budgets. */
+export function documentChapterRawCharCount(chapter) {
+    if (Array.isArray(chapter?.blocks)) {
+        let chars = 0;
+        for (const block of chapter.blocks) {
+            if (typeof block?.content === 'string') chars += block.content.length;
+            else if (typeof block?.html === 'string') chars += block.html.length;
+        }
+        return chars;
+    }
+    return typeof chapter?.text === 'string' ? chapter.text.length : 0;
+}
+
+/**
+ * Validate ordered chapter parts before sentence flattening.
+ * Accepts structured `blocks` and/or plain `text`.
+ * @param {{ chapters: Array<{ href?: string, label?: string, text?: string, blocks?: object[] }> }} opts
  */
 export function assertDocumentChapterPlan({ chapters }) {
     if (!Array.isArray(chapters) || chapters.length === 0) {
@@ -223,12 +274,23 @@ export function assertDocumentChapterPlan({ chapters }) {
             '-chapter limit; export chapters individually');
     }
     let nonempty = 0;
+    let rawChars = 0;
     for (let i = 0; i < chapters.length; i++) {
-        const text = chapters[i]?.text;
-        if (typeof text !== 'string') {
-            throw new TypeError('Document chapter text missing at index ' + i);
+        const chapter = chapters[i];
+        if (!chapter || typeof chapter !== 'object') {
+            throw new TypeError('Document chapter missing at index ' + i);
         }
-        if (text.trim()) nonempty += 1;
+        if (!Array.isArray(chapter.blocks) && typeof chapter.text !== 'string') {
+            throw new TypeError(
+                'Document chapter needs blocks or text at index ' + i);
+        }
+        if (chapterHasSpeakableContent(chapter)) nonempty += 1;
+        rawChars += documentChapterRawCharCount(chapter);
+        if (rawChars > EXPORT_LIMITS.MAX_CHARS) {
+            throw new RangeError(
+                'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
+                '-character length limit; choose a smaller scope');
+        }
     }
     if (nonempty === 0) {
         throw new RangeError('Document export found no readable chapter text');
@@ -236,36 +298,70 @@ export function assertDocumentChapterPlan({ chapters }) {
 }
 
 /**
- * Flatten ordered chapter plain text into player sentences via processContent.
- * Empty chapters are skipped; overall sentence/char caps still apply later.
+ * Flatten ordered chapter blocks into player sentences via processContent.
+ * Enforces running sentence/char budgets while flattening (fail early).
  *
  * @param {{
- *   chapters: Array<{ text?: string, label?: string }>,
- *   processContent: (text: string) => { sentences: Array<{ text: string }> },
+ *   chapters: Array<{ text?: string, label?: string, blocks?: object[] }>,
+ *   processContent: Function,
+ *   segmenter: { segment: Function },
  * }} opts
  * @returns {Array<{ text: string }>}
  */
-export function flattenDocumentExportSentences({ chapters, processContent }) {
+export function flattenDocumentExportSentences({
+    chapters,
+    processContent,
+    segmenter,
+}) {
     assertDocumentChapterPlan({ chapters });
     if (typeof processContent !== 'function') {
         throw new TypeError('Document export requires processContent');
     }
+    if (!segmenter || typeof segmenter.segment !== 'function') {
+        throw new TypeError('Document export requires an Intl sentence segmenter');
+    }
     const sentences = [];
+    let chars = 0;
     for (const chapter of chapters) {
-        const plain = typeof chapter?.text === 'string' ? chapter.text.trim() : '';
-        if (!plain) continue;
-        const result = processContent(plain);
+        const blocks = normalizeDocumentChapterBlocks(chapter);
+        if (blocks.length === 0) continue;
+        const result = processContent(blocks, segmenter);
         const parts = Array.isArray(result?.sentences) ? result.sentences : [];
         for (const part of parts) {
-            if (typeof part?.text === 'string' && part.text.trim()) {
-                sentences.push({ text: part.text });
+            if (typeof part?.text !== 'string' || !part.text.trim()) continue;
+            if (sentences.length >= EXPORT_LIMITS.MAX_SENTENCES) {
+                throw new RangeError(
+                    'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
+                    '-sentence limit; split the document or export a smaller scope');
             }
+            chars += part.text.length;
+            if (chars > EXPORT_LIMITS.MAX_CHARS) {
+                throw new RangeError(
+                    'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
+                    '-character length limit; choose a smaller scope');
+            }
+            sentences.push({ text: part.text });
         }
     }
     if (sentences.length === 0) {
         throw new RangeError('Document export produced no speakable sentences');
     }
     return sentences;
+}
+
+/**
+ * Running raw-text budget for reader chapter collection. Throws before the
+ * caller appends `nextChars` when the document would exceed MAX_CHARS.
+ */
+export function assertDocumentCollectionBudget(currentChars, nextChars = 0) {
+    const current = Number.isFinite(currentChars) ? currentChars : 0;
+    const next = Number.isFinite(nextChars) ? nextChars : 0;
+    if (current + next > EXPORT_LIMITS.MAX_CHARS) {
+        throw new RangeError(
+            'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
+            '-character length limit; choose a smaller scope');
+    }
+    return current + next;
 }
 
 /**
