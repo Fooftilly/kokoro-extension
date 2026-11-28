@@ -198,6 +198,18 @@ describe('text item ordering and paragraph grouping', () => {
         expect(blocks.map((b) => b.content)).toEqual(['The result is 1.25']);
     });
 
+    test('keeps slightly offset same-line fragments in left-to-right order', () => {
+        // Exact-Y sort would put the raised "42" first; baseline-tolerant
+        // grouping must keep reading order. Place 42 after a word-sized gap.
+        const blocks = blocksFromPdfTextContent({
+            items: [
+                { str: 'The answer is', transform: [1, 0, 0, 1, 40, 720], width: 65 },
+                { str: '42', transform: [1, 0, 0, 1, 112, 721], width: 10 },
+            ],
+        });
+        expect(blocks.map((b) => b.content)).toEqual(['The answer is 42']);
+    });
+
     test('joins font-split word fragments without a spurious space', () => {
         const blocks = blocksFromPdfTextContent({
             items: [

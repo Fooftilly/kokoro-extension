@@ -396,6 +396,34 @@ function byReadingOrder(a, b) {
     return (b.y - a.y) || (a.x - b.x);
 }
 
+/**
+ * Group items into baseline-tolerant lines (<4pt), sort each line left-to-right,
+ * then order lines top-to-bottom. Avoids exact-Y sorts that reverse slightly
+ * offset same-line fragments (e.g. raised/subscript glyphs).
+ */
+function sortPdfReadingOrder(rows) {
+    if (!rows.length) return [];
+    if (rows.length === 1) return [...rows];
+    const remaining = [...rows].sort(byReadingOrder);
+    const bands = [];
+    const used = new Set();
+    for (const seed of remaining) {
+        if (used.has(seed)) continue;
+        const band = [];
+        for (const row of remaining) {
+            if (used.has(row)) continue;
+            if (Math.abs(row.y - seed.y) < 4) {
+                band.push(row);
+                used.add(row);
+            }
+        }
+        band.sort((a, b) => a.x - b.x);
+        bands.push({ y: Math.max(...band.map((row) => row.y)), items: band });
+    }
+    bands.sort((a, b) => b.y - a.y);
+    return bands.flatMap((band) => band.items);
+}
+
 function classifyPdfColumnRow(row, mid, gap) {
     const rightEdge = row.x + (Number(row.width) || 0);
     if (row.x < mid - gap && rightEdge > mid + gap) return 'span';
@@ -487,16 +515,16 @@ function tryColumnPartition(bodyRows, gutter) {
         return null;
     }
     if (isAlignedLabelValueTable(left, right)) return null;
-    return left.sort(byReadingOrder).concat(right.sort(byReadingOrder));
+    return sortPdfReadingOrder(left).concat(sortPdfReadingOrder(right));
 }
 
 function orderPdfTextItems(rows) {
     if (rows.length < 4) {
-        return [...rows].sort(byReadingOrder);
+        return sortPdfReadingOrder(rows);
     }
     const gutter = estimateBodyColumnGutter(rows);
     if (!gutter) {
-        return [...rows].sort(byReadingOrder);
+        return sortPdfReadingOrder(rows);
     }
     const { mid, gap, minX, maxX } = gutter;
 
@@ -515,7 +543,7 @@ function orderPdfTextItems(rows) {
 
     const orderedBody = tryColumnPartition(body, gutter);
     if (!orderedBody) {
-        return [...rows].sort(byReadingOrder);
+        return sortPdfReadingOrder(rows);
     }
 
     // Spanning / centered items that overlap the body vertically are ambiguous.
@@ -526,16 +554,17 @@ function orderPdfTextItems(rows) {
     for (const row of bands) {
         if (row.y > bodyMaxY + 4) above.push(row);
         else if (row.y < bodyMinY - 4) below.push(row);
-        else return [...rows].sort(byReadingOrder);
+        else return sortPdfReadingOrder(rows);
     }
-    return above.sort(byReadingOrder)
+    return sortPdfReadingOrder(above)
         .concat(orderedBody)
-        .concat(below.sort(byReadingOrder));
+        .concat(sortPdfReadingOrder(below));
 }
 /**
  * Decide whether two same-line PDF.js runs should be concatenated or spaced.
  * Contiguous fragments (font/style splits inside a word or number) sit within
  * a small horizontal gap; genuine word gaps are larger relative to glyph size.
+ * Never treat a backwards horizontal jump as contiguous.
  */
 function joinPdfSameLineFragments(prev, next, currentText) {
     if (/[\s-]$/.test(currentText) || /^\s/.test(next.str)) {
@@ -548,6 +577,9 @@ function joinPdfSameLineFragments(prev, next, currentText) {
         ? Number(prev.width) / trimmed.length
         : Math.max(Math.abs(prev.transform?.[0]) || 0, 4) * 0.5;
     const contiguousTol = Math.max(avgChar * 0.35, 1.25);
+    if (gap < -contiguousTol) {
+        return currentText + ' ' + next.str;
+    }
     if (gap <= contiguousTol) {
         return currentText + next.str;
     }

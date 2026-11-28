@@ -224,6 +224,40 @@ describe('PDF blank page selection while playing', () => {
         expect(document.getElementById('chapterError').hidden).toBe(true);
     });
 
+    test('stale blank-page error does not overwrite a newer successful page', async () => {
+        await openMixedPdf();
+        const chapters = [...document.querySelectorAll('.playable-chapter')];
+        let releaseSync;
+        const syncGate = new Promise((resolve) => { releaseSync = resolve; });
+        browser.storage.sync.get.mockImplementation(async () => {
+            await syncGate;
+            return {
+                ttsBackend: 'mediapipe',
+                mediaPipeVariant: 'cpu',
+                localVoice: 'af_heart',
+                autoplayReader: true,
+            };
+        });
+
+        chapters[1].click();
+        for (let i = 0; i < 20; i++) await tick();
+        chapters[2].click();
+        for (let i = 0; i < 20; i++) await tick();
+        releaseSync();
+
+        for (let i = 0; i < 50 &&
+            !latestPlayerContent()?.pendingContent?.some((b) => b.content === 'Page 3 text.');
+            i++) {
+            await tick();
+        }
+        expect(latestPlayerContent().pendingContent.map((b) => b.content))
+            .toEqual(['Page 3 text.']);
+        for (let i = 0; i < 20; i++) await tick();
+        expect(document.getElementById('chapterError').hidden).toBe(true);
+        expect(document.getElementById('chapterError').textContent)
+            .not.toMatch(/no extractable text/i);
+    });
+
     test('picker Cancel destroys a pending PDF loading session without replacing the active document',
         async () => {
             await openMixedPdf();

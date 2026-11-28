@@ -1203,6 +1203,9 @@ async function startPdfPageLoad(href, title, forcedStartIndex = null, resumeCand
         } catch {
             /* ignore secondary publish failures */
         }
+        // A newer page selection may have started while the empty publish
+        // awaited storage — do not overwrite its success with this error.
+        if (source !== pdfDocument || requestId !== chapterRequestId) return;
         chapterErrorMsg.textContent = 'Failed to load PDF page: ' +
             String(error.message || error);
         chapterErrorMsg.hidden = false;
