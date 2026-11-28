@@ -2,11 +2,16 @@
  * @jest-environment jsdom
  */
 
-import { AudioManager } from '../audio-manager.js';
+import {
+    AudioManager,
+    fingerprintAudioSettings,
+} from '../audio-manager.js';
 import { OnnxKokoroProvider } from '../onnx-provider.js';
+import { MediaPipeKokoroProvider } from '../mediapipe-provider.js';
 import { installImmediateModelLocks } from './helpers/model-locks.js';
 
 jest.mock('../onnx-provider.js', () => ({ OnnxKokoroProvider: jest.fn() }));
+jest.mock('../mediapipe-provider.js', () => ({ MediaPipeKokoroProvider: jest.fn() }));
 
 // Mock browser API
 global.browser = {
@@ -19,6 +24,25 @@ global.browser = {
         sendMessage: jest.fn()
     }
 };
+
+const localVoiceSettings = (voice) => ({
+    pendingTtsBackend: 'mediapipe',
+    pendingMediaPipeVariant: 'cpu',
+    pendingLocalVoice: voice,
+});
+
+function installMediaPipeBlobUrls(...urls) {
+    const synthesize = jest.fn(async () => ({
+        samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
+    }));
+    MediaPipeKokoroProvider.mockImplementation(() => ({
+        synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
+    }));
+    let i = 0;
+    URL.createObjectURL = jest.fn(() => urls[Math.min(i++, urls.length - 1)]);
+    URL.revokeObjectURL = jest.fn();
+    return synthesize;
+}
 
 describe('AudioManager', () => {
     let audioManager;
@@ -211,5 +235,150 @@ describe('AudioManager', () => {
         await expect(audioManager.getAudio(0)).rejects.toThrow('API Error: 500 Internal Server Error');
 
         consoleSpy.mockRestore();
+    });
+
+    test('export settings snapshot keeps local synthesis when storage flips to FastAPI', async () => {
+        const synthesize = jest.fn(async () => ({
+            samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
+        }));
+        MediaPipeKokoroProvider.mockImplementation(() => ({
+            synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
+        }));
+        URL.createObjectURL = jest.fn(() => 'blob:export-local');
+
+        const snapshot = {
+            pendingTtsBackend: 'mediapipe',
+            pendingMediaPipeVariant: 'cpu',
+            pendingLocalVoice: 'af_heart',
+            pendingApiUrl: 'http://private-server.example/v1/',
+            pendingVoice: 'af_sarah',
+        };
+        // Shared pending* now claims FastAPI (other tab / popup), but export
+        // must keep using the immutable local snapshot.
+        browser.storage.local.get.mockResolvedValue({
+            pendingTtsBackend: 'fastapi',
+            pendingApiUrl: 'http://private-server.example/v1/',
+            pendingVoice: 'af_sarah',
+        });
+        audioManager.setSentences([{ text: 'Keep local' }, { text: 'Still local' }]);
+
+        await expect(audioManager.getAudio(0, { settings: snapshot }))
+            .resolves.toBe('blob:export-local');
+        await expect(audioManager.getAudio(1, { settings: snapshot }))
+            .resolves.toBe('blob:export-local');
+
+        expect(synthesize).toHaveBeenCalledTimes(2);
+        expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+        expect(browser.storage.local.get).not.toHaveBeenCalled();
+        expect(fingerprintAudioSettings(snapshot)).toContain('mediapipe');
+    });
+
+    test('mismatched settings snapshot does not reuse a FastAPI cache entry', async () => {
+        browser.runtime.sendMessage.mockResolvedValue({
+            success: true,
+            dataUrl: 'data:audio/mpeg;base64,remote',
+        });
+        browser.storage.local.get.mockResolvedValue({
+            pendingTtsBackend: 'fastapi',
+            pendingApiUrl: 'http://localhost:8880/v1/',
+            pendingVoice: 'af_sarah',
+        });
+        const synthesize = jest.fn(async () => ({
+            samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
+        }));
+        MediaPipeKokoroProvider.mockImplementation(() => ({
+            synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
+        }));
+        URL.createObjectURL = jest.fn(() => 'blob:local-after-flip');
+
+        audioManager.setSentences([{ text: 'One sentence' }]);
+        await expect(audioManager.getAudio(0)).resolves.toBe('data:audio/mpeg;base64,remote');
+        expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(1);
+
+        const localSnapshot = {
+            pendingTtsBackend: 'mediapipe',
+            pendingMediaPipeVariant: 'cpu',
+            pendingLocalVoice: 'af_heart',
+        };
+        await expect(audioManager.getAudio(0, { settings: localSnapshot }))
+            .resolves.toBe('blob:local-after-flip');
+        expect(synthesize).toHaveBeenCalledTimes(1);
+        expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    test('pinned mismatched cache detaches without leaking the new Blob URL', async () => {
+        installMediaPipeBlobUrls('blob:first', 'blob:second');
+        const localA = localVoiceSettings('af_heart');
+        const localB = localVoiceSettings('af_bella');
+        audioManager.setSentences([{ text: 'Cached then exported' }]);
+        await expect(audioManager.getAudio(0, { settings: localA }))
+            .resolves.toBe('blob:first');
+        const release = audioManager.pinAudio(0);
+        await expect(audioManager.getAudio(0, { settings: localB }))
+            .resolves.toBe('blob:second');
+        // New URL is cached/pinnable; first URL stays owned by the pin until release.
+        expect(audioManager.objectUrls.has('blob:first')).toBe(true);
+        expect(audioManager.objectUrls.has('blob:second')).toBe(true);
+        expect(audioManager.audioCache.get(0).settingsKey)
+            .toBe(fingerprintAudioSettings(localB));
+        release();
+        // Detached pin URL must revoke on final lease release (same generation).
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:first');
+        expect(audioManager.objectUrls.has('blob:first')).toBe(false);
+        audioManager.retainWindow(0, 0, 0);
+        // Live cache URL for voice B must survive pin release.
+        expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:second');
+        expect(audioManager.objectUrls.has('blob:second')).toBe(true);
+    });
+
+    test('final pin release revokes a settings-detached Blob URL while playback keeps the new one', async () => {
+        installMediaPipeBlobUrls('blob:owned-old', 'blob:owned-new');
+        const localA = localVoiceSettings('af_heart');
+        const localB = localVoiceSettings('af_bella');
+        audioManager.setSentences([{ text: 'Lease ownership' }]);
+        await expect(audioManager.getAudio(0, { settings: localA }))
+            .resolves.toBe('blob:owned-old');
+        const downloadPin = audioManager.pinAudio(0);
+        await expect(audioManager.getAudio(0, { settings: localB }))
+            .resolves.toBe('blob:owned-new');
+        audioManager.retainWindow(0);
+        expect(audioManager.objectUrls.has('blob:owned-old')).toBe(true);
+        expect(audioManager.objectUrls.has('blob:owned-new')).toBe(true);
+        downloadPin();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:owned-old');
+        expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:owned-new');
+        expect(audioManager.audioCache.get(0).url).toBe('blob:owned-new');
+    });
+
+    test('settings-matched pin before getAudio does not bind a mismatched Blob URL', async () => {
+        installMediaPipeBlobUrls('blob:voice-a', 'blob:voice-b');
+        const localA = localVoiceSettings('af_heart');
+        const localB = localVoiceSettings('af_bella');
+        audioManager.setSentences([{ text: 'Export under new voice' }]);
+        await expect(audioManager.getAudio(0, { settings: localA }))
+            .resolves.toBe('blob:voice-a');
+        // Export lease for voice B must not pin voice A's blob.
+        const release = audioManager.pinAudio(0, { settings: localB });
+        await expect(audioManager.getAudio(0, { settings: localB }))
+            .resolves.toBe('blob:voice-b');
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:voice-a');
+        expect(audioManager.objectUrls.has('blob:voice-b')).toBe(true);
+        expect(audioManager.audioCache.get(0).settingsKey)
+            .toBe(fingerprintAudioSettings(localB));
+        release();
+    });
+
+    test('defaultSettings from document load are used without re-reading storage', async () => {
+        installMediaPipeBlobUrls('blob:session');
+        audioManager.setDefaultSettings(localVoiceSettings('af_heart'));
+        // Storage now claims FastAPI (other tab), but session defaults win.
+        browser.storage.local.get.mockResolvedValue({
+            pendingTtsBackend: 'fastapi',
+            pendingApiUrl: 'http://evil.example/v1/',
+        });
+        audioManager.setSentences([{ text: 'Session bound' }]);
+        await expect(audioManager.getAudio(0)).resolves.toBe('blob:session');
+        expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+        expect(browser.storage.local.get).not.toHaveBeenCalled();
     });
 });

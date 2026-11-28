@@ -24,6 +24,7 @@ global.browser = {
     },
     downloads: {
         download: jest.fn(() => Promise.resolve(1)),
+        cancel: jest.fn(() => Promise.resolve()),
     },
     runtime: {
         sendMessage: jest.fn(),
@@ -48,6 +49,16 @@ window.HTMLMediaElement.prototype.load = jest.fn();
 
 // Mock AudioManager and processContent
 jest.mock('../audio-manager.js', () => ({
+    AUDIO_SETTINGS_KEYS: [
+        'pendingVoice',
+        'pendingApiUrl',
+        'pendingNormalizationOptions',
+        'pendingTtsBackend',
+        'pendingMediaPipeVariant',
+        'pendingLocalVoice',
+        'pendingOnnxVoiceAsset',
+    ],
+    fingerprintAudioSettings: jest.fn(() => 'mock-settings-key'),
     AudioManager: jest.fn().mockImplementation(() => ({
         play: jest.fn().mockResolvedValue(),
         pause: jest.fn(),
@@ -58,12 +69,16 @@ jest.mock('../audio-manager.js', () => ({
         setApiUrl: jest.fn(),
         setNormalizationOptions: jest.fn(),
         setCustomPronunciations: jest.fn(),
-        getAudio: jest.fn().mockResolvedValue('blob:url'),
+        getAudio: jest.fn().mockResolvedValue('data:audio/mpeg;base64,SUQz'),
         pinAudio: jest.fn(() => jest.fn()),
         retainWindow: jest.fn(),
         prioritizeNavigation: jest.fn(),
         prefetch: jest.fn(),
-        on: jest.fn()
+        on: jest.fn(),
+        setDefaultSettings: jest.fn(),
+        generation: 0,
+        audioCache: new Map(),
+        evictAudio: jest.fn(),
     }))
 }));
 
@@ -82,6 +97,65 @@ jest.mock('../text-processor.js', () => ({
 
 // Mock scrollIntoView
 Element.prototype.scrollIntoView = jest.fn();
+
+function installExportAudioFetchMock() {
+    const { encodePcm16Wav } = require('../pcm-wav.js');
+    const samples = new Float32Array(48);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.sin(i / 10) * 0.25;
+    const wavBytes = encodePcm16Wav(samples, 24000);
+    // One MPEG-1 Layer III frame (128 kbps / 44.1 kHz) after an empty ID3v2 tag.
+    const frameLen = 417;
+    const mp3Bytes = new Uint8Array(10 + frameLen);
+    mp3Bytes.set([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], 0);
+    mp3Bytes[10] = 0xFF;
+    mp3Bytes[11] = 0xFB;
+    mp3Bytes[12] = 0x90;
+    mp3Bytes[13] = 0x00;
+
+    global.fetch = jest.fn(async (url) => {
+        const asString = String(url);
+        const isMp3 = /mpeg|mp3/i.test(asString);
+        const body = isMp3 ? mp3Bytes : wavBytes;
+        return {
+            ok: true,
+            headers: {
+                get: (name) => {
+                    if (String(name).toLowerCase() !== 'content-type') return null;
+                    return isMp3 ? 'audio/mpeg' : 'audio/wav';
+                },
+            },
+            arrayBuffer: async () => body.buffer.slice(
+                body.byteOffset, body.byteOffset + body.byteLength),
+        };
+    });
+    if (!URL.createObjectURL || !jest.isMockFunction(URL.createObjectURL)) {
+        URL.createObjectURL = jest.fn(() => 'blob:export-download');
+    } else {
+        URL.createObjectURL.mockReturnValue('blob:export-download');
+    }
+    if (!URL.revokeObjectURL || !jest.isMockFunction(URL.revokeObjectURL)) {
+        URL.revokeObjectURL = jest.fn();
+    }
+}
+
+/** Mock getAudio that fills audioCache so export can pin by entry identity. */
+function mockCachedGetAudio(manager, url = 'data:audio/mpeg;base64,SUQz') {
+    manager.audioCache = new Map();
+    manager.getAudio.mockImplementation((index) => {
+        const entry = { pending: false, url, promise: Promise.resolve(url) };
+        manager.audioCache.set(index, entry);
+        return entry.promise;
+    });
+}
+
+function installDownloadChangeListeners() {
+    const listeners = new Set();
+    browser.downloads.onChanged = {
+        addListener: jest.fn(fn => listeners.add(fn)),
+        removeListener: jest.fn(fn => listeners.delete(fn)),
+    };
+    return listeners;
+}
 
 function setupDOM() {
     document.body.className = '';
@@ -106,7 +180,18 @@ function setupDOM() {
         <button id="seekFwd" aria-label="Next sentence">Next</button>
         <input type="range" id="volumeControl" value="1" aria-label="Volume">
         <button id="retry" aria-label="Retry playback"></button>
-        <button id="saveAudio" aria-label="Save this sentence as audio"></button>
+        <div class="export-controls">
+            <select id="exportScope" aria-label="Export scope">
+                <option value="sentence" selected>Current sentence</option>
+                <option value="article">Full article</option>
+            </select>
+            <button id="saveAudio" aria-label="Save audio export"></button>
+            <button id="cancelExport" aria-label="Cancel audio export" hidden>Cancel</button>
+        </div>
+        <div id="exportProgress" hidden>
+            <div id="exportProgressFill"></div>
+            <span id="exportProgressLabel"></span>
+        </div>
         <select id="speed" aria-label="Playback speed">
             <option value="1.0">1.0x</option>
         </select>
@@ -126,7 +211,24 @@ describe('overlay.js logic', () => {
         overlayWindowListeners = [];
         jest.resetModules();
         jest.clearAllMocks();
+        // Prior tests may `delete browser.downloads.onChanged`; restore a
+        // baseline so downloadPinnedSentence's feature-detect stays stable.
+        browser.downloads.onChanged = { addListener: jest.fn() };
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(() => Promise.resolve(1));
+        // Reset storage so a prior ONNX/MediaPipe mockResolvedValueOnce cannot
+        // flip sessionAudioSettings and route article export through WAV merge.
+        browser.storage.local.get.mockReset();
+        browser.storage.local.get.mockImplementation(() => Promise.resolve({
+            pendingText: 'Hello world',
+            pendingContent: [{ type: 'text', content: 'Hello world' }],
+            pendingVoice: 'af_sarah',
+            pendingApiUrl: 'http://localhost:8880/v1/',
+            pendingTitle: 'Test Title',
+            pendingTtsBackend: 'fastapi',
+        }));
         setupDOM();
+        installExportAudioFetchMock();
         const addListener = window.addEventListener;
         window.addEventListener = function (type, listener, options) {
             overlayWindowListeners.push({ type, listener, options });
@@ -420,17 +522,27 @@ describe('overlay.js logic', () => {
         const { AudioManager } = require('../audio-manager.js');
         const manager = AudioManager.mock.results[0].value;
         let resolveAudio;
-        manager.getAudio.mockReturnValueOnce(new Promise(resolve => { resolveAudio = resolve; }));
+        manager.audioCache = new Map();
+        manager.getAudio.mockImplementationOnce((index) => {
+            const entry = { pending: true, promise: null };
+            entry.promise = new Promise(resolve => { resolveAudio = resolve; });
+            manager.audioCache.set(index, entry);
+            return entry.promise;
+        });
 
         document.getElementById('saveAudio').click();
         await Promise.resolve();
-        expect(manager.getAudio).toHaveBeenCalledWith(0);
+        expect(manager.getAudio).toHaveBeenCalledWith(
+            0, expect.objectContaining({ settings: expect.any(Object) }));
         document.getElementById('seekFwd').click();
-        resolveAudio('blob:the-original-sentence');
+        const entry = manager.audioCache.get(0);
+        if (entry) entry.pending = false;
+        resolveAudio('data:audio/mpeg;base64,SUQzBAAAAAA=');
         await new Promise(resolve => setTimeout(resolve, 0));
-
+        // Export copies bytes into a fresh blob URL for downloads.download;
+        // the filename still reflects the sentence that was pinned for save.
         expect(browser.downloads.download).toHaveBeenCalledWith(expect.objectContaining({
-            url: 'blob:the-original-sentence',
+            url: 'blob:export-download',
             filename: expect.stringMatching(/-sentence-1\.mp3$/),
         }));
     });
@@ -546,28 +658,29 @@ describe('overlay.js logic', () => {
         expect(manager.retainWindow).toHaveBeenCalledWith(0);
     });
 
-    test('pins a local audio URL until Chrome/Firefox reports download completion', async () => {
+    test('releases source pin once download Blob owns bytes; revokes URL on complete', async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
         const { AudioManager } = require('../audio-manager.js');
         const manager = AudioManager.mock.results[0].value;
         const release = jest.fn();
         manager.pinAudio.mockReturnValue(release);
-        const listeners = new Set();
-        browser.downloads.onChanged = {
-            addListener: jest.fn(fn => listeners.add(fn)),
-            removeListener: jest.fn(fn => listeners.delete(fn)),
-        };
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
         browser.downloads.download.mockResolvedValue(17);
+        URL.revokeObjectURL.mockClear();
 
         document.getElementById('saveAudio').click();
-        await new Promise(resolve => setTimeout(resolve, 0));
-        expect(manager.pinAudio).toHaveBeenCalledWith(0);
-        expect(release).not.toHaveBeenCalled();
-        expect(listeners.size).toBe(1);
-        for (const fn of [...listeners]) fn({ id: 18, state: { current: 'complete' } });
-        expect(release).not.toHaveBeenCalled();
-        for (const fn of [...listeners]) fn({ id: 17, state: { current: 'complete' } });
+        await waitForDownloadCalls(1);
+        expect(manager.pinAudio).toHaveBeenCalledWith(
+            0, expect.objectContaining({ settings: expect.any(Object) }));
+        // Independent download Blob owns the bytes — synthesis pin drops now.
         expect(release).toHaveBeenCalledTimes(1);
+        expect(listeners.size).toBe(1);
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        for (const fn of [...listeners]) fn({ id: 18, state: { current: 'complete' } });
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        for (const fn of [...listeners]) fn({ id: 17, state: { current: 'complete' } });
+        expect(URL.revokeObjectURL).toHaveBeenCalled();
         expect(listeners.size).toBe(0);
         delete browser.downloads.onChanged;
     });
@@ -578,15 +691,12 @@ describe('overlay.js logic', () => {
         const manager = AudioManager.mock.results[0].value;
         const release = jest.fn();
         manager.pinAudio.mockReturnValue(release);
-        const listeners = new Set();
-        browser.downloads.onChanged = {
-            addListener: jest.fn(fn => listeners.add(fn)),
-            removeListener: jest.fn(fn => listeners.delete(fn)),
-        };
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
         browser.downloads.download.mockRejectedValueOnce(new Error('Download rejected'));
         document.getElementById('saveAudio').click();
         await new Promise(resolve => setTimeout(resolve, 0));
-        expect(release).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalled();
         expect(listeners.size).toBe(0);
         expect(document.getElementById('status').textContent).toContain('Could not save audio');
         delete browser.downloads.onChanged;
@@ -594,11 +704,409 @@ describe('overlay.js logic', () => {
 
     test('local ONNX sentence downloads retain WAV format', async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
-        browser.storage.local.get.mockResolvedValueOnce({ pendingTtsBackend: 'onnx' });
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        mockCachedGetAudio(manager, 'blob:local-wav');
+        // Document-load snapshot (not Save-time storage) selects the backend.
+        browser.storage.local.get.mockResolvedValue({
+            pendingText: 'Hello world',
+            pendingContent: [{ type: 'text', content: 'Hello world' }],
+            pendingTitle: 'Test Title',
+            pendingTtsBackend: 'onnx',
+        });
+        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(manager.setDefaultSettings).toHaveBeenCalledWith(
+            expect.objectContaining({ pendingTtsBackend: 'onnx' }));
         document.getElementById('saveAudio').click();
         await new Promise(resolve => setTimeout(resolve, 0));
         const call = browser.downloads.download.mock.calls[0][0];
         expect(call.filename.endsWith('-sentence-1.wav')).toBe(true);
+    });
+
+    test('chapter reload aborts an in-flight export session fence', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        manager.generation = 1;
+        let resolveAudio;
+        manager.getAudio.mockReset();
+        manager.getAudio.mockImplementation(
+            () => new Promise(resolve => { resolveAudio = resolve; }));
+        document.getElementById('exportScope').value = 'article';
+        document.getElementById('saveAudio').click();
+        await Promise.resolve();
+        await Promise.resolve();
+        // Simulate RELOAD_DATA → initialize → clear() bumping generation.
+        manager.generation = 2;
+        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+        resolveAudio?.('blob:stale-chapter');
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(document.getElementById('status').textContent)
+            .toMatch(/cancel/i);
+        expect(browser.downloads.download).not.toHaveBeenCalled();
+    });
+
+    test('full article export scope is offered for webpage overlays', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const select = document.getElementById('exportScope');
+        const values = [...select.options].map(o => o.value);
+        expect(values).toContain('sentence');
+        expect(values).toContain('article');
+        expect(values).not.toContain('document');
+    });
+
+    test('cancel export aborts an in-flight multi-sentence save', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        manager.audioCache = new Map();
+        manager.evictAudio = jest.fn();
+        let resolveAudio;
+        manager.generation = 1;
+        manager.getAudio.mockReset();
+        manager.getAudio.mockImplementation((index, opts = {}) => {
+            const entry = { pending: true, promise: null };
+            entry.promise = new Promise((resolve, reject) => {
+                resolveAudio = resolve;
+                const signal = opts.signal;
+                if (signal) {
+                    if (signal.aborted) {
+                        reject(new DOMException('Audio export cancelled', 'AbortError'));
+                        return;
+                    }
+                    signal.addEventListener('abort', () => {
+                        reject(new DOMException('Audio export cancelled', 'AbortError'));
+                    }, { once: true });
+                }
+            });
+            manager.audioCache.set(index, entry);
+            return entry.promise;
+        });
+        document.getElementById('exportScope').value = 'article';
+        document.getElementById('saveAudio').click();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(typeof resolveAudio).toBe('function');
+        document.getElementById('cancelExport').click();
+        // Do not resolve the hung synthesis — cancel must finish without it.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(document.getElementById('status').textContent)
+            .toMatch(/cancel/i);
+        expect(browser.downloads.download).not.toHaveBeenCalled();
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+    });
+
+    test('reader Close (PAUSE) aborts export without waiting on pending synthesis', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        manager.audioCache = new Map();
+        manager.evictAudio = jest.fn();
+        let hungResolve;
+        let fetchCount = 0;
+        manager.generation = 1;
+        manager.getAudio.mockReset();
+        manager.getAudio.mockImplementation((index, opts = {}) => {
+            fetchCount += 1;
+            const entry = { pending: true, promise: null, executing: true };
+            entry.promise = new Promise((resolve, reject) => {
+                hungResolve = resolve;
+                const signal = opts.signal;
+                if (signal?.aborted) {
+                    reject(new DOMException('Audio export cancelled', 'AbortError'));
+                    return;
+                }
+                signal?.addEventListener('abort', () => {
+                    reject(new DOMException('Audio export cancelled', 'AbortError'));
+                }, { once: true });
+            });
+            manager.audioCache.set(index, entry);
+            return entry.promise;
+        });
+        document.getElementById('exportScope').value = 'article';
+        document.getElementById('saveAudio').click();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(fetchCount).toBe(1);
+        window.dispatchEvent(new MessageEvent('message', {
+            data: 'PAUSE_KOKORO_PLAYER',
+            source: window.parent,
+            origin: window.location.origin,
+        }));
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(document.getElementById('status').textContent).toMatch(/cancel/i);
+        expect(browser.downloads.download).not.toHaveBeenCalled();
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        // Late synth must not resume the aborted export.
+        hungResolve?.('blob:late-after-close');
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(browser.downloads.download).not.toHaveBeenCalled();
+        expect(fetchCount).toBe(1);
+    });
+
+    async function waitForDownloadCalls(minCount, timeoutMs = 500) {
+        const start = Date.now();
+        while (browser.downloads.download.mock.calls.length < minCount) {
+            if (Date.now() - start > timeoutMs) {
+                throw new Error(
+                    'Timed out waiting for downloads.download ×' + minCount +
+                    ' (have ' + browser.downloads.download.mock.calls.length +
+                    '); status=' + document.getElementById('status').textContent);
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+    }
+
+    test('cancel during pending Save As unblocks export and keeps Blob URL until terminal', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        const release = jest.fn();
+        manager.pinAudio.mockReturnValue(release);
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(async () => 77);
+        browser.downloads.cancel.mockClear();
+        URL.revokeObjectURL.mockClear();
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1);
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+        // Source pin already released; download Blob URL still leased.
+        expect(release).toHaveBeenCalled();
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        document.getElementById('cancelExport').click();
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(document.getElementById('status').textContent).toMatch(/cancel/i);
+        // Budget still holds the outstanding download Blob URL lease.
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+        expect(browser.downloads.cancel).toHaveBeenCalledWith(77);
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        for (const fn of [...listeners]) {
+            fn({ id: 77, state: { current: 'complete' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(URL.revokeObjectURL).toHaveBeenCalled();
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        delete browser.downloads.onChanged;
+    });
+
+    test('repeated cancel/restart cannot accumulate outstanding download Blob URLs', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
+        let downloadSeq = 0;
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(async () => {
+            downloadSeq += 1;
+            return 500 + downloadSeq;
+        });
+        browser.downloads.cancel.mockClear();
+        URL.createObjectURL.mockClear();
+        URL.revokeObjectURL.mockClear();
+
+        // First export accepts a download that never reaches terminal.
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1);
+        document.getElementById('cancelExport').click();
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(document.getElementById('status').textContent).toMatch(/cancel/i);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        // Save stays blocked while the outstanding lease occupies the budget.
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+
+        // Further cancel/restart attempts must not allocate more Blob URLs.
+        // Save is disabled while the budget is exhausted; also exercise the
+        // handler guard if a click is delivered anyway.
+        for (let i = 0; i < 4; i++) {
+            document.getElementById('saveAudio').disabled = false;
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        expect(browser.downloads.download).toHaveBeenCalledTimes(1);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        expect(document.getElementById('status').textContent)
+            .toMatch(/still finishing|try again/i);
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+
+        // Delayed Save As terminal frees the budget for a new export.
+        for (const fn of [...listeners]) {
+            fn({ id: 501, state: { current: 'complete' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(2);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+        for (const fn of [...listeners]) {
+            fn({ id: 502, state: { current: 'complete' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+        delete browser.downloads.onChanged;
+    });
+
+    test('export download awaits complete; interrupted part stops remaining parts', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
+        let downloadSeq = 0;
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(async () => {
+            downloadSeq += 1;
+            return 100 + downloadSeq;
+        });
+        document.getElementById('exportScope').value = 'article';
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1);
+        expect(document.getElementById('saveAudio').disabled).toBe(true);
+        // Interrupt the first accepted part — export must not start part 2.
+        for (const fn of [...listeners]) {
+            fn({ id: 101, state: { current: 'interrupted' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(browser.downloads.download).toHaveBeenCalledTimes(1);
+        expect(document.getElementById('status').textContent)
+            .toMatch(/interrupt|Could not save audio/i);
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        delete browser.downloads.onChanged;
+    });
+
+    test('export download waits for delayed complete before next part', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        mockCachedGetAudio(manager);
+        const listeners = installDownloadChangeListeners();
+        let downloadSeq = 0;
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(async () => {
+            downloadSeq += 1;
+            return 200 + downloadSeq;
+        });
+        document.getElementById('exportScope').value = 'article';
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1);
+        // Part 2 must not start until part 1 reports complete.
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(browser.downloads.download).toHaveBeenCalledTimes(1);
+        for (const fn of [...listeners]) {
+            fn({ id: 201, state: { current: 'complete' } });
+        }
+        await waitForDownloadCalls(2);
+        for (const fn of [...listeners]) {
+            fn({ id: 202, state: { current: 'complete' } });
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        expect(document.getElementById('status').textContent)
+            .toMatch(/Download started/i);
+        delete browser.downloads.onChanged;
+    });
+
+    test('cancel completes while synthesis promise stays unresolved', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        manager.audioCache = new Map();
+        manager.evictAudio = jest.fn((index, entry) => {
+            if (manager.audioCache.get(index) === entry) {
+                entry.evicted = true;
+                manager.audioCache.delete(index);
+            }
+        });
+        // Export a non-current sentence so cancel may evict synthesis.
+        document.querySelectorAll('.sentence')[1].click();
+        await Promise.resolve();
+
+        let hungResolve;
+        manager.generation = 1;
+        manager.getAudio.mockReset();
+        manager.getAudio.mockImplementation((index, opts = {}) => {
+            const entry = { pending: true, promise: null, executing: true };
+            entry.promise = new Promise((resolve, reject) => {
+                hungResolve = resolve;
+                const signal = opts.signal;
+                if (signal?.aborted) {
+                    reject(new DOMException('Audio export cancelled', 'AbortError'));
+                    return;
+                }
+                signal?.addEventListener('abort', () => {
+                    reject(new DOMException('Audio export cancelled', 'AbortError'));
+                }, { once: true });
+            });
+            manager.audioCache.set(index, entry);
+            return entry.promise;
+        });
+
+        document.getElementById('exportScope').value = 'sentence';
+        // currentIndex is 1 after click
+        document.getElementById('saveAudio').click();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(typeof hungResolve).toBe('function');
+        document.getElementById('cancelExport').click();
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(document.getElementById('status').textContent).toMatch(/cancel/i);
+        expect(browser.downloads.download).not.toHaveBeenCalled();
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        // Hung promise intentionally never resolved.
+    });
+
+    test('obsolete export cleanup does not evict a newer generation entry', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        manager.audioCache = new Map();
+        manager.evictAudio = jest.fn((index, entry) => {
+            if (manager.audioCache.get(index) === entry) {
+                manager.audioCache.delete(index);
+            }
+        });
+        // Play sentence 1 so export index 0 is non-current (cancel allowed).
+        document.querySelectorAll('.sentence')[1].click();
+        await Promise.resolve();
+
+        let rejectOld;
+        const oldEntry = { pending: true, promise: null };
+        oldEntry.promise = new Promise((_, reject) => { rejectOld = reject; });
+        manager.generation = 1;
+        manager.getAudio.mockReset();
+        manager.getAudio.mockImplementation((index) => {
+            if (!manager.audioCache.has(index)) {
+                manager.audioCache.set(index, oldEntry);
+            }
+            return manager.audioCache.get(index).promise;
+        });
+
+        document.getElementById('exportScope').value = 'article';
+        document.getElementById('saveAudio').click();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(manager.audioCache.get(0)).toBe(oldEntry);
+
+        // Replacement document: bump generation and prefetch the same index.
+        manager.generation = 2;
+        const newEntry = {
+            pending: true,
+            promise: Promise.resolve('blob:new-prefetch'),
+        };
+        manager.audioCache.set(0, newEntry);
+        rejectOld(new DOMException('stale export', 'AbortError'));
+        await new Promise(resolve => setTimeout(resolve, 20));
+
+        expect(manager.audioCache.get(0)).toBe(newEntry);
+        expect(manager.evictAudio).not.toHaveBeenCalledWith(0, newEntry);
+        expect(document.getElementById('status').textContent)
+            .toMatch(/cancel/i);
     });
 
     test('Handles navigation calls correctly', async () => {
