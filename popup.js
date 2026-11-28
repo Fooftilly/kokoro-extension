@@ -932,14 +932,15 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     const defaultSpeed = document.getElementById('defaultSpeed').value;
     const defaultVolume = document.getElementById('defaultVolume').value;
     const autoScroll = document.getElementById('autoScroll').checked;
+    const highlightOnPage = document.getElementById('highlightOnPage').checked;
     const autoplayReader = document.getElementById('autoplayReader').checked;
     const continuousReader = document.getElementById('continuousReader').checked;
     const showFloatingButton = document.getElementById('showFloatingButton').checked;
     const normalizationOptions = readNormalizationOptionsFromForm();
     const theme = document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light';
     const settings = {
-        apiUrl, mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, autoplayReader,
-        continuousReader, showFloatingButton, normalizationOptions, theme,
+        apiUrl, mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        autoplayReader, continuousReader, showFloatingButton, normalizationOptions, theme,
     };
     attachVoicePreference(settings, ttsBackend);
 
@@ -972,8 +973,8 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         // the local model is unavailable (no silent FastAPI fallback).
         await persistPopupSettings(settings, ttsBackend, selectionVersion);
         await browser.storage.local.set({
-            defaultSpeed, defaultVolume, autoScroll, autoplayReader, continuousReader,
-            showFloatingButton, normalizationOptions, theme,
+            defaultSpeed, defaultVolume, autoScroll, highlightOnPage, autoplayReader,
+            continuousReader, showFloatingButton, normalizationOptions, theme,
         });
 
         // 2. Host permission for non-local URL (never call request() here after awaits)
@@ -1005,6 +1006,7 @@ const POPUP_SYNC_DEFAULTS = {
     defaultSpeed: '1.0',
     defaultVolume: '1.0',
     autoScroll: false,
+    highlightOnPage: false,
     autoplayReader: false,
     continuousReader: false,
     showFloatingButton: true,
@@ -1099,6 +1101,7 @@ function applyGeneralFormFields(items) {
     document.getElementById('defaultSpeed').value = items.defaultSpeed;
     document.getElementById('defaultVolume').value = items.defaultVolume;
     document.getElementById('autoScroll').checked = items.autoScroll;
+    document.getElementById('highlightOnPage').checked = items.highlightOnPage === true;
     document.getElementById('autoplayReader').checked = items.autoplayReader;
     document.getElementById('continuousReader').checked = items.continuousReader === true;
     document.getElementById('showFloatingButton').checked = items.showFloatingButton;

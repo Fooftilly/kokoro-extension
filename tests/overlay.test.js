@@ -442,6 +442,30 @@ describe('overlay.js logic', () => {
             data?.action === 'KOKORO_SCROLL_TO_BLOCK')).toBe(false);
     });
 
+    test('Highlight on page toggles independently of Auto-scroll', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const listener = browser.storage.onChanged.addListener.mock.calls.at(-1)[0];
+        window.parent.postMessage.mockClear();
+        listener({ highlightOnPage: { oldValue: false, newValue: true } }, 'local');
+        document.querySelectorAll('.sentence')[1].click();
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+            text: 'Next original sentence.',
+            blockText: 'Next original sentence.',
+        }, '*');
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_SCROLL_TO_BLOCK')).toBe(false);
+
+        listener({ highlightOnPage: { oldValue: true, newValue: false } }, 'local');
+        window.parent.postMessage.mockClear();
+        document.querySelectorAll('.sentence')[0].click();
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_HIGHLIGHT_ON_PAGE')).toBe(false);
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+    });
+
     test('a late chapter reload cannot revert a newer live Auto-scroll toggle', async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         let resolveStorage;

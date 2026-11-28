@@ -13,6 +13,7 @@ describe('content.js parseArticle', () => {
         global.Readability = Readability;
         require('../overlay-position.js');
         require('../floating-mic-position.js');
+        require('../page-spoken-highlight.js');
 
         global.browser = {
             runtime: {
@@ -346,6 +347,53 @@ describe('content.js parseArticle', () => {
         });
         for (const id of ['first', 'second', 'unrelated']) {
             expect(document.getElementById(id).scrollIntoView).not.toHaveBeenCalled();
+        }
+    });
+
+    test('highlight-on-page paints unique source text and clears on close', () => {
+        document.body.innerHTML = `
+            <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>
+            <p id="target">Unique spoken sentence on the page.</p>
+            <p id="other">A different paragraph.</p>`;
+        const iframe = document.getElementById('kokoro-player-frame');
+        iframe.src = browser.runtime.getURL('overlay.html');
+        const target = document.getElementById('target');
+        const originalRects = Range.prototype.getClientRects;
+        Range.prototype.getClientRects = function getClientRects() {
+            return [{
+                top: 10, left: 20, width: 80, height: 12,
+                bottom: 22, right: 100, toJSON() { return this; },
+            }];
+        };
+        try {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'Unique spoken sentence on the page.',
+                blockText: 'Unique spoken sentence on the page.',
+            });
+            // jsdom lacks CSS Highlight API — expect rect-overlay fallback layer.
+            const layer = document.getElementById('kokoro-spoken-highlight-layer');
+            expect(layer).not.toBeNull();
+            expect(target.innerHTML).toBe('Unique spoken sentence on the page.');
+
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'The parcel weighed 5 kg.',
+                blockText: 'The parcel weighed 5 kg.',
+            });
+            // Ambiguous / missing text must clear rather than guess.
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).toBeNull();
+
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'Unique spoken sentence on the page.',
+                blockText: 'Unique spoken sentence on the page.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            postFromOverlayIframe(iframe, { action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT' });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).toBeNull();
+        } finally {
+            Range.prototype.getClientRects = originalRects;
         }
     });
 

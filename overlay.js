@@ -34,6 +34,7 @@ let navigationRequestId = 0; // ignores obsolete results even when an index is r
 let initializationRequestId = 0; // ignores stale asynchronous EPUB reloads
 let readerPauseRequested = false; // Close persists across asynchronous reader reloads
 let autoScrollChangeRevision = 0; // a late reload must not undo a live toggle
+let highlightOnPageChangeRevision = 0; // independent of auto-scroll (#199)
 let continuousReaderEnabled = false; // only true for an opted-in EPUB iframe
 let activeReaderRevision = null; // which acknowledged chapter is playing
 let isPaused = false;
@@ -951,6 +952,7 @@ window.addEventListener('message', (event) => {
 async function initialize() {
     const loadId = ++initializationRequestId;
     const scrollRevisionAtStart = autoScrollChangeRevision;
+    const highlightRevisionAtStart = highlightOnPageChangeRevision;
     window.focus();
     retryBtn.style.display = 'none';
     statusEl.textContent = "Initializing...";
@@ -971,7 +973,7 @@ async function initialize() {
 
     const data = await browser.storage.local.get([
         'pendingText', 'pendingContent', 'pendingTitle',
-        'defaultSpeed', 'defaultVolume', 'autoScroll',
+        'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
         'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
         'pendingAutoplay', 'pendingContinuousReader',
         'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
@@ -992,6 +994,9 @@ async function initialize() {
 
     if (autoScrollChangeRevision === scrollRevisionAtStart) {
         window.kokoroAutoScroll = data.autoScroll === true;
+    }
+    if (highlightOnPageChangeRevision === highlightRevisionAtStart) {
+        window.kokoroHighlightOnPage = data.highlightOnPage === true;
     }
 
     // Check for URL params
@@ -1403,17 +1408,29 @@ async function navigate(index, forcePlay = null) {
     // Scroll overlay into view
     currentSentence.element.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
-    // Scroll origin page if enabled
+    // Scroll / highlight origin page if enabled (independent toggles).
     // EPUB/other document readers have no matching origin-page DOM.
     // Preserve source spelling and block context across the iframe boundary;
     // normalized TTS text is not necessarily present on the source page.
-    if (window.kokoroAutoScroll && currentSentence.sourceText &&
-        new URLSearchParams(window.location.search).get('waitForData') !== 'true') {
+    const onOriginPage =
+        new URLSearchParams(window.location.search).get('waitForData') !== 'true';
+    if (window.kokoroAutoScroll && currentSentence.sourceText && onOriginPage) {
         postToHostPage({
             action: 'KOKORO_SCROLL_TO_BLOCK',
             text: currentSentence.sourceText,
             blockText: currentSentence.sourceBlockText,
         });
+    }
+    if (window.kokoroHighlightOnPage && currentSentence.sourceText && onOriginPage) {
+        postToHostPage({
+            action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+            text: currentSentence.sourceText,
+            blockText: currentSentence.sourceBlockText,
+        });
+    } else if (onOriginPage) {
+        // Keep the origin page free of stale extension highlights when the
+        // setting is off or the sentence has no source text.
+        postToHostPage({ action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT' });
     }
 
     // Emit progress event for parent (reader.js), tagged with the chapter
@@ -1515,6 +1532,10 @@ browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.autoScroll) {
         autoScrollChangeRevision++;
         window.kokoroAutoScroll = changes.autoScroll.newValue === true;
+    }
+    if (areaName === 'local' && changes.highlightOnPage) {
+        highlightOnPageChangeRevision++;
+        window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
     }
     if (areaName === 'local' && changes.theme) {
         if (changes.theme.newValue === 'dark') {
