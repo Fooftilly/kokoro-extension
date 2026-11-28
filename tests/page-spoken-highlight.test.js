@@ -127,19 +127,73 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(p.innerHTML).toBe('Fallback spoken sentence.');
     });
 
-    test('clearSpokenHighlight removes CSS highlight and overlay layer', () => {
-        document.body.innerHTML = '<p id="p">Clear me please.</p>';
+    test('clearSpokenHighlight removes only extension-owned layer and CSS entry', () => {
+        document.body.innerHTML = `
+            <p id="p">Clear me please.</p>
+            <div id="${HIGHLIGHT_LAYER_ID}">site owned</div>`;
+        const siteLayer = document.getElementById(HIGHLIGHT_LAYER_ID);
+        const removeSpy = jest.spyOn(siteLayer, 'remove');
+        const del = jest.fn();
+        // Never applied a highlight — must not touch page markup or registry.
+        clearSpokenHighlight(document, { CSS: { highlights: { delete: del } } });
+        expect(del).not.toHaveBeenCalled();
+        expect(removeSpy).not.toHaveBeenCalled();
+        expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBe(siteLayer);
+        expect(siteLayer.textContent).toBe('site owned');
+        removeSpy.mockRestore();
+
         const range = findSentenceRangeInElement(
             document.getElementById('p'), 'Clear me please.');
         range.getClientRects = () => [{
             top: 1, left: 2, width: 3, height: 4,
             bottom: 5, right: 5, toJSON() { return this; },
         }];
+        // Collision: page already owns the ID — paint must not hijack it.
+        const collided = applySpokenHighlight(document, range, {
+            Highlight: undefined, CSS: {},
+        });
+        expect(collided.mode).toBe('none');
+        expect(siteLayer.textContent).toBe('site owned');
+
+        siteLayer.remove();
         applySpokenHighlight(document, range, { Highlight: undefined, CSS: {} });
-        expect(document.getElementById(HIGHLIGHT_LAYER_ID)).not.toBeNull();
-        const del = jest.fn();
+        const owned = document.getElementById(HIGHLIGHT_LAYER_ID);
+        expect(owned).not.toBeNull();
+        expect(owned.getAttribute('data-kokoro-spoken-highlight')).toBe('1');
         clearSpokenHighlight(document, { CSS: { highlights: { delete: del } } });
-        expect(del).toHaveBeenCalledWith(HIGHLIGHT_NAME);
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBeNull();
+        // CSS delete only when we registered a Highlight entry.
+        expect(del).not.toHaveBeenCalled();
+    });
+
+    test('rect-overlay recomputes fixed positions on scroll', () => {
+        document.body.innerHTML = '<p id="p">Scrollable spoken sentence.</p>';
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Scrollable spoken sentence.');
+        let top = 40;
+        range.getClientRects = () => [{
+            top, left: 10, width: 50, height: 12,
+            bottom: top + 12, right: 60, toJSON() { return this; },
+        }];
+        const rafCallbacks = [];
+        const view = document.defaultView;
+        const originalRaf = view.requestAnimationFrame;
+        view.requestAnimationFrame = (cb) => {
+            rafCallbacks.push(cb);
+            return rafCallbacks.length;
+        };
+        try {
+            applySpokenHighlight(document, range, { Highlight: undefined, CSS: {} });
+            const layer = document.getElementById(HIGHLIGHT_LAYER_ID);
+            expect(layer.children[0].style.top).toBe('40px');
+            top = 12;
+            view.dispatchEvent(new Event('scroll'));
+            expect(rafCallbacks.length).toBe(1);
+            rafCallbacks[0]();
+            expect(layer.children[0].style.top).toBe('12px');
+        } finally {
+            view.requestAnimationFrame = originalRaf;
+            clearSpokenHighlight(document);
+        }
     });
 });

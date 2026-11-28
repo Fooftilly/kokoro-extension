@@ -100,6 +100,34 @@ function postToHostPage(data) {
     window.parent.postMessage(data, hostPageTargetOrigin());
 }
 
+/** Origin-page spoken highlight (#199); independent of auto-scroll. */
+function onOriginWebpage() {
+    return new URLSearchParams(window.location.search).get('waitForData') !== 'true';
+}
+
+function clearOriginPageHighlight() {
+    if (!onOriginWebpage()) return;
+    postToHostPage({ action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT' });
+}
+
+function syncOriginPageHighlight() {
+    if (!onOriginWebpage()) return;
+    if (!window.kokoroHighlightOnPage || isPaused) {
+        clearOriginPageHighlight();
+        return;
+    }
+    const currentSentence = sentences[currentIndex];
+    if (!currentSentence?.sourceText) {
+        clearOriginPageHighlight();
+        return;
+    }
+    postToHostPage({
+        action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+        text: currentSentence.sourceText,
+        blockText: currentSentence.sourceBlockText,
+    });
+}
+
 function applyOverlayChromeState({ mode, collapsed, draggable } = {}) {
     const isFull = mode === 'full';
     overlayHostSupportsChrome = true;
@@ -918,6 +946,7 @@ audioEl.addEventListener('play', () => {
     isPaused = false;
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
+    syncOriginPageHighlight();
 });
 
 audioEl.addEventListener('pause', () => {
@@ -935,6 +964,7 @@ audioEl.addEventListener('pause', () => {
     isPaused = true;
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
+    clearOriginPageHighlight();
 });
 
 // --- Logic ---
@@ -953,6 +983,7 @@ async function initialize() {
     const loadId = ++initializationRequestId;
     const scrollRevisionAtStart = autoScrollChangeRevision;
     const highlightRevisionAtStart = highlightOnPageChangeRevision;
+    clearOriginPageHighlight();
     window.focus();
     retryBtn.style.display = 'none';
     statusEl.textContent = "Initializing...";
@@ -1341,6 +1372,7 @@ function showBlockedPlayback() {
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
     statusEl.textContent = "Browser blocked autoplay. Click Play to start.";
+    clearOriginPageHighlight();
 }
 
 function pause() {
@@ -1348,6 +1380,7 @@ function pause() {
     audioEl.pause();
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
+    clearOriginPageHighlight();
 }
 
 function resume() {
@@ -1358,14 +1391,17 @@ function resume() {
         // without changing status from a newer chapter/navigation request.
         if (requestId === navigationRequestId && !isPaused) {
             statusEl.textContent = `Playing sentence ${currentIndex + 1}/${sentences.length}`;
+            syncOriginPageHighlight();
         }
     }).catch(e => {
         if (requestId !== navigationRequestId || isPaused) return;
         if (e.name === 'NotAllowedError') {
             showBlockedPlayback();
+            clearOriginPageHighlight();
             return;
         }
         console.warn("Resume failed", e);
+        clearOriginPageHighlight();
     });
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
@@ -1375,6 +1411,7 @@ async function navigate(index, forcePlay = null) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
         statusEl.textContent = "Done";
+        clearOriginPageHighlight();
         return;
     }
     const requestId = ++navigationRequestId;
@@ -1412,26 +1449,15 @@ async function navigate(index, forcePlay = null) {
     // EPUB/other document readers have no matching origin-page DOM.
     // Preserve source spelling and block context across the iframe boundary;
     // normalized TTS text is not necessarily present on the source page.
-    const onOriginPage =
-        new URLSearchParams(window.location.search).get('waitForData') !== 'true';
-    if (window.kokoroAutoScroll && currentSentence.sourceText && onOriginPage) {
+    if (window.kokoroAutoScroll && currentSentence.sourceText && onOriginWebpage()) {
         postToHostPage({
             action: 'KOKORO_SCROLL_TO_BLOCK',
             text: currentSentence.sourceText,
             blockText: currentSentence.sourceBlockText,
         });
     }
-    if (window.kokoroHighlightOnPage && currentSentence.sourceText && onOriginPage) {
-        postToHostPage({
-            action: 'KOKORO_HIGHLIGHT_ON_PAGE',
-            text: currentSentence.sourceText,
-            blockText: currentSentence.sourceBlockText,
-        });
-    } else if (onOriginPage) {
-        // Keep the origin page free of stale extension highlights when the
-        // setting is off or the sentence has no source text.
-        postToHostPage({ action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT' });
-    }
+    // Page highlight follows spoken audio, not mere navigation while paused.
+    syncOriginPageHighlight();
 
     // Emit progress event for parent (reader.js), tagged with the chapter
     // revision so late events from a previous reload cannot fence bookmarks.
@@ -1524,6 +1550,7 @@ async function navigate(index, forcePlay = null) {
         syncPlayPauseLabel();
         statusEl.textContent = playbackErrorStatus();
         retryBtn.style.display = 'inline-flex';
+        clearOriginPageHighlight();
     }
 }
 
@@ -1536,6 +1563,7 @@ browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.highlightOnPage) {
         highlightOnPageChangeRevision++;
         window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
+        syncOriginPageHighlight();
     }
     if (areaName === 'local' && changes.theme) {
         if (changes.theme.newValue === 'dark') {
