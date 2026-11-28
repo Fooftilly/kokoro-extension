@@ -16,6 +16,7 @@ function deferred() {
 }
 function engine() {
     return {
+        initialize: jest.fn(async () => {}),
         synthesize: jest.fn(async () => pcm()),
         cancel: jest.fn(async () => {}),
         close: jest.fn(async () => {}),

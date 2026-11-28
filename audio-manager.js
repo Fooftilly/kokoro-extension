@@ -437,6 +437,18 @@ export class AudioManager {
                 }
                 await this.switchLocalProvider(
                     backend, variant, generation, isStale, onnxVoiceAsset);
+                // MediaPipe cold start can spend a long time in initialize() with
+                // engine still null. Finish that under the model-data lease, then
+                // recheck staleness before marking native synthesis started —
+                // cancel during pending initialize must not reach engine.synthesize.
+                // ONNX keeps dictionary-first preflight (#179) and initializes
+                // inside synthesize after lexicon / phoneme validation.
+                if (backend === globalThis.KokoroTtsProviders.MEDIAPIPE) {
+                    await this.localProvider.initialize();
+                    if (generation !== this.generation || isStale()) {
+                        throw new DOMException('Local generation cancelled', 'AbortError');
+                    }
+                }
                 let result;
                 try {
                     // Mark the request only when it actually reaches the official

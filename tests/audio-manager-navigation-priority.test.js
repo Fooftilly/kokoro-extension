@@ -24,6 +24,7 @@ describe('navigation priority over speculative local synthesis (#57)', () => {
         URL.createObjectURL = jest.fn(() => 'blob:nav-' + (++urlNumber));
         URL.revokeObjectURL = jest.fn();
         provider = {
+            initialize: jest.fn(async () => {}),
             synthesize: jest.fn(async () => pcm()),
             cancel: jest.fn(async () => {}),
             close: jest.fn(async () => {}),

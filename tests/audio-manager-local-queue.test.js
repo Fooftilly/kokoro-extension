@@ -24,6 +24,7 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
     beforeEach(() => {
         jest.clearAllMocks();
         provider = {
+            initialize: jest.fn(async () => {}),
             synthesize: jest.fn(),
             cancel: jest.fn(async () => {}),
             close: jest.fn(async () => {}),
@@ -106,6 +107,43 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
             'old sentence', 'new sentence',
         ]);
         expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+    });
+
+    test('cold-start cancel never reaches native synthesize after initialize', async () => {
+        // MediaPipe-only eager initialize() can take a long time after idle
+        // release. Cancel during that window must not start native synthesis
+        // once init finishes. ONNX keeps dictionary-first init inside synthesize.
+        const finishInit = deferred();
+        let nativeCalls = 0;
+        provider.initialize.mockImplementationOnce(() => finishInit.promise);
+        provider.synthesize.mockImplementation(async () => {
+            nativeCalls += 1;
+            return pcm();
+        });
+
+        manager.setSentences([
+            { text: 'export cold sentence' },
+            { text: 'playback sentence' },
+        ]);
+        const exportPromise = manager.getAudio(0, { speculative: true });
+        // Wait until cold init is pending inside the model-data lease.
+        for (let i = 0; i < 50 && provider.initialize.mock.calls.length === 0; i++) {
+            await nextTick();
+        }
+        expect(provider.initialize).toHaveBeenCalledTimes(1);
+        expect(provider.synthesize).not.toHaveBeenCalled();
+        const entry = manager.audioCache.get(0);
+        expect(entry).toBeTruthy();
+        // Native synthesis has not started yet, so cancel joins via eviction.
+        expect(entry.executing).toBe(false);
+
+        manager.cancelPendingSynthesis(entry);
+        manager.evictAudio(0, entry);
+        finishInit.resolve();
+        await expect(exportPromise).rejects.toMatchObject({ name: 'AbortError' });
+        expect(nativeCalls).toBe(0);
+        expect(provider.synthesize).not.toHaveBeenCalled();
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
     });
 
     test('export cancelPendingSynthesis joins cancel into the local inference lane', async () => {
@@ -205,6 +243,7 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
         const onnxFinished = deferred();
         const releaseOld = deferred();
         const onnx = {
+            initialize: jest.fn(async () => {}),
             synthesize: jest.fn(() => { onnxStarted.resolve(); return onnxFinished.promise; }),
             cancel: jest.fn(async () => {}), // ONNX cannot interrupt an active run.
             close: jest.fn(() => releaseOld.promise),
@@ -245,6 +284,7 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
 
     test('ONNX provider remains warm for consecutive sentences without remote calls', async () => {
         const onnx = {
+            initialize: jest.fn(async () => {}),
             synthesize: jest.fn().mockImplementation(async () => pcm()),
             cancel: jest.fn(async () => {}),
             close: jest.fn(async () => {}),

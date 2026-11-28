@@ -36,6 +36,7 @@ function installMediaPipeBlobUrls(...urls) {
         samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
     }));
     MediaPipeKokoroProvider.mockImplementation(() => ({
+        initialize: jest.fn(async () => {}),
         synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
     }));
     let i = 0;
@@ -69,6 +70,7 @@ describe('AudioManager', () => {
             samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
         }));
         OnnxKokoroProvider.mockImplementation(() => ({
+            initialize: jest.fn(async () => {}),
             synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn(() => 'blob:onnx-offline');
@@ -87,10 +89,11 @@ describe('AudioManager', () => {
     });
 
     test('ONNX missing data or dictionary fails closed without server fallback', async () => {
+        const initialize = jest.fn(async () => {});
         const synthesize = jest.fn().mockRejectedValue(new Error(
             'English dictionary missing; use model manager to install it.'));
         OnnxKokoroProvider.mockImplementation(() => ({
-            synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
+            initialize, synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn();
         browser.storage.local.get.mockResolvedValue({
@@ -102,6 +105,9 @@ describe('AudioManager', () => {
             await expect(audioManager.getAudio(0)).rejects.toThrow(/English dictionary missing/);
             await expect(audioManager.getAudio(0)).rejects.toThrow(/English dictionary missing/);
             expect(synthesize).toHaveBeenCalledTimes(2); // User can retry after repair.
+            // #179: AudioManager must not eagerly initialize ONNX before
+            // dictionary / text preflight inside synthesize.
+            expect(initialize).not.toHaveBeenCalled();
             expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
             expect(URL.createObjectURL).not.toHaveBeenCalled();
         } finally {
@@ -242,6 +248,7 @@ describe('AudioManager', () => {
             samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
         }));
         MediaPipeKokoroProvider.mockImplementation(() => ({
+            initialize: jest.fn(async () => {}),
             synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn(() => 'blob:export-local');
@@ -287,6 +294,7 @@ describe('AudioManager', () => {
             samples: new Float32Array([0.2, -0.1, 0.3]), sampleRateHz: 24000,
         }));
         MediaPipeKokoroProvider.mockImplementation(() => ({
+            initialize: jest.fn(async () => {}),
             synthesize, cancel: jest.fn(async () => {}), close: jest.fn(async () => {}),
         }));
         URL.createObjectURL = jest.fn(() => 'blob:local-after-flip');
