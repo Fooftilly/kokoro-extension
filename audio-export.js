@@ -17,6 +17,8 @@ export const EXPORT_SCOPE = Object.freeze({
 export const EXPORT_LIMITS = Object.freeze({
     MAX_SENTENCES: 500,
     MAX_CHARS: 120_000,
+    /** Cap chapters pulled into an Entire-document export. */
+    MAX_CHAPTERS: 100,
     /** 30 minutes of 24 kHz mono PCM across the whole merged export. */
     MAX_PCM_SAMPLES: 24_000 * 60 * 30,
     MAX_CONCURRENCY: 1,
@@ -173,11 +175,7 @@ export function listAvailableScopes({ sourceKind }) {
         return [
             { id: EXPORT_SCOPE.SENTENCE, available: true },
             { id: EXPORT_SCOPE.CHAPTER, available: true },
-            {
-                id: EXPORT_SCOPE.DOCUMENT,
-                available: false,
-                reason: 'Entire-document (multi-chapter) export is deferred to a later slice',
-            },
+            { id: EXPORT_SCOPE.DOCUMENT, available: true },
         ];
     }
 
@@ -203,14 +201,71 @@ export function resolveExportIndices({ scope, currentIndex, sentenceCount }) {
     }
 
     if (scope === EXPORT_SCOPE.SENTENCE) return [currentIndex];
-    if (scope === EXPORT_SCOPE.CHAPTER || scope === EXPORT_SCOPE.ARTICLE) {
+    if (scope === EXPORT_SCOPE.CHAPTER || scope === EXPORT_SCOPE.ARTICLE ||
+        scope === EXPORT_SCOPE.DOCUMENT) {
+        // Document scope uses a pre-flattened multi-chapter sentence list.
         return Array.from({ length: sentenceCount }, (_, i) => i);
     }
-    if (scope === EXPORT_SCOPE.DOCUMENT) {
-        throw new Error(
-            'Entire-document export is not available yet (multi-chapter deferred)');
-    }
     throw new RangeError('Unknown export scope: ' + String(scope));
+}
+
+/**
+ * Validate ordered chapter plain-text parts before sentence flattening.
+ * @param {{ chapters: Array<{ href?: string, label?: string, text?: string }> }} opts
+ */
+export function assertDocumentChapterPlan({ chapters }) {
+    if (!Array.isArray(chapters) || chapters.length === 0) {
+        throw new RangeError('Document export requires at least one chapter');
+    }
+    if (chapters.length > EXPORT_LIMITS.MAX_CHAPTERS) {
+        throw new RangeError(
+            'Export exceeds the ' + EXPORT_LIMITS.MAX_CHAPTERS +
+            '-chapter limit; export chapters individually');
+    }
+    let nonempty = 0;
+    for (let i = 0; i < chapters.length; i++) {
+        const text = chapters[i]?.text;
+        if (typeof text !== 'string') {
+            throw new TypeError('Document chapter text missing at index ' + i);
+        }
+        if (text.trim()) nonempty += 1;
+    }
+    if (nonempty === 0) {
+        throw new RangeError('Document export found no readable chapter text');
+    }
+}
+
+/**
+ * Flatten ordered chapter plain text into player sentences via processContent.
+ * Empty chapters are skipped; overall sentence/char caps still apply later.
+ *
+ * @param {{
+ *   chapters: Array<{ text?: string, label?: string }>,
+ *   processContent: (text: string) => { sentences: Array<{ text: string }> },
+ * }} opts
+ * @returns {Array<{ text: string }>}
+ */
+export function flattenDocumentExportSentences({ chapters, processContent }) {
+    assertDocumentChapterPlan({ chapters });
+    if (typeof processContent !== 'function') {
+        throw new TypeError('Document export requires processContent');
+    }
+    const sentences = [];
+    for (const chapter of chapters) {
+        const plain = typeof chapter?.text === 'string' ? chapter.text.trim() : '';
+        if (!plain) continue;
+        const result = processContent(plain);
+        const parts = Array.isArray(result?.sentences) ? result.sentences : [];
+        for (const part of parts) {
+            if (typeof part?.text === 'string' && part.text.trim()) {
+                sentences.push({ text: part.text });
+            }
+        }
+    }
+    if (sentences.length === 0) {
+        throw new RangeError('Document export produced no speakable sentences');
+    }
+    return sentences;
 }
 
 /**

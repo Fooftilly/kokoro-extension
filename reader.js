@@ -5,6 +5,7 @@ import {
     parseTextDocument,
 } from './document-formats.js';
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
+import { EXPORT_LIMITS } from './audio-export.js';
 import {
     MAX_PDF_DOCUMENT_BYTES,
     accountPdfPageChars,
@@ -1586,18 +1587,24 @@ async function consumeSection(section, source, callback) {
     }
 }
 
-async function loadEpubChapter(href, title, continuePlaying = false, forcedStartIndex = null,
-    options = {}) {
-    const requestId = ++chapterRequestId;
-    resetBookmarkProgressFence();
-    const requestedBook = book;
-    if (!requestedBook) return;
+/**
+ * Load EPUB spine sections for one TOC chapter and merge text continuations.
+ * Shared by playback and Entire-document export (#197) so export does not
+ * navigate the player or rewrite pending* storage.
+ * @returns {Promise<Array|null>} null when superseded or href missing
+ */
+async function loadEpubChapterMergedBlocks(href, {
+    requestId = chapterRequestId,
+    requestedBook = book,
+    isCurrent = () => book === requestedBook && requestId === chapterRequestId,
+} = {}) {
+    if (!requestedBook || typeof href !== 'string' || !href) return null;
     const spine = requestedBook.spine;
-    const [baseHref, fragment] = href.split('#');
+    const [baseHref] = href.split('#');
     const startSection = spine.get(baseHref);
-    if (!startSection) return;
+    if (!startSection) return null;
 
-    // We want to load all sections from startSection until the next EXPLICIT TOC entry
+    // Load all sections from startSection until the next EXPLICIT TOC entry.
     const tocHrefs = new Set();
     const collectHrefs = (items) => {
         items.forEach(item => {
@@ -1607,14 +1614,12 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
         });
     };
     // currentToc has the publisher's hrefs normalized to spine paths.
-    // Raw EPUB navigation hrefs may otherwise miss chapter boundaries.
     collectHrefs(currentToc);
 
     const sectionsToLoad = [startSection];
     let nextIdx = startSection.index + 1;
     while (nextIdx < spine.length) {
         const nextSec = spine.get(nextIdx);
-        // Stop if this section starts a new TOC chapter/subchapter
         if (tocHrefs.has(nextSec.href)) break;
         sectionsToLoad.push(nextSec);
         nextIdx++;
@@ -1623,20 +1628,20 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
     const allBlocks = [];
     for (const sec of sectionsToLoad) {
         const blocks = await consumeSection(sec, requestedBook, async doc => {
-            if (requestId !== chapterRequestId || book !== requestedBook) return null;
+            if (!isCurrent()) return null;
             const body = doc.body || (doc.documentElement ? doc.documentElement : doc);
             const result = await extractBlocks(sec, body, requestedBook);
-            if (requestId !== chapterRequestId || book !== requestedBook) return null;
+            if (!isCurrent()) return null;
             return result;
         });
-        if (!blocks) return; // superseded chapter; section already unloaded
+        if (!blocks) return null;
         allBlocks.push(...blocks);
     }
 
-    // Merge continuations across blocks
     const mergedBlocks = [];
     for (const b of allBlocks) {
-        if (b.type === 'text' && mergedBlocks.length > 0 && mergedBlocks[mergedBlocks.length - 1].type === 'text') {
+        if (b.type === 'text' && mergedBlocks.length > 0 &&
+            mergedBlocks[mergedBlocks.length - 1].type === 'text') {
             const last = mergedBlocks[mergedBlocks.length - 1];
             const lastText = last.content.trim();
             const currText = b.content.trim();
@@ -1656,6 +1661,22 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
         }
         mergedBlocks.push(b);
     }
+    if (!isCurrent()) return null;
+    return mergedBlocks;
+}
+
+async function loadEpubChapter(href, title, continuePlaying = false, forcedStartIndex = null,
+    options = {}) {
+    const requestId = ++chapterRequestId;
+    resetBookmarkProgressFence();
+    const requestedBook = book;
+    if (!requestedBook) return;
+    const [, fragment] = href.split('#');
+    const mergedBlocks = await loadEpubChapterMergedBlocks(href, {
+        requestId,
+        requestedBook,
+    });
+    if (!mergedBlocks) return;
 
     if (requestId !== chapterRequestId || book !== requestedBook) return;
     currentChapterBlocks = mergedBlocks;
@@ -2052,7 +2073,100 @@ function continueAfterChapter(revision) {
     activateChapter(next, nextEl, true);
 }
 
+/**
+ * Collect ordered chapter plain text for Entire-document audio export (#197).
+ * Does not navigate the player or mutate pending* playback storage.
+ */
+async function collectDocumentExportChapters() {
+    if (!hasOpenDocument()) {
+        throw new Error('Open a document before exporting the entire book');
+    }
+    if (textDocument) {
+        const text = (textDocument.blocks || [])
+            .map(block => (typeof block?.content === 'string' ? block.content : ''))
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+        return {
+            title: textDocument.title || currentDocumentMeta?.name || 'Document',
+            chapters: [{
+                href: 'document',
+                label: textDocument.title || 'Document',
+                text,
+            }],
+        };
+    }
+    if (!book) {
+        throw new Error('Entire-document export requires an open EPUB or text document');
+    }
+    if (!Array.isArray(flatToc) || flatToc.length === 0) {
+        throw new Error('Document has no exportable chapters');
+    }
+    if (flatToc.length > EXPORT_LIMITS.MAX_CHAPTERS) {
+        throw new RangeError(
+            'Export exceeds the ' + EXPORT_LIMITS.MAX_CHAPTERS +
+            '-chapter limit; export chapters individually');
+    }
+    const exportBook = book;
+    const chapters = [];
+    for (const item of flatToc) {
+        if (book !== exportBook) {
+            throw new DOMException('Document export cancelled', 'AbortError');
+        }
+        const href = item?.href;
+        if (typeof href !== 'string' || !href) continue;
+        const mergedBlocks = await loadEpubChapterMergedBlocks(href, {
+            requestId: chapterRequestId,
+            requestedBook: exportBook,
+            // Export must not be cancelled by ordinary chapter navigation
+            // requestId bumps — only by replacing/closing the open book.
+            isCurrent: () => book === exportBook,
+        });
+        if (book !== exportBook) {
+            throw new DOMException('Document export cancelled', 'AbortError');
+        }
+        const text = (mergedBlocks || [])
+            .map(block => (typeof block?.content === 'string' ? block.content : ''))
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+        chapters.push({
+            href,
+            label: item.label || href,
+            text,
+        });
+    }
+    return {
+        title: currentDocumentMeta?.name || 'Document',
+        chapters,
+    };
+}
+
 window.addEventListener('message', (event) => {
+    // Entire-document export: overlay asks the reader for ordered chapter text
+    // without switching the active player chapter (#197).
+    if (event.source === playerFrame.contentWindow &&
+        event.origin === window.location.origin &&
+        event.data?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST' &&
+        typeof event.data.requestId === 'string') {
+        const requestId = event.data.requestId;
+        void collectDocumentExportChapters().then(payload => {
+            playerFrame.contentWindow?.postMessage({
+                type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                requestId,
+                ok: true,
+                title: payload.title,
+                chapters: payload.chapters,
+            }, window.location.origin);
+        }, error => {
+            playerFrame.contentWindow?.postMessage({
+                type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                requestId,
+                ok: false,
+                error: String(error?.message || error),
+            }, window.location.origin);
+        });
+    }
     // Accept a successful reload only from our own extension iframe and
     // only for the latest published chapter of the currently selected book.
     // Earlier acknowledgements must not free images still in use by the player.

@@ -756,6 +756,111 @@ describe('overlay.js logic', () => {
         expect(values).not.toContain('document');
     });
 
+    test('document reader offers entire-document export scope', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        try {
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            browser.storage.local.get.mockResolvedValueOnce({
+                pendingText: 'Chapter one sentence.',
+                pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
+                pendingTitle: 'Chapter 1',
+                pendingAutoplay: false,
+                pendingReaderReloadRevision: 3,
+            });
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await new Promise(resolve => setTimeout(resolve, 20));
+            const select = document.getElementById('exportScope');
+            const values = [...select.options].map(o => o.value);
+            expect(values).toEqual(expect.arrayContaining([
+                'sentence', 'chapter', 'document',
+            ]));
+            expect(select.querySelector('option[value="document"]').textContent)
+                .toMatch(/Entire document/i);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
+    test('entire-document export requests chapters then downloads merged audio', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        try {
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            browser.storage.local.get.mockResolvedValueOnce({
+                pendingText: 'Chapter one sentence.',
+                pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
+                pendingTitle: 'Chapter 1',
+                pendingAutoplay: false,
+                pendingTtsBackend: 'mediapipe',
+                pendingReaderReloadRevision: 8,
+            });
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await new Promise(resolve => setTimeout(resolve, 20));
+
+            const { AudioManager } = require('../audio-manager.js');
+            const manager = AudioManager.mock.results[0].value;
+            manager.generation = 1;
+            const playbackSentences = [{ text: 'Chapter one sentence.' }];
+            manager.sentences = playbackSentences.slice();
+            const setSentences = jest.fn((next) => { manager.sentences = next; });
+            manager.setSentences = setSentences;
+            manager.isPinned = jest.fn(() => false);
+            manager.evictAudio = jest.fn();
+            manager.pinAudio = jest.fn(() => jest.fn());
+            mockCachedGetAudio(manager, 'blob:doc-export');
+            installExportAudioFetchMock();
+            const listeners = installDownloadChangeListeners();
+            browser.downloads.download.mockReset();
+            browser.downloads.download.mockImplementation(async () => 91);
+
+            window.parent.postMessage.mockImplementation((message, targetOrigin) => {
+                if (message?.type !== 'KOKORO_EXPORT_DOCUMENT_REQUEST') return;
+                expect(targetOrigin).toBe(window.location.origin);
+                queueMicrotask(() => {
+                    window.dispatchEvent(new MessageEvent('message', {
+                        data: {
+                            type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                            requestId: message.requestId,
+                            ok: true,
+                            title: 'Sample Book.epub',
+                            chapters: [
+                                { href: 'c1.xhtml', label: 'One', text: 'First chapter.' },
+                                { href: 'c2.xhtml', label: 'Two', text: 'Second chapter.' },
+                            ],
+                        },
+                        source: window.parent,
+                        origin: window.location.origin,
+                    }));
+                });
+            });
+
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await waitForDownloadCalls(1, 1500);
+            expect(window.parent.postMessage).toHaveBeenCalledWith(
+                expect.objectContaining({ type: 'KOKORO_EXPORT_DOCUMENT_REQUEST' }),
+                window.location.origin,
+            );
+            expect(setSentences).toHaveBeenCalled();
+            expect(browser.downloads.download).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    filename: expect.stringMatching(/Sample Book_epub-document\.wav$/i),
+                }),
+            );
+            for (const fn of [...listeners]) {
+                fn({ id: 91, state: { current: 'complete' } });
+            }
+            await new Promise(resolve => setTimeout(resolve, 30));
+            expect(document.getElementById('status').textContent)
+                .toBe('Download started');
+            // Playback sentence list restored after the document export lane.
+            expect(manager.sentences).toEqual(playbackSentences);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
     test('cancel export aborts an in-flight multi-sentence save', async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
         const { AudioManager } = require('../audio-manager.js');

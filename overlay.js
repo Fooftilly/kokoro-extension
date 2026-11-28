@@ -3,6 +3,8 @@ import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
     EXPORT_LIMITS,
     EXPORT_SCOPE,
+    flattenDocumentExportSentences,
+    assertExportBounds,
     listAvailableScopes,
     runScopedAudioExport,
 } from './audio-export.js';
@@ -394,7 +396,7 @@ function refreshExportScopeOptions() {
         } else if (scope.id === EXPORT_SCOPE.ARTICLE) {
             option.textContent = 'Full article';
         } else if (scope.id === EXPORT_SCOPE.DOCUMENT) {
-            option.textContent = 'Entire document (later)';
+            option.textContent = 'Entire document';
             option.title = scope.reason || '';
         } else {
             option.textContent = scope.id;
@@ -706,6 +708,61 @@ function clearSaveAudioExportSession(controller) {
     setExportUiBusy(false);
 }
 
+function allocateDocumentExportRequestId() {
+    return 'doc-export-' + Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2, 10);
+}
+
+/**
+ * Ask the document reader for ordered chapter plain text without navigating.
+ * @param {AbortSignal|null} signal
+ * @returns {Promise<{ title: string, chapters: Array<{ href: string, label: string, text: string }> }>}
+ */
+function requestDocumentExportChapters(signal) {
+    if (window.parent === window) {
+        return Promise.reject(new Error(
+            'Entire-document export is only available in the document reader'));
+    }
+    if (signal?.aborted) {
+        return Promise.reject(
+            new DOMException('Audio export cancelled', 'AbortError'));
+    }
+    const requestId = allocateDocumentExportRequestId();
+    return new Promise((resolve, reject) => {
+        const onMessage = (event) => {
+            if (event.source !== window.parent ||
+                event.origin !== window.location.origin ||
+                event.data?.type !== 'KOKORO_EXPORT_DOCUMENT_RESPONSE' ||
+                event.data.requestId !== requestId) {
+                return;
+            }
+            cleanup();
+            if (event.data.ok) {
+                resolve({
+                    title: event.data.title,
+                    chapters: event.data.chapters,
+                });
+                return;
+            }
+            reject(new Error(event.data.error || 'Document export failed'));
+        };
+        const onAbort = () => {
+            cleanup();
+            reject(new DOMException('Audio export cancelled', 'AbortError'));
+        };
+        const cleanup = () => {
+            window.removeEventListener('message', onMessage);
+            signal?.removeEventListener('abort', onAbort);
+        };
+        window.addEventListener('message', onMessage);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        window.parent.postMessage({
+            type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+            requestId,
+        }, window.location.origin);
+    });
+}
+
 /** Run synthesis + download for one Save click after UI fences are set. */
 async function executeScopedSaveAudioExport({
     controller,
@@ -724,28 +781,83 @@ async function executeScopedSaveAudioExport({
     if (!settingsSnapshot) {
         throw new Error('No loaded document settings for export');
     }
-    await runScopedAudioExport({
-        scope,
-        currentIndex: exportCurrentIndex,
-        sentences: exportSentences,
-        backend: resolveExportBackend(settingsSnapshot),
-        title: titleEl?.textContent || 'kokoro',
-        signal: controller.signal,
-        isSessionValid: () =>
-            isExportSessionLive(
-                controller, exportGeneration, settingsSnapshot),
-        onProgress: updateExportProgress,
-        fetchAudioBytes: (index) => fetchPinnedExportAudioBytes(index, {
-            controller,
-            exportGeneration,
-            settingsSnapshot,
-        }),
-        downloadFile: makeExportDownloadFile(controller, exportGeneration),
-    });
-    // A cancel that raced the final download must not report success.
-    if (controller.signal.aborted ||
-        audioManager.generation !== exportGeneration) {
-        throwIfExportCancelled();
+
+    let sentencesForExport = exportSentences;
+    let indexForExport = exportCurrentIndex;
+    let titleForExport = titleEl?.textContent || 'kokoro';
+    let playbackSentences = null;
+
+    try {
+        if (scope === EXPORT_SCOPE.DOCUMENT) {
+            // Pause so document-wide AudioManager sentence swaps cannot race
+            // playback of the currently loaded chapter.
+            pause();
+            updateExportProgress({
+                phase: 'prepare',
+                completed: 0,
+                total: 1,
+                message: 'Collecting chapters…',
+            });
+            const documentParts = await requestDocumentExportChapters(
+                controller.signal);
+            if (audioManager.generation !== exportGeneration ||
+                controller.signal.aborted) {
+                throwIfExportCancelled();
+            }
+            sentencesForExport = flattenDocumentExportSentences({
+                chapters: documentParts.chapters,
+                processContent,
+            });
+            assertExportBounds({
+                indices: sentencesForExport.map((_, i) => i),
+                sentences: sentencesForExport,
+            });
+            indexForExport = 0;
+            if (typeof documentParts.title === 'string' &&
+                documentParts.title.trim()) {
+                titleForExport = documentParts.title.trim();
+            }
+            playbackSentences = audioManager.sentences.slice();
+            for (const [index, entry] of [...audioManager.audioCache.entries()]) {
+                if (!audioManager.isPinned(index)) {
+                    audioManager.evictAudio(index, entry);
+                }
+            }
+            audioManager.setSentences(sentencesForExport);
+        }
+
+        await runScopedAudioExport({
+            scope,
+            currentIndex: indexForExport,
+            sentences: sentencesForExport,
+            backend: resolveExportBackend(settingsSnapshot),
+            title: titleForExport,
+            signal: controller.signal,
+            isSessionValid: () =>
+                isExportSessionLive(
+                    controller, exportGeneration, settingsSnapshot),
+            onProgress: updateExportProgress,
+            fetchAudioBytes: (index) => fetchPinnedExportAudioBytes(index, {
+                controller,
+                exportGeneration,
+                settingsSnapshot,
+            }),
+            downloadFile: makeExportDownloadFile(controller, exportGeneration),
+        });
+        // A cancel that raced the final download must not report success.
+        if (controller.signal.aborted ||
+            audioManager.generation !== exportGeneration) {
+            throwIfExportCancelled();
+        }
+    } finally {
+        if (playbackSentences) {
+            audioManager.setSentences(playbackSentences);
+            for (const [index, entry] of [...audioManager.audioCache.entries()]) {
+                if (!audioManager.isPinned(index)) {
+                    audioManager.evictAudio(index, entry);
+                }
+            }
+        }
     }
 }
 

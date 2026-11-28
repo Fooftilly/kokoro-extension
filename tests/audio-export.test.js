@@ -7,6 +7,8 @@ const {
     EXPORT_LIMITS,
     listAvailableScopes,
     resolveExportIndices,
+    assertDocumentChapterPlan,
+    flattenDocumentExportSentences,
     assertExportBounds,
     safeExportBasename,
     buildExportFilename,
@@ -87,20 +89,17 @@ describe('audio-export scopes and bounds (#197)', () => {
         expect(scopes.every(s => s.available)).toBe(true);
     });
 
-    test('lists sentence + chapter for reader chapter; document deferred', () => {
+    test('lists sentence + chapter + document for reader chapter', () => {
         const scopes = listAvailableScopes({ sourceKind: 'reader-chapter' });
         expect(scopes.map(s => s.id)).toEqual([
             EXPORT_SCOPE.SENTENCE,
             EXPORT_SCOPE.CHAPTER,
             EXPORT_SCOPE.DOCUMENT,
         ]);
-        expect(scopes.find(s => s.id === EXPORT_SCOPE.CHAPTER).available).toBe(true);
-        expect(scopes.find(s => s.id === EXPORT_SCOPE.DOCUMENT).available).toBe(false);
-        expect(scopes.find(s => s.id === EXPORT_SCOPE.DOCUMENT).reason)
-            .toMatch(/multi-chapter|later|deferred/i);
+        expect(scopes.every(s => s.available)).toBe(true);
     });
 
-    test('resolveExportIndices covers sentence, chapter, and article', () => {
+    test('resolveExportIndices covers sentence, chapter, article, and document', () => {
         expect(resolveExportIndices({
             scope: EXPORT_SCOPE.SENTENCE, currentIndex: 2, sentenceCount: 5,
         })).toEqual([2]);
@@ -110,9 +109,45 @@ describe('audio-export scopes and bounds (#197)', () => {
         expect(resolveExportIndices({
             scope: EXPORT_SCOPE.ARTICLE, currentIndex: 1, sentenceCount: 4,
         })).toEqual([0, 1, 2, 3]);
-        expect(() => resolveExportIndices({
+        expect(resolveExportIndices({
             scope: EXPORT_SCOPE.DOCUMENT, currentIndex: 0, sentenceCount: 2,
-        })).toThrow(/not available|deferred/i);
+        })).toEqual([0, 1]);
+    });
+
+    test('assertDocumentChapterPlan enforces chapter caps and nonempty text', () => {
+        expect(() => assertDocumentChapterPlan({ chapters: [] }))
+            .toThrow(/at least one chapter/i);
+        expect(() => assertDocumentChapterPlan({
+            chapters: [{ text: '   ' }, { text: '\n' }],
+        })).toThrow(/no readable chapter text/i);
+        expect(() => assertDocumentChapterPlan({
+            chapters: Array.from(
+                { length: EXPORT_LIMITS.MAX_CHAPTERS + 1 },
+                () => ({ text: 'Hi.' }),
+            ),
+        })).toThrow(/chapter limit/i);
+        expect(() => assertDocumentChapterPlan({
+            chapters: [{ text: 'One.' }, { text: 'Two.' }],
+        })).not.toThrow();
+    });
+
+    test('flattenDocumentExportSentences preserves chapter order', () => {
+        const processContent = jest.fn((text) => ({
+            sentences: text.split(/\.\s*/).filter(Boolean).map(t => ({ text: t + '.' })),
+        }));
+        const sentences = flattenDocumentExportSentences({
+            chapters: [
+                { label: 'A', text: 'Hello world.' },
+                { label: 'B', text: '  ' },
+                { label: 'C', text: 'Next chapter.' },
+            ],
+            processContent,
+        });
+        expect(processContent).toHaveBeenCalledTimes(2);
+        expect(sentences.map(s => s.text)).toEqual([
+            'Hello world.',
+            'Next chapter.',
+        ]);
     });
 
     test('assertExportBounds enforces documented sentence and char limits', () => {
