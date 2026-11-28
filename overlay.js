@@ -835,8 +835,9 @@ async function executeScopedSaveAudioExport({
                     index);
             }
             exportActiveIndex = index;
+            let synthesized = null;
             try {
-                const synthesized = await awaitAbortable(
+                synthesized = await awaitAbortable(
                     audioManager.exportAudioForText(text, {
                         settings: settingsSnapshot,
                         signal: controller.signal,
@@ -848,20 +849,23 @@ async function executeScopedSaveAudioExport({
                 );
                 if (!isExportSessionLive(
                     controller, exportGeneration, settingsSnapshot)) {
-                    synthesized.release?.();
                     throwIfExportCancelled();
                 }
                 const fetched = await bytesFromAudioUrl(synthesized.url);
                 if (!isExportSessionLive(
                     controller, exportGeneration, settingsSnapshot)) {
-                    synthesized.release?.();
                     throwIfExportCancelled();
                 }
+                const release = synthesized.release;
+                synthesized = null; // ownership transferred to the orchestrator
                 return {
                     bytes: fetched.bytes,
                     contentType: fetched.contentType,
-                    release: synthesized.release,
+                    release,
                 };
+            } catch (error) {
+                synthesized?.release?.();
+                throw error;
             } finally {
                 if (exportActiveIndex === index) {
                     exportActiveIndex = null;

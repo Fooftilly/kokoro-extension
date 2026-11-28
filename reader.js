@@ -1590,35 +1590,18 @@ async function consumeSection(section, source, callback) {
     }
 }
 
-/**
- * Load EPUB spine sections for one TOC chapter and merge text continuations.
- * Shared by playback and Entire-document export (#197) so export does not
- * navigate the player or rewrite pending* storage.
- * @returns {Promise<Array|null>} null when superseded or href missing
- */
-async function loadEpubChapterMergedBlocks(href, {
-    requestId = chapterRequestId,
-    requestedBook = book,
-    isCurrent = () => book === requestedBook && requestId === chapterRequestId,
-} = {}) {
-    if (!requestedBook || typeof href !== 'string' || !href) return null;
-    const spine = requestedBook.spine;
-    const [baseHref] = href.split('#');
-    const startSection = spine.get(baseHref);
-    if (!startSection) return null;
+/** Collect TOC base hrefs (fragment-stripped) from a nested nav tree. */
+function collectTocBaseHrefs(items, into = new Set()) {
+    for (const item of items || []) {
+        if (item.href) into.add(item.href.split('#')[0]);
+        const children = item.subitems || item.items || [];
+        collectTocBaseHrefs(children, into);
+    }
+    return into;
+}
 
-    // Load all sections from startSection until the next EXPLICIT TOC entry.
-    const tocHrefs = new Set();
-    const collectHrefs = (items) => {
-        items.forEach(item => {
-            if (item.href) tocHrefs.add(item.href.split('#')[0]);
-            const children = item.subitems || item.items || [];
-            collectHrefs(children);
-        });
-    };
-    // currentToc has the publisher's hrefs normalized to spine paths.
-    collectHrefs(currentToc);
-
+/** Spine sections from start through the next explicit TOC base file. */
+function spineSectionsUntilNextToc(startSection, spine, tocHrefs) {
     const sectionsToLoad = [startSection];
     let nextIdx = startSection.index + 1;
     while (nextIdx < spine.length) {
@@ -1627,20 +1610,11 @@ async function loadEpubChapterMergedBlocks(href, {
         sectionsToLoad.push(nextSec);
         nextIdx++;
     }
+    return sectionsToLoad;
+}
 
-    const allBlocks = [];
-    for (const sec of sectionsToLoad) {
-        const blocks = await consumeSection(sec, requestedBook, async doc => {
-            if (!isCurrent()) return null;
-            const body = doc.body || (doc.documentElement ? doc.documentElement : doc);
-            const result = await extractBlocks(sec, body, requestedBook);
-            if (!isCurrent()) return null;
-            return result;
-        });
-        if (!blocks) return null;
-        allBlocks.push(...blocks);
-    }
-
+/** Join mid-sentence text blocks that split across spine section boundaries. */
+function mergeAdjacentTextBlocks(allBlocks) {
     const mergedBlocks = [];
     for (const b of allBlocks) {
         if (b.type === 'text' && mergedBlocks.length > 0 &&
@@ -1648,7 +1622,6 @@ async function loadEpubChapterMergedBlocks(href, {
             const last = mergedBlocks[mergedBlocks.length - 1];
             const lastText = last.content.trim();
             const currText = b.content.trim();
-
             if (lastText && currText) {
                 const endsInNoPunct = !/[.!?!"”']$/.test(lastText);
                 const startsLower = /^[a-z]/.test(currText);
@@ -1664,6 +1637,45 @@ async function loadEpubChapterMergedBlocks(href, {
         }
         mergedBlocks.push(b);
     }
+    return mergedBlocks;
+}
+
+/**
+ * Load EPUB spine sections for one TOC chapter and merge text continuations.
+ * Playback uses this so chapter navigation and export share one section loader.
+ * @returns {Promise<Array|null>} null when superseded or href missing
+ */
+async function loadEpubChapterMergedBlocks(href, {
+    requestId = chapterRequestId,
+    requestedBook = book,
+    isCurrent = () => book === requestedBook && requestId === chapterRequestId,
+} = {}) {
+    if (!requestedBook || typeof href !== 'string' || !href) return null;
+    const spine = requestedBook.spine;
+    const [baseHref] = href.split('#');
+    const startSection = spine.get(baseHref);
+    if (!startSection) return null;
+
+    // currentToc has the publisher's hrefs normalized to spine paths.
+    const tocHrefs = collectTocBaseHrefs(currentToc);
+    const sectionsToLoad = spineSectionsUntilNextToc(
+        startSection, spine, tocHrefs);
+
+    const allBlocks = [];
+    for (const sec of sectionsToLoad) {
+        const blocks = await consumeSection(sec, requestedBook, async doc => {
+            if (!isCurrent()) return null;
+            const body = doc.body ||
+                (doc.documentElement ? doc.documentElement : doc);
+            const result = await extractBlocks(sec, body, requestedBook);
+            if (!isCurrent()) return null;
+            return result;
+        });
+        if (!blocks) return null;
+        allBlocks.push(...blocks);
+    }
+
+    const mergedBlocks = mergeAdjacentTextBlocks(allBlocks);
     if (!isCurrent()) return null;
     return mergedBlocks;
 }
@@ -2092,12 +2104,6 @@ function cancelDocumentExportCollection(requestId = null) {
     documentExportGeneration += 1;
 }
 
-function labelForSpineHref(href) {
-    const base = String(href || '').split('#')[0];
-    const match = flatToc.find(item => String(item?.href || '').split('#')[0] === base);
-    return match?.label || base || 'Chapter';
-}
-
 function blocksRawCharCount(blocks) {
     let chars = 0;
     for (const block of blocks || []) {
@@ -2107,46 +2113,78 @@ function blocksRawCharCount(blocks) {
     return chars;
 }
 
-/**
- * Collect ordered chapter blocks for Entire-document audio export (#197).
- * Walks applicable spine sections once (no TOC-fragment duplicates). Does not
- * navigate the player or mutate pending* playback storage.
- */
-async function collectDocumentExportChapters({
-    requestId,
-    generation,
-    isCancelled = () => false,
-} = {}) {
-    if (!hasOpenDocument()) {
-        throw new Error('Open a document before exporting the entire book');
+function throwIfDocumentExportCancelled(
+    isCancelled, generation, requestId, exportBook,
+) {
+    if (isCancelled() ||
+        !documentExportIsCurrent(generation, requestId, exportBook)) {
+        throw new DOMException('Document export cancelled', 'AbortError');
     }
-    if (textDocument) {
-        const blocks = Array.isArray(textDocument.blocks) ? textDocument.blocks : [];
-        assertDocumentCollectionBudget(0, blocksRawCharCount(blocks));
-        return {
-            title: textDocument.title || currentDocumentMeta?.name || 'Document',
-            chapters: [{
-                href: 'document',
-                label: textDocument.title || 'Document',
-                blocks,
-            }],
-        };
-    }
-    if (!book) {
-        throw new Error('Entire-document export requires an open EPUB or text document');
-    }
-    if (!Array.isArray(flatToc) || flatToc.length === 0) {
-        throw new Error('Document has no exportable chapters');
-    }
+}
 
-    const exportBook = book;
-    const spine = exportBook.spine;
+function textDocumentExportPayload() {
+    const blocks = Array.isArray(textDocument.blocks) ? textDocument.blocks : [];
+    assertDocumentCollectionBudget(0, blocksRawCharCount(blocks));
+    return {
+        title: textDocument.title || currentDocumentMeta?.name || 'Document',
+        chapters: [{
+            href: 'document',
+            label: textDocument.title || 'Document',
+            blocks,
+        }],
+    };
+}
+
+/** First-seen TOC base href → label (fragment anchors collapse to one chapter). */
+function tocBaseLabelMapFromFlatToc(toc) {
     const tocBaseToLabel = new Map();
-    for (const item of flatToc) {
+    for (const item of toc || []) {
         const base = String(item?.href || '').split('#')[0];
         if (!base || tocBaseToLabel.has(base)) continue;
         tocBaseToLabel.set(base, item.label || base);
     }
+    return tocBaseToLabel;
+}
+
+function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel) {
+    if (current?.blocks?.length) chapters.push(current);
+    return {
+        href: sectionHref,
+        label: tocBaseToLabel.get(sectionHref),
+        blocks: [],
+    };
+}
+
+async function extractSectionBlocksForExport(
+    section, exportBook, { isCancelled, generation, requestId },
+) {
+    const blocks = await consumeSection(section, exportBook, async doc => {
+        if (isCancelled() ||
+            !documentExportIsCurrent(generation, requestId, exportBook)) {
+            return null;
+        }
+        const body = doc.body ||
+            (doc.documentElement ? doc.documentElement : doc);
+        return extractBlocks(section, body, exportBook);
+    });
+    if (!blocks) {
+        throw new DOMException('Document export cancelled', 'AbortError');
+    }
+    return blocks;
+}
+
+/**
+ * Walk applicable spine sections once for Entire-document export (#197).
+ * Does not navigate the player or mutate pending* playback storage.
+ */
+async function collectEpubDocumentExportChapters({
+    requestId,
+    generation,
+    isCancelled,
+    exportBook,
+}) {
+    const spine = exportBook.spine;
+    const tocBaseToLabel = tocBaseLabelMapFromFlatToc(flatToc);
     if (tocBaseToLabel.size === 0) {
         throw new Error('Document has no exportable chapters');
     }
@@ -2159,56 +2197,31 @@ async function collectDocumentExportChapters({
     const chapters = [];
     let current = null;
     let rawChars = 0;
-    const ensureCurrent = (href) => {
-        if (!current) {
-            current = {
-                href,
-                label: tocBaseToLabel.get(href) || labelForSpineHref(href),
-                blocks: [],
-            };
-        }
-    };
+    const fence = { isCancelled, generation, requestId };
 
     for (let i = 0; i < spine.length; i++) {
-        if (isCancelled() ||
-            !documentExportIsCurrent(generation, requestId, exportBook)) {
-            throw new DOMException('Document export cancelled', 'AbortError');
-        }
+        throwIfDocumentExportCancelled(
+            isCancelled, generation, requestId, exportBook);
         const section = spine.get(i);
         if (!section) continue;
         const sectionHref = section.href;
         // Start a new export chapter only at TOC base files; still include
         // non-TOC continuation spine files under the preceding chapter.
         if (tocBaseToLabel.has(sectionHref)) {
-            if (current?.blocks?.length) chapters.push(current);
-            current = {
-                href: sectionHref,
-                label: tocBaseToLabel.get(sectionHref),
-                blocks: [],
-            };
+            current = beginExportChapterAtToc(
+                chapters, current, sectionHref, tocBaseToLabel);
         } else if (!current) {
             // Spine content before the first TOC entry is skipped for export
             // (same as playback chapter navigation, which starts at flatToc[0]).
             continue;
         }
 
-        const blocks = await consumeSection(section, exportBook, async doc => {
-            if (isCancelled() ||
-                !documentExportIsCurrent(generation, requestId, exportBook)) {
-                return null;
-            }
-            const body = doc.body || (doc.documentElement ? doc.documentElement : doc);
-            return extractBlocks(section, body, exportBook);
-        });
-        if (!blocks) {
-            throw new DOMException('Document export cancelled', 'AbortError');
-        }
-        if (isCancelled() ||
-            !documentExportIsCurrent(generation, requestId, exportBook)) {
-            throw new DOMException('Document export cancelled', 'AbortError');
-        }
-        rawChars = assertDocumentCollectionBudget(rawChars, blocksRawCharCount(blocks));
-        ensureCurrent(sectionHref);
+        const blocks = await extractSectionBlocksForExport(
+            section, exportBook, fence);
+        throwIfDocumentExportCancelled(
+            isCancelled, generation, requestId, exportBook);
+        rawChars = assertDocumentCollectionBudget(
+            rawChars, blocksRawCharCount(blocks));
         current.blocks.push(...blocks);
     }
     if (current?.blocks?.length) chapters.push(current);
@@ -2219,6 +2232,33 @@ async function collectDocumentExportChapters({
         title: currentDocumentMeta?.name || 'Document',
         chapters,
     };
+}
+
+/**
+ * Collect ordered chapter blocks for Entire-document audio export (#197).
+ */
+async function collectDocumentExportChapters({
+    requestId,
+    generation,
+    isCancelled = () => false,
+} = {}) {
+    if (!hasOpenDocument()) {
+        throw new Error('Open a document before exporting the entire book');
+    }
+    if (textDocument) return textDocumentExportPayload();
+    if (!book) {
+        throw new Error(
+            'Entire-document export requires an open EPUB or text document');
+    }
+    if (!Array.isArray(flatToc) || flatToc.length === 0) {
+        throw new Error('Document has no exportable chapters');
+    }
+    return collectEpubDocumentExportChapters({
+        requestId,
+        generation,
+        isCancelled,
+        exportBook: book,
+    });
 }
 
 window.addEventListener('message', (event) => {

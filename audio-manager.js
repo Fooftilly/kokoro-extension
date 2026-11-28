@@ -553,8 +553,11 @@ export class AudioManager {
             settingsKey: null, remoteRequestId: null,
         };
         const onAbort = () => {
-            entry.evicted = true;
+            // Cancel before marking evicted — cancelPendingSynthesis no-ops
+            // once entry.evicted is true, which would skip CANCEL_FETCH / local
+            // provider.cancel and leave the shared request lane blocked.
             this.cancelPendingSynthesis(entry);
+            entry.evicted = true;
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         try {

@@ -157,6 +157,29 @@ function installDownloadChangeListeners() {
     return listeners;
 }
 
+/** Load overlay as a document-reader iframe with a chapter pending* snapshot. */
+async function withDocumentReaderOverlay(revision, run, extras = {}) {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const previousUrl = window.location.pathname + window.location.search;
+    try {
+        window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+        browser.storage.local.get.mockResolvedValueOnce({
+            pendingText: 'Chapter one sentence.',
+            pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
+            pendingTitle: 'Chapter 1',
+            pendingAutoplay: false,
+            pendingTtsBackend: 'mediapipe',
+            pendingReaderReloadRevision: revision,
+            ...extras,
+        });
+        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await run();
+    } finally {
+        window.history.replaceState({}, '', previousUrl);
+    }
+}
+
 function setupDOM() {
     document.body.className = '';
     document.body.innerHTML = `
@@ -757,19 +780,7 @@ describe('overlay.js logic', () => {
     });
 
     test('document reader offers entire-document export scope', async () => {
-        await new Promise(resolve => setTimeout(resolve, 0));
-        const previousUrl = window.location.pathname + window.location.search;
-        try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
-            browser.storage.local.get.mockResolvedValueOnce({
-                pendingText: 'Chapter one sentence.',
-                pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
-                pendingTitle: 'Chapter 1',
-                pendingAutoplay: false,
-                pendingReaderReloadRevision: 3,
-            });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-            await new Promise(resolve => setTimeout(resolve, 20));
+        await withDocumentReaderOverlay(3, async () => {
             const select = document.getElementById('exportScope');
             const values = [...select.options].map(o => o.value);
             expect(values).toEqual(expect.arrayContaining([
@@ -777,27 +788,11 @@ describe('overlay.js logic', () => {
             ]));
             expect(select.querySelector('option[value="document"]').textContent)
                 .toMatch(/Entire document/i);
-        } finally {
-            window.history.replaceState({}, '', previousUrl);
-        }
+        }, { pendingTtsBackend: undefined });
     });
 
     test('cancel during entire-document chapter collection notifies the reader', async () => {
-        await new Promise(resolve => setTimeout(resolve, 0));
-        const previousUrl = window.location.pathname + window.location.search;
-        try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
-            browser.storage.local.get.mockResolvedValueOnce({
-                pendingText: 'Chapter one sentence.',
-                pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
-                pendingTitle: 'Chapter 1',
-                pendingAutoplay: false,
-                pendingTtsBackend: 'mediapipe',
-                pendingReaderReloadRevision: 9,
-            });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-            await new Promise(resolve => setTimeout(resolve, 20));
-
+        await withDocumentReaderOverlay(9, async () => {
             let requestId = null;
             window.parent.postMessage.mockImplementation((message) => {
                 if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
@@ -817,27 +812,11 @@ describe('overlay.js logic', () => {
             }, window.location.origin);
             expect(document.getElementById('status').textContent)
                 .toMatch(/cancel/i);
-        } finally {
-            window.history.replaceState({}, '', previousUrl);
-        }
+        });
     });
 
     test('entire-document export requests chapters then downloads merged audio', async () => {
-        await new Promise(resolve => setTimeout(resolve, 0));
-        const previousUrl = window.location.pathname + window.location.search;
-        try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
-            browser.storage.local.get.mockResolvedValueOnce({
-                pendingText: 'Chapter one sentence.',
-                pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
-                pendingTitle: 'Chapter 1',
-                pendingAutoplay: false,
-                pendingTtsBackend: 'mediapipe',
-                pendingReaderReloadRevision: 8,
-            });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-            await new Promise(resolve => setTimeout(resolve, 20));
-
+        await withDocumentReaderOverlay(8, async () => {
             const { AudioManager } = require('../audio-manager.js');
             const manager = AudioManager.mock.results[0].value;
             manager.generation = 1;
@@ -918,9 +897,58 @@ describe('overlay.js logic', () => {
                 .toBe('Download started');
             // Playback sentence identity stays on the loaded chapter.
             expect(manager.sentences).toEqual(playbackSentences);
-        } finally {
-            window.history.replaceState({}, '', previousUrl);
-        }
+        });
+    });
+
+    test('document export releases Blob lease when byte read fails', async () => {
+        await withDocumentReaderOverlay(11, async () => {
+            const { AudioManager } = require('../audio-manager.js');
+            const manager = AudioManager.mock.results[0].value;
+            manager.generation = 1;
+            const release = jest.fn();
+            manager.exportAudioForText = jest.fn(async () => ({
+                url: 'blob:doc-export-fail',
+                entry: { pending: false, url: 'blob:doc-export-fail' },
+                release,
+            }));
+            global.fetch = jest.fn(async () => {
+                throw new TypeError('Failed to fetch export audio');
+            });
+            window.parent.postMessage.mockImplementation((message, targetOrigin) => {
+                if (message?.type !== 'KOKORO_EXPORT_DOCUMENT_REQUEST') return;
+                expect(targetOrigin).toBe(window.location.origin);
+                queueMicrotask(() => {
+                    window.dispatchEvent(new MessageEvent('message', {
+                        data: {
+                            type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                            requestId: message.requestId,
+                            ok: true,
+                            title: 'Fail Book.epub',
+                            chapters: [{
+                                href: 'c1.xhtml',
+                                label: 'One',
+                                blocks: [{
+                                    type: 'text',
+                                    content: 'Only chapter.',
+                                    html: 'Only chapter.',
+                                }],
+                            }],
+                        },
+                        source: window.parent,
+                        origin: window.location.origin,
+                    }));
+                });
+            });
+
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 80));
+            expect(manager.exportAudioForText).toHaveBeenCalled();
+            expect(release).toHaveBeenCalled();
+            expect(browser.downloads.download).not.toHaveBeenCalled();
+            expect(document.getElementById('status').textContent)
+                .toMatch(/fail|error|fetch/i);
+        });
     });
 
     test('cancel export aborts an in-flight multi-sentence save', async () => {
