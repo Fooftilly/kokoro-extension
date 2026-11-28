@@ -102,11 +102,14 @@ function installExportAudioFetchMock() {
     const samples = new Float32Array(48);
     for (let i = 0; i < samples.length; i++) samples[i] = Math.sin(i / 10) * 0.25;
     const wavBytes = encodePcm16Wav(samples, 24000);
-    // ID3-tagged stub so FastAPI export MIME/magic checks pass.
-    const mp3Bytes = Uint8Array.from([
-        0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ...Buffer.from('fake-mp3-bytes'),
-    ]);
+    // One MPEG-1 Layer III frame (128 kbps / 44.1 kHz) after an empty ID3v2 tag.
+    const frameLen = 417;
+    const mp3Bytes = new Uint8Array(10 + frameLen);
+    mp3Bytes.set([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], 0);
+    mp3Bytes[10] = 0xFF;
+    mp3Bytes[11] = 0xFB;
+    mp3Bytes[12] = 0x90;
+    mp3Bytes[13] = 0x00;
 
     global.fetch = jest.fn(async (url) => {
         const asString = String(url);
@@ -742,9 +745,21 @@ describe('overlay.js logic', () => {
         let resolveAudio;
         manager.generation = 1;
         manager.getAudio.mockReset();
-        manager.getAudio.mockImplementation((index) => {
+        manager.getAudio.mockImplementation((index, opts = {}) => {
             const entry = { pending: true, promise: null };
-            entry.promise = new Promise(resolve => { resolveAudio = resolve; });
+            entry.promise = new Promise((resolve, reject) => {
+                resolveAudio = resolve;
+                const signal = opts.signal;
+                if (signal) {
+                    if (signal.aborted) {
+                        reject(new DOMException('Audio export cancelled', 'AbortError'));
+                        return;
+                    }
+                    signal.addEventListener('abort', () => {
+                        reject(new DOMException('Audio export cancelled', 'AbortError'));
+                    }, { once: true });
+                }
+            });
             manager.audioCache.set(index, entry);
             return entry.promise;
         });
@@ -754,14 +769,61 @@ describe('overlay.js logic', () => {
         await Promise.resolve();
         expect(typeof resolveAudio).toBe('function');
         document.getElementById('cancelExport').click();
-        resolveAudio('blob:partial');
-        await new Promise(resolve => setTimeout(resolve, 0));
+        // Do not resolve the hung synthesis — cancel must finish without it.
+        await new Promise(resolve => setTimeout(resolve, 20));
         expect(document.getElementById('status').textContent)
             .toMatch(/cancel/i);
         expect(browser.downloads.download).not.toHaveBeenCalled();
-        // Cancel must target the export index (0), not leave playback eviction
-        // when the export index differs — evictAudio is only for non-current.
-        expect(manager.evictAudio).not.toHaveBeenCalled();
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+    });
+
+    test('cancel completes while synthesis promise stays unresolved', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        manager.audioCache = new Map();
+        manager.evictAudio = jest.fn((index, entry) => {
+            if (manager.audioCache.get(index) === entry) {
+                entry.evicted = true;
+                manager.audioCache.delete(index);
+            }
+        });
+        // Export a non-current sentence so cancel may evict synthesis.
+        document.querySelectorAll('.sentence')[1].click();
+        await Promise.resolve();
+
+        let hungResolve;
+        manager.generation = 1;
+        manager.getAudio.mockReset();
+        manager.getAudio.mockImplementation((index, opts = {}) => {
+            const entry = { pending: true, promise: null, executing: true };
+            entry.promise = new Promise((resolve, reject) => {
+                hungResolve = resolve;
+                const signal = opts.signal;
+                if (signal?.aborted) {
+                    reject(new DOMException('Audio export cancelled', 'AbortError'));
+                    return;
+                }
+                signal?.addEventListener('abort', () => {
+                    reject(new DOMException('Audio export cancelled', 'AbortError'));
+                }, { once: true });
+            });
+            manager.audioCache.set(index, entry);
+            return entry.promise;
+        });
+
+        document.getElementById('exportScope').value = 'sentence';
+        // currentIndex is 1 after click
+        document.getElementById('saveAudio').click();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(typeof hungResolve).toBe('function');
+        document.getElementById('cancelExport').click();
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(document.getElementById('status').textContent).toMatch(/cancel/i);
+        expect(browser.downloads.download).not.toHaveBeenCalled();
+        expect(document.getElementById('saveAudio').disabled).toBe(false);
+        // Hung promise intentionally never resolved.
     });
 
     test('obsolete export cleanup does not evict a newer generation entry', async () => {

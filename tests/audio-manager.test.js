@@ -322,10 +322,32 @@ describe('AudioManager', () => {
         expect(audioManager.audioCache.get(0).settingsKey)
             .toBe(fingerprintAudioSettings(localB));
         release();
+        // Detached pin URL must revoke on final lease release (same generation).
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:first');
+        expect(audioManager.objectUrls.has('blob:first')).toBe(false);
         audioManager.retainWindow(0, 0, 0);
-        // After pin release + window eviction of out-of-window index, second stays
-        // only while still the cached entry; first must not linger unowned.
+        // Live cache URL for voice B must survive pin release.
         expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:second');
+        expect(audioManager.objectUrls.has('blob:second')).toBe(true);
+    });
+
+    test('final pin release revokes a settings-detached Blob URL while playback keeps the new one', async () => {
+        installMediaPipeBlobUrls('blob:owned-old', 'blob:owned-new');
+        const localA = localVoiceSettings('af_heart');
+        const localB = localVoiceSettings('af_bella');
+        audioManager.setSentences([{ text: 'Lease ownership' }]);
+        await expect(audioManager.getAudio(0, { settings: localA }))
+            .resolves.toBe('blob:owned-old');
+        const downloadPin = audioManager.pinAudio(0);
+        await expect(audioManager.getAudio(0, { settings: localB }))
+            .resolves.toBe('blob:owned-new');
+        audioManager.retainWindow(0);
+        expect(audioManager.objectUrls.has('blob:owned-old')).toBe(true);
+        expect(audioManager.objectUrls.has('blob:owned-new')).toBe(true);
+        downloadPin();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:owned-old');
+        expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:owned-new');
+        expect(audioManager.audioCache.get(0).url).toBe('blob:owned-new');
     });
 
     test('settings-matched pin before getAudio does not bind a mismatched Blob URL', async () => {

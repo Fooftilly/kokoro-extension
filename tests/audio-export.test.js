@@ -29,7 +29,31 @@ function encodeTinyWav(sampleCount, sampleRateHz = 24000) {
     return encodePcm16Wav(pcmTone(sampleCount), sampleRateHz).buffer;
 }
 
-/** Minimal ID3-tagged payload that passes looksLikeMp3. */
+/**
+ * One MPEG-1 Layer III frame (128 kbps, 44.1 kHz, no CRC).
+ * Frame length = floor(144 * bitrate / sampleRate) = 417 bytes.
+ */
+function encodeValidMp3Frame(fill = 0x00) {
+    const frameLen = 417;
+    const frame = new Uint8Array(frameLen);
+    frame[0] = 0xFF;
+    frame[1] = 0xFB; // MPEG1 Layer III, no CRC
+    frame[2] = 0x90; // 128 kbps, 44.1 kHz, no padding
+    frame[3] = 0x00; // stereo / defaults
+    frame.fill(fill, 4);
+    return frame;
+}
+
+/** ID3v2 header (empty tag body) followed by one valid MPEG frame. */
+function encodeValidMp3WithId3() {
+    const frame = encodeValidMp3Frame(0x11);
+    const out = new Uint8Array(10 + frame.length);
+    out.set([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], 0);
+    out.set(frame, 10);
+    return out.buffer;
+}
+
+/** ID3-only / truncated junk that must NOT pass validation. */
 function encodeFakeMp3(label) {
     const body = Buffer.from(String(label), 'utf8');
     return Uint8Array.from([
@@ -264,7 +288,7 @@ describe('runScopedAudioExport orchestration (#197)', () => {
             backend: 'fastapi',
             title: 'Remote',
             fetchAudioBytes: async (index) => ({
-                bytes: encodeFakeMp3('mp3-part-' + index),
+                bytes: encodeValidMp3Frame(0x20 + index),
                 contentType: 'audio/mpeg',
                 release: () => {},
             }),
@@ -272,10 +296,7 @@ describe('runScopedAudioExport orchestration (#197)', () => {
                 const view = bytes instanceof Uint8Array
                     ? bytes
                     : new Uint8Array(bytes);
-                downloads.push({
-                    filename,
-                    text: Buffer.from(view).toString('utf8'),
-                });
+                downloads.push({ filename, length: view.length, byte4: view[4] });
                 release();
             },
         });
@@ -284,11 +305,8 @@ describe('runScopedAudioExport orchestration (#197)', () => {
             'Remote-article-part-02-of-03.mp3',
             'Remote-article-part-03-of-03.mp3',
         ]);
-        expect(downloads.every(d => d.text.includes('ID3') || d.text.includes('mp3-part-')))
-            .toBe(true);
-        expect(downloads.map(d => d.text.slice(-10))).toEqual([
-            'mp3-part-0', 'mp3-part-1', 'mp3-part-2',
-        ]);
+        expect(downloads.every(d => d.length === 417)).toBe(true);
+        expect(downloads.map(d => d.byte4)).toEqual([0x20, 0x21, 0x22]);
     });
 
     test('FastAPI export rejects WAV Content-Type and non-MP3 bytes', async () => {
@@ -322,14 +340,78 @@ describe('runScopedAudioExport orchestration (#197)', () => {
             downloadFile: async () => {
                 throw new Error('should not download');
             },
-        })).rejects.toThrow(/frame sync|ID3|non-MP3/i);
+        })).rejects.toThrow(/MPEG|frame|ID3|non-MP3/i);
     });
 
-    test('looksLikeMp3 accepts ID3 and frame sync only', () => {
-        expect(looksLikeMp3(encodeFakeMp3('x'))).toBe(true);
-        expect(looksLikeMp3(Uint8Array.from([0xFF, 0xFB, 0x90, 0x00]))).toBe(true);
+    test('looksLikeMp3 requires a full MPEG Layer III frame (rejects ID3-only / truncated)', () => {
+        expect(looksLikeMp3(encodeValidMp3Frame())).toBe(true);
+        expect(looksLikeMp3(encodeValidMp3WithId3())).toBe(true);
+        // Metadata-only / no Layer III frame.
+        expect(looksLikeMp3(encodeFakeMp3('x'))).toBe(false);
+        // Sync word without a complete frame payload.
+        expect(looksLikeMp3(Uint8Array.from([0xFF, 0xFB, 0x90, 0x00]))).toBe(false);
+        // Free bitrate / invalid bitrate index 0.
+        const freeBitrate = new Uint8Array(417);
+        freeBitrate[0] = 0xFF;
+        freeBitrate[1] = 0xFB;
+        freeBitrate[2] = 0x00;
+        freeBitrate[3] = 0x00;
+        expect(looksLikeMp3(freeBitrate)).toBe(false);
         expect(looksLikeMp3(encodeTinyWav(8))).toBe(false);
         expect(looksLikeMp3(Uint8Array.from([0x00, 0x01]))).toBe(false);
+    });
+
+    test('export path rejects ID3-only and truncated MPEG headers labelled as audio/mpeg', async () => {
+        await expect(runScopedAudioExport({
+            scope: EXPORT_SCOPE.SENTENCE,
+            currentIndex: 0,
+            sentences: [{ text: 'meta' }],
+            backend: 'fastapi',
+            title: 'Id3Only',
+            fetchAudioBytes: async () => ({
+                bytes: encodeFakeMp3('no-frame'),
+                contentType: 'audio/mpeg',
+                release: () => {},
+            }),
+            downloadFile: async () => {
+                throw new Error('should not download');
+            },
+        })).rejects.toThrow(/MPEG|frame|ID3|non-MP3/i);
+
+        await expect(runScopedAudioExport({
+            scope: EXPORT_SCOPE.SENTENCE,
+            currentIndex: 0,
+            sentences: [{ text: 'short' }],
+            backend: 'fastapi',
+            title: 'Trunc',
+            fetchAudioBytes: async () => ({
+                bytes: Uint8Array.from([0xFF, 0xFB, 0x90, 0x00, 0x01, 0x02]),
+                contentType: 'audio/mpeg',
+                release: () => {},
+            }),
+            downloadFile: async () => {
+                throw new Error('should not download');
+            },
+        })).rejects.toThrow(/MPEG|frame|truncated|non-MP3/i);
+
+        let downloaded = false;
+        await runScopedAudioExport({
+            scope: EXPORT_SCOPE.SENTENCE,
+            currentIndex: 0,
+            sentences: [{ text: 'ok' }],
+            backend: 'fastapi',
+            title: 'Good',
+            fetchAudioBytes: async () => ({
+                bytes: encodeValidMp3WithId3(),
+                contentType: 'audio/mpeg',
+                release: () => {},
+            }),
+            downloadFile: async ({ release }) => {
+                downloaded = true;
+                release();
+            },
+        });
+        expect(downloaded).toBe(true);
     });
 
     test('WAV merge stops when running PCM budget would be exceeded', async () => {

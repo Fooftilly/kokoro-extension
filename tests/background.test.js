@@ -461,9 +461,44 @@ describe('background.js logic', () => {
             'http://localhost:8880/v1/audio/speech',
             expect.objectContaining({
                 method: 'POST',
-                body: JSON.stringify({ input: 'Test' })
+                body: JSON.stringify({ input: 'Test' }),
+                signal: expect.any(AbortSignal),
             })
         );
+    });
+
+    test('CANCEL_FETCH_TTS_AUDIO aborts an in-flight FETCH_TTS_AUDIO', async () => {
+        const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        let fetchSignal;
+        fetch.mockImplementation((_url, opts = {}) => new Promise((resolve, reject) => {
+            fetchSignal = opts.signal;
+            if (fetchSignal?.aborted) {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+                return;
+            }
+            fetchSignal?.addEventListener('abort', () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+            }, { once: true });
+        }));
+        const pending = onMessageListener({
+            action: 'FETCH_TTS_AUDIO',
+            requestId: 42,
+            endpoint: 'http://localhost:8880/v1/audio/speech',
+            payload: { input: 'Hung' },
+        }, {});
+        await Promise.resolve();
+        expect(fetchSignal).toBeTruthy();
+        const cancelResult = await onMessageListener({
+            action: 'CANCEL_FETCH_TTS_AUDIO',
+            requestId: 42,
+        }, {});
+        expect(cancelResult).toEqual({ success: true });
+        const result = await pending;
+        expect(result).toMatchObject({ success: false, aborted: true });
     });
 
     test('FETCH_TTS_AUDIO leaves firstBodyByteMs null without a body stream', async () => {

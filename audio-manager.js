@@ -49,6 +49,9 @@ export class AudioManager {
         this.localActivityRevision = 0;
         this.objectUrls = new Set();
         this.generation = 0;
+        // Monotonic id for background FETCH_TTS_AUDIO so export cancel can
+        // abort a hung HTTP request without cloning AbortSignal across MV3.
+        this.nextRemoteRequestId = 1;
         // Provider/voice/endpoint snapshot for this loaded player document.
         // Export and playback share it so cross-tab pending* writes cannot
         // redirect synthesis until the next initialize()/clear().
@@ -156,6 +159,21 @@ export class AudioManager {
             pin.index === index && pin.generation === this.generation);
     }
 
+    /**
+     * Revoke a pin-owned Blob URL only when no other pin and no live cache
+     * entry still references that exact URL. Ownership is by URL identity,
+     * not sentence index — settings-detach leaves the old URL on the pin
+     * while the cache slot holds a newer blob.
+     */
+    releasePinUrl(url) {
+        if (!url) return;
+        if ([...this.audioPins].some(pin => pin.url === url)) return;
+        for (const entry of this.audioCache.values()) {
+            if (entry.url === url) return;
+        }
+        if (this.objectUrls.delete(url)) URL.revokeObjectURL(url);
+    }
+
     evictAudio(index, entry) {
         if (this.audioCache.get(index) !== entry) return;
         this.audioCache.delete(index);
@@ -163,7 +181,9 @@ export class AudioManager {
         // Reclaim an already-resolved URL immediately so memory is bounded
         // after a navigation. A pending entry may still settle later; then
         // revoke only manager-owned blob URLs, never server MP3 Data URLs.
+        // Skip URLs still leased by a download/export pin.
         const revoke = url => {
+            if ([...this.audioPins].some(pin => pin.url === url)) return;
             if (this.objectUrls.delete(url)) URL.revokeObjectURL(url);
         };
         if (entry.url) revoke(entry.url);
@@ -208,15 +228,18 @@ export class AudioManager {
             this.audioPins.delete(pin);
             if (pin.generation !== this.generation) {
                 // clear() deliberately retained this URL while the download ran.
-                if (pin.url && ![...this.audioPins].some(other => other.url === pin.url) &&
-                    this.objectUrls.delete(pin.url)) {
-                    URL.revokeObjectURL(pin.url);
-                }
+                this.releasePinUrl(pin.url);
                 return;
             }
-            const entry = this.audioCache.get(index);
-            if (entry && this.isOutsideWindow(index) && !this.isPinned(index)) {
-                this.evictAudio(index, entry);
+            const entry = this.audioCache.get(pin.index);
+            // Same-generation, same-URL cache entry outside the window: evict.
+            // Detached pins (cache replaced under a new settings fingerprint)
+            // fall through to releasePinUrl so the orphaned blob is reclaimed.
+            if (entry && entry.url === pin.url &&
+                this.isOutsideWindow(pin.index) && !this.isPinned(pin.index)) {
+                this.evictAudio(pin.index, entry);
+            } else {
+                this.releasePinUrl(pin.url);
             }
         };
     }
@@ -237,7 +260,7 @@ export class AudioManager {
         }
     }
 
-    async getAudio(index, { speculative = false, settings = null } = {}) {
+    async getAudio(index, { speculative = false, settings = null, signal = null } = {}) {
         if (!Number.isInteger(index) || index < 0 || index >= this.sentences.length) return null;
 
         const effectiveSettings = settings || this.defaultSettings;
@@ -267,12 +290,22 @@ export class AudioManager {
             return this.audioCache.get(index).promise;
         }
 
+        // Only gate brand-new synthesis. Shared cache hits above keep running
+        // for playback even when an export AbortSignal is already aborted.
+        if (signal?.aborted) {
+            throw new DOMException('Audio request cancelled', 'AbortError');
+        }
+
         const generation = this.generation;
         const entry = {
             promise: null, evicted: false, url: null,
             pending: true, speculative, executing: false,
             settingsKey: wantKey,
+            remoteRequestId: null,
         };
+        // Export AbortSignal is honored by the overlay awaitAbortable race and
+        // by cancelPendingSynthesis after eviction — do not fold it into the
+        // shared cache promise (playback may own the same entry).
         const promise = this.fetchAudio(
             this.sentences[index].text, generation, entry, effectiveSettings);
         entry.promise = promise;
@@ -298,6 +331,29 @@ export class AudioManager {
             }
         });
         return promise;
+    }
+
+    /**
+     * Best-effort cancel of an export-owned in-flight synthesis. Does not
+     * touch playback's current sentence — callers must skip that index.
+     * Aborts background HTTP via requestId and local WASM via provider.cancel.
+     */
+    cancelPendingSynthesis(entry) {
+        if (!entry || entry.evicted) return;
+        const requestId = entry.remoteRequestId;
+        if (requestId != null) {
+            void browser.runtime.sendMessage({
+                action: 'CANCEL_FETCH_TTS_AUDIO',
+                requestId,
+            }).catch(() => {});
+        }
+        if (entry.executing && this.localProvider) {
+            void Promise.resolve()
+                .then(() => this.localProvider.cancel())
+                .catch(error => {
+                    console.warn('Local TTS cancellation failed', error);
+                });
+        }
     }
 
     prefetch(index) {
@@ -387,32 +443,47 @@ export class AudioManager {
         return work;
     }
 
-    async remoteAudio(text, data, onRequestStart = () => {}) {
+    async remoteAudio(text, data, onRequestStart = () => {}, { entry = null } = {}) {
         if (!data.pendingApiUrl) throw new Error('Missing API URL');
         const endpoint = new URL('audio/speech', data.pendingApiUrl).href;
+        // Tag the cache entry so export cancel can CANCEL_FETCH_TTS_AUDIO
+        // without cloning AbortSignal across the MV3 messaging boundary.
+        const requestId = this.nextRemoteRequestId++;
+        if (entry) entry.remoteRequestId = requestId;
         // A server prefetch that already reached the background request is
         // useful if its sentence becomes active. Avoid issuing it twice.
         onRequestStart();
-        const result = await browser.runtime.sendMessage({
-            action: 'FETCH_TTS_AUDIO',
-            backend: 'fastapi',
-            endpoint,
-            payload: {
-                model: 'kokoro',
-                input: text,
-                voice: data.pendingVoice,
-                response_format: 'mp3',
-                speed: 1.0,
-                normalization_options: data.pendingNormalizationOptions,
-            },
-        });
-        if (!result || !result.success) {
-            throw new Error(result?.error || 'Background fetch failed');
+        try {
+            const result = await browser.runtime.sendMessage({
+                action: 'FETCH_TTS_AUDIO',
+                backend: 'fastapi',
+                requestId,
+                endpoint,
+                payload: {
+                    model: 'kokoro',
+                    input: text,
+                    voice: data.pendingVoice,
+                    response_format: 'mp3',
+                    speed: 1.0,
+                    normalization_options: data.pendingNormalizationOptions,
+                },
+            });
+            if (result?.aborted || entry?.evicted) {
+                throw new DOMException('Audio request cancelled', 'AbortError');
+            }
+            if (!result || !result.success) {
+                throw new Error(result?.error || 'Background fetch failed');
+            }
+            return result.dataUrl;
+        } finally {
+            if (entry && entry.remoteRequestId === requestId) {
+                entry.remoteRequestId = null;
+            }
         }
-        return result.dataUrl;
     }
 
-    async routeAudio(text, data, isStale = () => false, onSynthesisStart = () => {}) {
+    async routeAudio(text, data, isStale = () => false, onSynthesisStart = () => {},
+        { entry = null } = {}) {
         // Resolve through the same strict IDs as the background dispatcher.
         // An unknown explicit value must NEVER be interpreted as FastAPI.
         const backend = globalThis.KokoroTtsProviders.resolveBackend(data.pendingTtsBackend);
@@ -421,7 +492,7 @@ export class AudioManager {
             return this.localAudio(text, data, backend, isStale, onSynthesisStart);
         }
         if (backend === globalThis.KokoroTtsProviders.FASTAPI) {
-            return this.remoteAudio(text, data, onSynthesisStart);
+            return this.remoteAudio(text, data, onSynthesisStart, { entry });
         }
     }
 
@@ -448,7 +519,7 @@ export class AudioManager {
             try {
                 const audio = await this.routeAudio(text, data, isStale, () => {
                     if (entry) entry.executing = true;
-                });
+                }, { entry });
                 if (isStale()) {
                     if (this.objectUrls.delete(audio)) URL.revokeObjectURL(audio);
                     throw new DOMException('Audio request cancelled', 'AbortError');

@@ -537,6 +537,9 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
     }
 });
 
+/** In-flight FastAPI fetches keyed by optional requestId for hard-cancel. */
+const ttsFetchControllers = new Map();
+
 browser.runtime.onMessage.addListener(async (request, sender) => {
     if (request.action === "REQUEST_TTS" && request.text) {
         if (sender.tab) {
@@ -555,7 +558,18 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
         } catch (error) {
             return { success: false, kind: 'invalid-backend', error: error.message };
         }
+    } else if (request.action === "CANCEL_FETCH_TTS_AUDIO") {
+        const controller = ttsFetchControllers.get(request.requestId);
+        if (controller) {
+            try { controller.abort(); } catch (_) { /* ignore */ }
+        }
+        return { success: true };
     } else if (request.action === "FETCH_TTS_AUDIO") {
+        const fetchController = new AbortController();
+        const requestId = request.requestId;
+        if (requestId != null) {
+            ttsFetchControllers.set(requestId, fetchController);
+        }
         try {
             const selected = await browser.storage.sync.get({ ttsBackend: TtsProviders.FASTAPI });
             const selectedBackend = TtsProviders.resolveBackend(selected.ttsBackend);
@@ -565,11 +579,15 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
                     selectedBackend !== TtsProviders.FASTAPI ? selectedBackend : requestedBackend
                 );
             }
+            if (fetchController.signal.aborted) {
+                return { success: false, aborted: true, error: 'Aborted' };
+            }
             const started = performance.now();
             const response = await fetch(request.endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(request.payload)
+                body: JSON.stringify(request.payload),
+                signal: fetchController.signal,
             });
 
             if (!response.ok) {
@@ -580,12 +598,17 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
             // Stream the body so firstBodyByteMs is time-to-first-byte, not
             // full-buffer completion. This is TTFB, not decoded/playable TTFA.
             const { dataUrl, firstBodyByteMs } =
-                await readTtsResponseAsDataUrl(response, started);
+                await readTtsResponseAsDataUrl(response, started, fetchController.signal);
             return { success: true, dataUrl, firstBodyByteMs };
 
         } catch (e) {
+            if (e?.name === 'AbortError' || fetchController.signal.aborted) {
+                return { success: false, aborted: true, error: 'Aborted' };
+            }
             console.error("Background fetch failed:", e);
             return { success: false, error: e.message };
+        } finally {
+            if (requestId != null) ttsFetchControllers.delete(requestId);
         }
     }
 });
@@ -605,25 +628,44 @@ function blobToDataUrl(blob) {
  * `started`. Fall back to blob() without inventing a first-byte value.
  * Callers must not label this as decoded/playable TTFA.
  */
-async function readTtsResponseAsDataUrl(response, started) {
+async function readTtsResponseAsDataUrl(response, started, signal = null) {
     const type = response.headers?.get?.('Content-Type') || 'audio/mpeg';
     const stream = response.body;
     if (stream && typeof stream.getReader === 'function') {
         const reader = stream.getReader();
         const chunks = [];
         let firstBodyByteMs = null;
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) {
-                if (firstBodyByteMs === null) {
-                    firstBodyByteMs = performance.now() - started;
+        const cancelReader = () => {
+            try { reader.cancel(); } catch (_) { /* ignore */ }
+        };
+        if (signal?.aborted) {
+            cancelReader();
+            throw new DOMException('Aborted', 'AbortError');
+        }
+        const onAbort = () => cancelReader();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+            while (true) {
+                if (signal?.aborted) {
+                    throw new DOMException('Aborted', 'AbortError');
                 }
-                chunks.push(value);
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength > 0) {
+                    if (firstBodyByteMs === null) {
+                        firstBodyByteMs = performance.now() - started;
+                    }
+                    chunks.push(value);
+                }
             }
+        } finally {
+            signal?.removeEventListener('abort', onAbort);
         }
         const blob = new Blob(chunks, { type });
         return { dataUrl: await blobToDataUrl(blob), firstBodyByteMs };
+    }
+    if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
     }
     const blob = await response.blob();
     return { dataUrl: await blobToDataUrl(blob), firstBodyByteMs: null };

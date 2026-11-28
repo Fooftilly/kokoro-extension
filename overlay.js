@@ -380,8 +380,35 @@ async function downloadExportBlob(blob, filename, release) {
 }
 
 /**
+ * Race a promise against an AbortSignal so export cancel unblocks immediately
+ * even when synthesis (local WASM / FastAPI) stays unresolved.
+ */
+function awaitAbortable(promise, signal) {
+    if (signal?.aborted) {
+        return Promise.reject(
+            new DOMException('Audio export cancelled', 'AbortError'));
+    }
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            cleanup();
+            reject(new DOMException('Audio export cancelled', 'AbortError'));
+        };
+        const cleanup = () => {
+            signal.removeEventListener('abort', onAbort);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (value) => { cleanup(); resolve(value); },
+            (error) => { cleanup(); reject(error); },
+        );
+    });
+}
+
+/**
  * Cancel only the export's pending synthesis. Never evict playback's sentence,
  * a newer document generation, or a different request at the same index.
+ * Propagates cancel to local inference / background HTTP when supported.
  */
 function cancelInFlightExportSynthesis(index, {
     generation = exportFenceGeneration,
@@ -393,6 +420,7 @@ function cancelInFlightExportSynthesis(index, {
     const current = audioManager.audioCache.get(index);
     if (!current?.pending) return;
     if (entry != null && current !== entry) return;
+    audioManager.cancelPendingSynthesis(current);
     audioManager.evictAudio(index, current);
 }
 
@@ -477,10 +505,13 @@ if (saveAudioBtn) {
                         });
                         const audioPromise = audioManager.getAudio(index, {
                             settings: settingsSnapshot,
+                            signal: controller.signal,
                         });
                         // Capture the exact request identity before any await.
                         exportOwnedEntry = audioManager.audioCache?.get?.(index) ?? null;
-                        const audioUrl = await audioPromise;
+                        // Unblock on export abort without waiting for hung synth.
+                        const audioUrl = await awaitAbortable(
+                            audioPromise, controller.signal);
                         if (controller.signal.aborted ||
                             audioManager.generation !== exportGeneration ||
                             sessionAudioSettings !== settingsSnapshot) {

@@ -48,12 +48,71 @@ function arrayBufferView(bytes) {
     return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
 }
 
-/** True when bytes begin with an ID3 tag or an MPEG frame sync word. */
+/** MPEG-1 Layer III bitrate table (kbps); index 0 = free, 15 = bad. */
+const MPEG1_L3_BITRATE_KBPS = Object.freeze([
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+]);
+/** MPEG-1 sample rates (Hz); index 3 = reserved. */
+const MPEG1_SAMPLE_RATE_HZ = Object.freeze([44100, 48000, 32000]);
+
+/**
+ * ID3v2 tag byte length including the 10-byte header (and optional footer).
+ * Returns -1 when the header is truncated or synchsafe size is invalid.
+ */
+function id3v2TagLength(u8) {
+    if (u8.length < 10) return -1;
+    if (u8[0] !== 0x49 || u8[1] !== 0x44 || u8[2] !== 0x33) return -1;
+    // Synchsafe 28-bit size of the tag body (excludes header; may exclude footer).
+    for (let i = 6; i <= 9; i++) {
+        if (u8[i] & 0x80) return -1;
+    }
+    const bodySize = (u8[6] << 21) | (u8[7] << 14) | (u8[8] << 7) | u8[9];
+    let total = 10 + bodySize;
+    // Footer present (v2.4) — another 10 bytes after the body.
+    if (u8[5] & 0x10) total += 10;
+    if (total < 10 || total > u8.length) return -1;
+    return total;
+}
+
+/**
+ * Byte length of one MPEG-1 Layer III frame starting at `offset`, or -1.
+ * Requires a complete frame (header + payload) to be present in `u8`.
+ */
+function mpeg1Layer3FrameLength(u8, offset) {
+    if (offset + 4 > u8.length) return -1;
+    if (u8[offset] !== 0xFF || (u8[offset + 1] & 0xE0) !== 0xE0) return -1;
+    const b1 = u8[offset + 1];
+    const b2 = u8[offset + 2];
+    const versionBits = (b1 >> 3) & 0x3;
+    const layerBits = (b1 >> 1) & 0x3;
+    // Only MPEG-1 (3) Layer III (1). Reject MPEG-2/2.5 and Layers I/II.
+    if (versionBits !== 3 || layerBits !== 1) return -1;
+    const bitrateIdx = (b2 >> 4) & 0xf;
+    const sampleIdx = (b2 >> 2) & 0x3;
+    const padding = (b2 >> 1) & 0x1;
+    if (bitrateIdx === 0 || bitrateIdx === 15 || sampleIdx === 3) return -1;
+    const bitrate = MPEG1_L3_BITRATE_KBPS[bitrateIdx] * 1000;
+    const sampleRate = MPEG1_SAMPLE_RATE_HZ[sampleIdx];
+    // MPEG-1 Layer III: frame_length = floor(144 * bitrate / sampleRate) + padding
+    const frameLen = Math.floor((144 * bitrate) / sampleRate) + padding;
+    if (frameLen < 4 || offset + frameLen > u8.length) return -1;
+    return frameLen;
+}
+
+/**
+ * True when bytes contain a valid MPEG-1 Layer III audio frame, optionally
+ * preceded by a well-bounded ID3v2 tag. Rejects metadata-only payloads,
+ * truncated frames, free/bad bitrate, and non-Layer-III sync words.
+ */
 export function looksLikeMp3(bytes) {
     const u8 = asUint8(bytes);
-    if (u8.length < 3) return false;
-    if (u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) return true;
-    return u8[0] === 0xFF && (u8[1] & 0xE0) === 0xE0;
+    let offset = 0;
+    if (u8.length >= 3 && u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) {
+        const tagLen = id3v2TagLength(u8);
+        if (tagLen < 0) return false;
+        offset = tagLen;
+    }
+    return mpeg1Layer3FrameLength(u8, offset) > 0;
 }
 
 /**
@@ -377,7 +436,7 @@ function assertVerifiedMp3(format, contentType, bytes) {
     }
     if (!looksLikeMp3(bytes)) {
         throw new TypeError(
-            'Refusing to save non-MP3 bytes as .mp3 (missing ID3/frame sync)');
+            'Refusing to save non-MP3 bytes as .mp3 (invalid MPEG Layer III frame)');
     }
 }
 
