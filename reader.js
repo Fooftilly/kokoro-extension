@@ -76,23 +76,33 @@ const clearBookmarksButton = document.getElementById('clearBookmarks');
  * Bound into the player iframe URL and every chapter storage write so a
  * sibling tab cannot ACK or export under this reader's revision.
  */
-const readerSessionId = (typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function')
-    ? crypto.randomUUID()
-    : ('rs-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+function allocateReaderSessionId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    // Extension pages always expose Web Crypto; avoid Math.random (S2245 / CodeQL).
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return 'rs-' + hex;
+}
+
+const readerSessionId = allocateReaderSessionId();
 
 (function bindPlayerFrameSession() {
     if (!playerFrame) return;
-    const current = playerFrame.getAttribute('src');
-    if (!current) return; // unit tests mount a bare iframe
-    try {
-        const url = new URL(current, window.location.href);
-        if (url.searchParams.get('readerSessionId') === readerSessionId) return;
-        url.searchParams.set('readerSessionId', readerSessionId);
-        playerFrame.setAttribute('src', url.pathname.split('/').pop() + url.search);
-    } catch {
-        // Ignore malformed src; chapter loads still publish session via storage.
-    }
+    // Unit tests mount a bare iframe with no src — skip rebinding.
+    if (!playerFrame.getAttribute('src')) return;
+    // Trusted extension entry only — never rebuild src from the live attribute
+    // (Sonar S5696 / DOM XSS on tainted iframe src).
+    playerFrame.setAttribute(
+        'src',
+        'overlay.html?waitForData=true&readerSessionId=' +
+            encodeURIComponent(readerSessionId),
+    );
 })();
 
 let book = null; // EPUB object
