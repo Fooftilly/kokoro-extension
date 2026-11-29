@@ -2212,6 +2212,47 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(responses.some(r => r.requestId === 'cancel-only-1')).toBe(false);
     });
 
+    test('timed-out section read settles export and releases later exports', async () => {
+        const { sections, revision } = await openTwoChapterExportBook('timeout.epub');
+        jest.useFakeTimers();
+        try {
+            sections[0].load.mockImplementationOnce(() => new Promise(() => {}));
+            const { frame, responses } = installDocumentExportListener();
+            window.dispatchEvent(new MessageEvent('message', {
+                data: {
+                    type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                    requestId: 'timeout-1',
+                    revision,
+                    readerSessionId: latestReaderSessionId(),
+                },
+                source: frame.contentWindow,
+                origin: window.location.origin,
+            }));
+            await jest.advanceTimersByTimeAsync(1001);
+            expect(responses.find(r => r.requestId === 'timeout-1')).toEqual(
+                expect.objectContaining({
+                    ok: false,
+                    error: expect.stringMatching(/timed out/i),
+                }),
+            );
+
+            jest.useRealTimers();
+            sections[0].load.mockImplementation(async () => documentWithText('One again'));
+            responses.length = 0;
+            await requestDocumentExport('timeout-2', revision, responses, { ticks: 1 });
+            for (let n = 0; n < 40 &&
+                !responses.some(r => r.requestId === 'timeout-2' && r.ok === true);
+                n++) {
+                await tick();
+            }
+            expect(responses.find(r => r.requestId === 'timeout-2')).toEqual(
+                expect.objectContaining({ ok: true }),
+            );
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     test('document export drops EPUB fragment identifiers from payload blocks', async () => {
         const hugeId = 'x'.repeat(80_000);
         const sections = [{

@@ -2225,6 +2225,7 @@ let documentExportRequestId = null;
 let documentExportGeneration = 0;
 /** Serialize collectors so cancel+restart cannot overlap section loads. */
 let documentExportTaskTail = Promise.resolve();
+const DOCUMENT_EXPORT_SECTION_TIMEOUT_MS = 1000;
 
 /** True while this collection still owns the active request slot. */
 function documentExportRequestActive(generation, requestId) {
@@ -2341,17 +2342,26 @@ function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel)
 async function extractSectionBlocksForExport(
     section, exportBook, { isCancelled, generation, requestId, source },
 ) {
-    const blocks = await consumeSection(section, exportBook, async doc => {
-        if (isCancelled() ||
-            !documentExportIsCurrent(generation, requestId, source)) {
-            return null;
-        }
-        const body = doc.body ||
-            (doc.documentElement ? doc.documentElement : doc);
-        // Text-only payloads: never retain original innerHTML / inline images.
-        return toTextOnlyExportBlocks(await extractBlocks(
-            section, body, exportBook, { resolveImages: false }));
-    });
+    const blocks = await Promise.race([
+        consumeSection(section, exportBook, async doc => {
+            if (isCancelled() ||
+                !documentExportIsCurrent(generation, requestId, source)) {
+                return null;
+            }
+            const body = doc.body ||
+                (doc.documentElement ? doc.documentElement : doc);
+            // Text-only payloads: never retain original innerHTML / inline images.
+            return toTextOnlyExportBlocks(await extractBlocks(
+                section, body, exportBook, { resolveImages: false }));
+        }),
+        new Promise((_, reject) => {
+            setTimeout(() => {
+                reject(new Error(
+                    'Document export timed out while reading section ' +
+                    (section?.href || '')));
+            }, DOCUMENT_EXPORT_SECTION_TIMEOUT_MS);
+        }),
+    ]);
     if (!blocks) {
         throw new DOMException('Document export cancelled', 'AbortError');
     }
