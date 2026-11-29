@@ -177,6 +177,42 @@ describe('PDF blank page selection while playing', () => {
         return writes[writes.length - 1];
     }
 
+    function acknowledgeCurrentChapter() {
+        const latest = latestPlayerContent();
+        const frame = document.getElementById('playerFrame');
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_READER_RELOAD_READY',
+                revision: latest.pendingReaderReloadRevision,
+                readerSessionId: latest.pendingReaderSessionId,
+            },
+            source: frame.contentWindow,
+        }));
+        return latest;
+    }
+
+    async function requestDocumentExport(requestId, revision, readerSessionId) {
+        const frame = document.getElementById('playerFrame');
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId,
+                revision,
+                readerSessionId,
+            },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < 40 && !messages.some((entry) =>
+            entry.value?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE' &&
+                entry.value.requestId === requestId); i++) {
+            await tick();
+        }
+        return messages.find((entry) =>
+            entry.value?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE' &&
+                entry.value.requestId === requestId)?.value;
+    }
+
     async function openMixedPdf() {
         selectPdf().succeed();
         for (let i = 0; i < 40 && document.querySelectorAll('.playable-chapter').length < 3; i++) {
@@ -222,6 +258,27 @@ describe('PDF blank page selection while playing', () => {
         const page3 = latestPlayerContent();
         expect(page3.pendingContent.map((b) => b.content)).toEqual(['Page 3 text.']);
         expect(document.getElementById('chapterError').hidden).toBe(true);
+    });
+
+    test('entire-document export returns readable PDF pages and skips blank ones', async () => {
+        const first = await openMixedPdf();
+        acknowledgeCurrentChapter();
+        messages.length = 0;
+
+        const response = await requestDocumentExport(
+            'pdf-doc-1',
+            first.pendingReaderReloadRevision,
+            first.pendingReaderSessionId,
+        );
+
+        expect(response).toEqual(expect.objectContaining({ ok: true }));
+        expect(response.title).toBe('mixed.pdf');
+        expect(response.chapters.map((chapter) => chapter.label)).toEqual([
+            'mixed.pdf · page 1',
+            'mixed.pdf · page 3',
+        ]);
+        expect(response.chapters[0].blocks[0].content).toBe('Page 1 text.');
+        expect(response.chapters[1].blocks[0].content).toBe('Page 3 text.');
     });
 
     test('stale blank-page error does not overwrite a newer successful page', async () => {
