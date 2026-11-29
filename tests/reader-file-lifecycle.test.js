@@ -2239,6 +2239,29 @@ describe('EPUB file read/parse lifecycle', () => {
         }));
     });
 
+    test('large reader payload is stored only in the scoped snapshot', async () => {
+        const hugeText = 'A'.repeat(1_200_000);
+        const sections = [{
+            href: 'big.xhtml', url: 'big.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p>' + hugeText + '</p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'Big', href: 'big.xhtml' }]);
+        books.push(book);
+        selectFile('big.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const write = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'Big');
+        const sessionId = write.pendingReaderSessionId;
+        expect(write.pendingContent).toBeUndefined();
+        expect(write['kokoroReaderPending:' + sessionId].pendingContent[0].content)
+            .toBe(hugeText);
+    });
+
     test('reader unload removes only its own session-scoped pending snapshot', async () => {
         const book = createMockBook('Book A');
         books.push(book);

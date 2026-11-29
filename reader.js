@@ -150,6 +150,10 @@ let progressSaveTimer = null;
 let progressSaveInFlight = 0;
 /** Validated resume target waiting on explicit Resume (never autoplays). */
 let pendingResumeTarget = null;
+// Chrome storage.local quota is ~10 MiB without unlimitedStorage. Reader tabs
+// keep the full chapter payload in their scoped snapshot and duplicate it into
+// flat pending* only when small enough to leave ample headroom.
+const MAX_FLAT_PENDING_CONTENT_BYTES = 1_000_000;
 /** Full chapter blocks for fingerprinting (independent of continuous-reader truncation). */
 let currentChapterCanonicalBlocks = [];
 /** Monotonic identity generation so stale hash completions cannot replace a newer commit. */
@@ -2109,9 +2113,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         }
     }
     if (requestedBook) currentChapterBlocks = chapterContent;
-    const pending = {
+    const pendingBase = {
         pendingText: textPreview || 'Structured Content',
-        pendingContent: chapterContent,
         pendingVoice: settings.voice,
         pendingApiUrl: apiUrl,
         pendingTtsBackend: backend,
@@ -2131,6 +2134,18 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         // Scope this snapshot to this reader tab so a sibling cannot ACK it.
         pendingReaderSessionId: readerSessionId,
     };
+
+    function shouldDuplicateFlatPendingContent(blocks) {
+        try {
+            const json = JSON.stringify(blocks);
+            const bytes = typeof TextEncoder === 'function'
+                ? new TextEncoder().encode(json).length
+                : json.length;
+            return bytes <= MAX_FLAT_PENDING_CONTENT_BYTES;
+        } catch {
+            return false;
+        }
+    }
     // Storage updates can finish out of order even when chapter extraction
     // completed in the desired order. Serialize writes; ignore stale requests
     // both before and after awaiting the operation.
@@ -2141,21 +2156,31 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         // The iframe acknowledges it after rendering, never merely on postMessage.
         const revision = ++playerReloadRevision;
         const snapshot = {
-            ...pending,
-            pendingAutoplay: pending.pendingAutoplay && !readerPausedForPicker,
+            ...pendingBase,
+            pendingContent: chapterContent,
+            pendingAutoplay: pendingBase.pendingAutoplay && !readerPausedForPicker,
             pendingReaderReloadRevision: revision,
             pendingReaderSessionId: readerSessionId,
         };
+        const flatPending = {
+            ...pendingBase,
+            pendingAutoplay: snapshot.pendingAutoplay,
+            pendingReaderReloadRevision: revision,
+            pendingReaderSessionId: readerSessionId,
+        };
+        if (shouldDuplicateFlatPendingContent(chapterContent)) {
+            flatPending.pendingContent = chapterContent;
+        }
         // Flat pending* stays for progress/helpers; the session-scoped blob is
         // what the owning iframe loads so sibling tabs cannot overwrite it.
         await browser.storage.local.set({
-            ...snapshot,
+            ...flatPending,
             [readerPendingStorageKey(readerSessionId)]: snapshot,
         });
         if (requestId !== chapterRequestId || requestedBook !== book) return;
         lastPublishedReload = {
             revision, sourceBook: requestedBook, requestId,
-            continuousReader: pending.pendingContinuousReader,
+            continuousReader: pendingBase.pendingContinuousReader,
             chapterHref: sourceHref,
             readerSessionId,
         };
