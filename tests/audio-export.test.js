@@ -248,6 +248,36 @@ describe('audio-export scopes and bounds (#197)', () => {
         expect(processContent).toHaveBeenCalledTimes(1);
     });
 
+    test('flattenDocumentExportSentences stops before processing later blocks once the remaining sentence budget is exhausted', () => {
+        const segmenter = { segment: (text) => [{ segment: text, index: 0, input: text }] };
+        const processContent = jest.fn((blocks) => {
+            const text = blocks.map((block) => block.content).join(' ');
+            if (text === 'A.') {
+                return {
+                    sentences: Array.from(
+                        { length: EXPORT_LIMITS.MAX_SENTENCES },
+                        () => ({ text: 'A.' }),
+                    ),
+                };
+            }
+            return { sentences: [{ text }] };
+        });
+        expect(() => flattenDocumentExportSentences({
+            chapters: [{
+                blocks: [
+                    { type: 'text', content: 'A.', html: 'A.' },
+                    { type: 'text', content: 'B.', html: 'B.' },
+                ],
+            }],
+            processContent,
+            segmenter,
+        })).toThrow(/sentence limit/i);
+        expect(processContent.mock.calls.map(([blocks]) =>
+            blocks.map((block) => block.content))).toEqual([
+            ['A.'],
+        ]);
+    });
+
     test('assertExportBounds enforces documented sentence and char limits', () => {
         const sentences = Array.from({ length: 3 }, (_, i) => ({
             text: 'x'.repeat(10),

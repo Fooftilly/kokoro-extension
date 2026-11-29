@@ -345,22 +345,24 @@ export function flattenDocumentExportSentences({
     for (const chapter of chapters) {
         const blocks = normalizeDocumentChapterBlocks(chapter);
         if (blocks.length === 0) continue;
-        const result = processContent(blocks, segmenter);
-        const parts = Array.isArray(result?.sentences) ? result.sentences : [];
-        for (const part of parts) {
-            if (typeof part?.text !== 'string' || !part.text.trim()) continue;
+        for (const block of blocks) {
             if (sentences.length >= EXPORT_LIMITS.MAX_SENTENCES) {
                 throw new RangeError(
                     'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
                     '-sentence limit; split the document or export a smaller scope');
             }
-            chars += part.text.length;
-            if (chars > EXPORT_LIMITS.MAX_CHARS) {
-                throw new RangeError(
-                    'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
-                    '-character length limit; choose a smaller scope');
+            const result = processContent([block], segmenter);
+            const parts = Array.isArray(result?.sentences) ? result.sentences : [];
+            for (const part of parts) {
+                if (typeof part?.text !== 'string' || !part.text.trim()) continue;
+                chars += part.text.length;
+                if (chars > EXPORT_LIMITS.MAX_CHARS) {
+                    throw new RangeError(
+                        'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
+                        '-character length limit; choose a smaller scope');
+                }
+                sentences.push({ text: part.text });
             }
-            sentences.push({ text: part.text });
         }
     }
     if (sentences.length === 0) {
