@@ -189,6 +189,11 @@
         });
     }
 
+    /** Geometry-only refresh for fixed rect overlays after layout-shifting DOM. */
+    function refreshSpokenHighlightGeometry() {
+        scheduleRectRepaint();
+    }
+
     function clearSpokenHighlight(doc, globals = globalThis) {
         unbindLayoutListeners();
         activeRange = null;
@@ -256,12 +261,30 @@
         while (node && node !== doc.documentElement) {
             if (node.nodeType === Node.ELEMENT_NODE) {
                 const style = view.getComputedStyle?.(node);
-                if (style && (overflowClipsAxis(style.overflowX) ||
-                    overflowClipsAxis(style.overflowY) ||
-                    overflowClipsAxis(style.overflow))) {
-                    const next = intersectClientRects(clip, node.getBoundingClientRect());
-                    if (!next) return null;
-                    clip = next;
+                if (style) {
+                    // Clip each axis independently — overflow-x:clip with
+                    // overflow-y:visible must not suppress vertical paint.
+                    // Fall back to the shorthand when an axis value is unset
+                    // (some environments only expose `overflow`).
+                    const ox = style.overflowX || style.overflow;
+                    const oy = style.overflowY || style.overflow;
+                    const clipX = overflowClipsAxis(ox);
+                    const clipY = overflowClipsAxis(oy);
+                    if (clipX || clipY) {
+                        const box = node.getBoundingClientRect();
+                        const next = {
+                            top: clipY ? Math.max(clip.top, box.top) : clip.top,
+                            left: clipX ? Math.max(clip.left, box.left) : clip.left,
+                            bottom: clipY ? Math.min(clip.bottom, box.bottom) : clip.bottom,
+                            right: clipX ? Math.min(clip.right, box.right) : clip.right,
+                        };
+                        next.width = next.right - next.left;
+                        next.height = next.bottom - next.top;
+                        if (!(next.bottom > next.top) || !(next.right > next.left)) {
+                            return null;
+                        }
+                        clip = next;
+                    }
                 }
             }
             node = node.parentElement;
@@ -372,6 +395,7 @@
         clipClientRectsToVisible,
         applySpokenHighlight,
         clearSpokenHighlight,
+        refreshSpokenHighlightGeometry,
     };
 
     if (typeof module !== 'undefined' && module.exports) {

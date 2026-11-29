@@ -380,9 +380,13 @@ describe('content.js parseArticle', () => {
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
             document.getElementById('clock').textContent = '12:01';
             await Promise.resolve();
-            // Unrelated mutation must not clear the current sentence paint.
+            // Unrelated mutation must not clear/rematch — only geometry refresh.
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
-            expect(raf.length).toBe(0);
+            expect(raf.length).toBe(1);
+            raf[0]();
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            expect(document.getElementById('target').textContent)
+                .toBe('Stable spoken sentence here.');
         } finally {
             Range.prototype.getClientRects = originalRects;
             view.requestAnimationFrame = originalRaf;

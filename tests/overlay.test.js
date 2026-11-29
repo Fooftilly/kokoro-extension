@@ -459,13 +459,22 @@ describe('overlay.js logic', () => {
         }, '*');
         window.parent.postMessage.mockClear();
         document.querySelectorAll('.sentence')[1].click();
+        // Navigation clears immediately; paint waits until playback starts.
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_HIGHLIGHT_ON_PAGE')).toBe(false);
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_SCROLL_TO_BLOCK')).toBe(false);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        window.parent.postMessage.mockClear();
+        document.getElementById('audio').dispatchEvent(new Event('play'));
         expect(window.parent.postMessage).toHaveBeenCalledWith({
             action: 'KOKORO_HIGHLIGHT_ON_PAGE',
             text: 'Next original sentence.',
             blockText: 'Next original sentence.',
         }, '*');
-        expect(window.parent.postMessage.mock.calls.some(([data]) =>
-            data?.action === 'KOKORO_SCROLL_TO_BLOCK')).toBe(false);
 
         listener({ highlightOnPage: { oldValue: true, newValue: false } }, 'local');
         expect(window.parent.postMessage).toHaveBeenCalledWith({

@@ -747,9 +747,13 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         if (!activePageHighlight.element?.isConnected ||
             relevant.some((record) =>
                 mutationTouchesNode(record, activePageHighlight.element))) {
+            // Text rematch when the spoken element (or its connectivity) changed.
             scheduleHighlightRevalidation();
+        } else if (highlightApi?.refreshSpokenHighlightGeometry) {
+            // Sibling/layout churn can move the spoken range without touching
+            // it — refresh fixed rect geometry only; do not rematch text.
+            highlightApi.refreshSpokenHighlightGeometry();
         }
-        // Unrelated widget/clock mutations leave the current paint alone.
     }
 
     function pageScrollTextIndex() {

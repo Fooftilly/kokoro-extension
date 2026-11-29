@@ -1456,8 +1456,10 @@ async function navigate(index, forcePlay = null) {
             blockText: currentSentence.sourceBlockText,
         });
     }
-    // Page highlight follows spoken audio, not mere navigation while paused.
-    syncOriginPageHighlight();
+    // Clear on navigation start — restore only after audio actually plays
+    // (play/resume handlers). Avoids painting while getAudio is in flight or
+    // after a non-autoplay play() rejection that never fires 'play'.
+    clearOriginPageHighlight();
 
     // Emit progress event for parent (reader.js), tagged with the chapter
     // revision so late events from a previous reload cannot fence bookmarks.

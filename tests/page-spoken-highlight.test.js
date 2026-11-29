@@ -15,6 +15,7 @@ const {
     clipClientRectsToVisible,
     applySpokenHighlight,
     clearSpokenHighlight,
+    refreshSpokenHighlightGeometry,
 } = require('../page-spoken-highlight.js');
 
 describe('page-spoken-highlight helpers (#199)', () => {
@@ -205,24 +206,82 @@ describe('page-spoken-highlight helpers (#199)', () => {
         Object.defineProperty(document.defaultView, 'innerHeight', {
             configurable: true, value: 600,
         });
-        // Fully outside the overflow panel → suppressed.
-        expect(clipClientRectsToVisible(document, range, [{
-            top: 200, left: 20, bottom: 220, right: 80,
-            width: 60, height: 20, toJSON() { return this; },
-        }])).toEqual([]);
-        // Partially visible inside panel → clipped to intersection.
-        const partial = clipClientRectsToVisible(document, range, [{
-            top: 90, left: 20, bottom: 130, right: 80,
-            width: 60, height: 40, toJSON() { return this; },
-        }]);
-        expect(partial).toHaveLength(1);
-        expect(partial[0]).toEqual(expect.objectContaining({
-            top: 100, left: 20, bottom: 130, right: 80,
-        }));
-        expect(intersectClientRects(
-            { top: 0, left: 0, bottom: 10, right: 10 },
-            { top: 20, left: 20, bottom: 30, right: 30 },
-        )).toBeNull();
+        const view = document.defaultView;
+        const originalGcs = view.getComputedStyle;
+        view.getComputedStyle = (el) => {
+            if (el === panel) {
+                return { overflow: 'auto', overflowX: 'auto', overflowY: 'auto' };
+            }
+            return originalGcs.call(view, el);
+        };
+        try {
+            // Fully outside the overflow panel → suppressed.
+            expect(clipClientRectsToVisible(document, range, [{
+                top: 200, left: 20, bottom: 220, right: 80,
+                width: 60, height: 20, toJSON() { return this; },
+            }])).toEqual([]);
+            // Partially visible inside panel → clipped to intersection.
+            const partial = clipClientRectsToVisible(document, range, [{
+                top: 90, left: 20, bottom: 130, right: 80,
+                width: 60, height: 40, toJSON() { return this; },
+            }]);
+            expect(partial).toHaveLength(1);
+            expect(partial[0]).toEqual(expect.objectContaining({
+                top: 100, left: 20, bottom: 130, right: 80,
+            }));
+            expect(intersectClientRects(
+                { top: 0, left: 0, bottom: 10, right: 10 },
+                { top: 20, left: 20, bottom: 30, right: 30 },
+            )).toBeNull();
+        } finally {
+            view.getComputedStyle = originalGcs;
+        }
+    });
+
+    test('visibleClipForRange clips only axes that the ancestor clips', () => {
+        document.body.innerHTML = `
+            <div id="panel" style="overflow-x:clip; overflow-y:visible; width:80px;">
+              <p id="p">Axis clipped spoken sentence.</p>
+            </div>`;
+        const panel = document.getElementById('panel');
+        const p = document.getElementById('p');
+        panel.getBoundingClientRect = () => ({
+            top: 50, left: 10, bottom: 90, right: 90,
+            width: 80, height: 40, toJSON() { return this; },
+        });
+        const range = findSentenceRangeInElement(p, 'Axis clipped spoken sentence.');
+        Object.defineProperty(document.defaultView, 'innerWidth', {
+            configurable: true, value: 800,
+        });
+        Object.defineProperty(document.defaultView, 'innerHeight', {
+            configurable: true, value: 600,
+        });
+        const view = document.defaultView;
+        const originalGcs = view.getComputedStyle;
+        view.getComputedStyle = (el) => {
+            if (el === panel) {
+                return { overflow: '', overflowX: 'clip', overflowY: 'visible' };
+            }
+            return originalGcs.call(view, el);
+        };
+        try {
+            // Below the panel box but inside viewport — overflow-y:visible keeps it.
+            const vertical = clipClientRectsToVisible(document, range, [{
+                top: 120, left: 20, bottom: 140, right: 70,
+                width: 50, height: 20, toJSON() { return this; },
+            }]);
+            expect(vertical).toHaveLength(1);
+            expect(vertical[0]).toEqual(expect.objectContaining({
+                top: 120, left: 20, bottom: 140, right: 70,
+            }));
+            // Outside the panel horizontally — overflow-x:clip suppresses it.
+            expect(clipClientRectsToVisible(document, range, [{
+                top: 60, left: 120, bottom: 80, right: 160,
+                width: 40, height: 20, toJSON() { return this; },
+            }])).toEqual([]);
+        } finally {
+            view.getComputedStyle = originalGcs;
+        }
     });
 
     test('rect-overlay recomputes fixed positions on scroll', () => {
@@ -250,6 +309,37 @@ describe('page-spoken-highlight helpers (#199)', () => {
             expect(rafCallbacks.length).toBe(1);
             rafCallbacks[0]();
             expect(layer.children[0].style.top).toBe('12px');
+        } finally {
+            view.requestAnimationFrame = originalRaf;
+            clearSpokenHighlight(document);
+        }
+    });
+
+    test('refreshSpokenHighlightGeometry repaints without a new apply call', () => {
+        document.body.innerHTML = '<p id="p">Geometry refresh spoken sentence.</p>';
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Geometry refresh spoken sentence.');
+        let top = 40;
+        range.getClientRects = () => [{
+            top, left: 10, width: 50, height: 12,
+            bottom: top + 12, right: 60, toJSON() { return this; },
+        }];
+        const rafCallbacks = [];
+        const view = document.defaultView;
+        const originalRaf = view.requestAnimationFrame;
+        view.requestAnimationFrame = (cb) => {
+            rafCallbacks.push(cb);
+            return rafCallbacks.length;
+        };
+        try {
+            applySpokenHighlight(document, range, { Highlight: undefined, CSS: {} });
+            const layer = document.getElementById(HIGHLIGHT_LAYER_ID);
+            expect(layer.children[0].style.top).toBe('40px');
+            top = 18;
+            refreshSpokenHighlightGeometry();
+            expect(rafCallbacks.length).toBe(1);
+            rafCallbacks[0]();
+            expect(layer.children[0].style.top).toBe('18px');
         } finally {
             view.requestAnimationFrame = originalRaf;
             clearSpokenHighlight(document);
