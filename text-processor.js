@@ -843,32 +843,30 @@ export function processContent(blocks, segmenter) {
 
 
 
-                // --- Dynamic Pronunciation Fixes (Post-normalization to protect syntax) ---
-                // We identify Proper Nouns (People, Places, Organizations) using compromise
-                if (window.nlp) {
-                    try {
-                        let doc = window.nlp(spokenText);
-                        // Identify "Topics" (People, Places, Organizations, etc.)
-                        let topics = doc.topics().out('array');
-                        // Remove duplicates and filter out very short names or common words if necessary
-                        let uniqueTopics = [...new Set(topics)].filter(t => t.length > 2);
-
-                        // Get custom pronunciations from global window object (populated from settings)
-                        const customMap = window.kokoroCustomPronunciations || {};
-
-                        for (const topic of uniqueTopics) {
-                            const phonetic = customMap[topic];
-                            if (phonetic) {
-                                // Escape for regex
-                                const escapedTopic = topic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                                // Respect boundaries, including non-ASCII
-                                const regex = new RegExp(`(^|[^a-zA-Z0-9\\u00C0-\\u017F])${escapedTopic}([^a-zA-Z0-9\\u00C0-\\u017F]|$)`, 'gi');
-                                spokenText = spokenText.replace(regex, `$1${phonetic}$2`);
-                            }
+                // --- User pronunciation dictionary (#200) ---
+                // Apply enabled rules with safe word-boundary matching. Prefer the
+                // shared helper; fall back to the legacy flat map only if unloaded.
+                try {
+                    const Dict = globalThis.KokoroPronunciationDictionary;
+                    const stored = window.kokoroCustomPronunciations || {};
+                    if (Dict && typeof Dict.normalizeStored === 'function' &&
+                        typeof Dict.applyRules === 'function') {
+                        const { rules } = Dict.normalizeStored(stored);
+                        spokenText = Dict.applyRules(spokenText, rules);
+                    } else if (stored && typeof stored === 'object' && !Array.isArray(stored.rules)) {
+                        // Legacy map path (tests / older builds without the helper).
+                        for (const [topic, phonetic] of Object.entries(stored)) {
+                            if (typeof topic !== 'string' || typeof phonetic !== 'string') continue;
+                            if (topic.length < 1) continue;
+                            const escapedTopic = topic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                            const regex = new RegExp(
+                                `(^|[^a-zA-Z0-9\\u00C0-\\u017F])${escapedTopic}([^a-zA-Z0-9\\u00C0-\\u017F]|$)`,
+                                'gi');
+                            spokenText = spokenText.replace(regex, `$1${phonetic}$2`);
                         }
-                    } catch (e) {
-                        console.warn("Dynamic pronunciation identification failed", e);
                     }
+                } catch (e) {
+                    console.warn('Custom pronunciation application failed', e);
                 }
 
                 // --- Phonetic expansion for Multilingual Latin text ---

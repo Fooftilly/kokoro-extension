@@ -14,6 +14,8 @@
                 aria-controls="general" aria-selected="true" tabindex="0">General</button>
             <button type="button" class="tab" role="tab" id="tab-normalization" data-tab="normalization"
                 aria-controls="normalization" aria-selected="false" tabindex="-1">Normalization</button>
+            <button type="button" class="tab" role="tab" id="tab-pronunciation" data-tab="pronunciation"
+                aria-controls="pronunciation" aria-selected="false" tabindex="-1">Pronunciation</button>
         </div>
         <button type="button" id="theme-toggle" title="Toggle Theme" aria-label="Switch to dark theme">
             <!-- Sun icon (shown in light mode) -->
@@ -247,6 +249,69 @@
             </div>
             </section>
         </div>
+
+        <div id="pronunciation" class="content" role="tabpanel" aria-labelledby="tab-pronunciation" hidden>
+            <section class="settings-block" aria-labelledby="pronunciationHeading">
+                <h2 id="pronunciationHeading" class="section-heading">Pronunciation dictionary</h2>
+                <p class="note">
+                    Replace words before speech. Stored only in this browser&apos;s extension settings
+                    (sync storage when the browser syncs extensions). No remote dictionary sync.
+                </p>
+                <p id="pronunciationBackendNote" class="note" role="status"></p>
+
+                <label for="pronunciationSearch" class="subsection-label">Search rules</label>
+                <input type="search" id="pronunciationSearch" placeholder="Filter by match or replacement…"
+                    autocomplete="off" aria-label="Search pronunciation rules">
+
+                <div id="pronunciationRuleList" class="pronunciation-rule-list" role="list"
+                    aria-label="Pronunciation rules"></div>
+                <p id="pronunciationEmpty" class="note" hidden>No rules yet. Add one below.</p>
+
+                <h3 class="subsection-label" id="pronunciationEditorHeading">Add or edit rule</h3>
+                <input type="hidden" id="pronunciationEditId" value="">
+                <label for="pronunciationMatch" class="inline-label">Original text</label>
+                <input type="text" id="pronunciationMatch" maxlength="80" autocomplete="off"
+                    aria-describedby="pronunciationEditorHeading">
+                <label for="pronunciationReplacement" class="inline-label">Spoken replacement</label>
+                <input type="text" id="pronunciationReplacement" maxlength="200" autocomplete="off">
+                <div class="pronunciation-flags">
+                    <label class="flex-item">
+                        <input type="checkbox" id="pronunciationEnabled" checked>
+                        <span class="inline-label">Enabled</span>
+                    </label>
+                    <label class="flex-item">
+                        <input type="checkbox" id="pronunciationCaseSensitive">
+                        <span class="inline-label">Case sensitive</span>
+                    </label>
+                    <label class="flex-item">
+                        <input type="checkbox" id="pronunciationWordBoundary" checked>
+                        <span class="inline-label">Word boundary</span>
+                    </label>
+                </div>
+                <div class="pronunciation-actions">
+                    <button type="button" id="pronunciationSaveRule" class="secondary-btn">Save rule</button>
+                    <button type="button" id="pronunciationClearEditor" class="secondary-btn">Clear</button>
+                </div>
+                <p id="pronunciationEditorStatus" class="note" role="status" aria-live="polite"></p>
+
+                <h3 class="subsection-label">Preview &amp; test</h3>
+                <label for="pronunciationPreviewInput" class="inline-label">Sample text</label>
+                <textarea id="pronunciationPreviewInput" rows="2" maxlength="500"
+                    placeholder="Type a sentence that includes a matched word…"></textarea>
+                <p class="note">Rewritten preview:</p>
+                <p id="pronunciationPreviewOutput" class="pronunciation-preview-output" aria-live="polite"></p>
+                <button type="button" id="pronunciationTestBtn" class="secondary-btn">Test pronunciation</button>
+                <p id="pronunciationTestStatus" class="note" role="status" aria-live="polite"></p>
+
+                <h3 class="subsection-label">Import / export</h3>
+                <div class="pronunciation-actions">
+                    <button type="button" id="pronunciationExportBtn" class="secondary-btn">Export JSON</button>
+                    <button type="button" id="pronunciationImportBtn" class="secondary-btn">Import JSON</button>
+                </div>
+                <input type="file" id="pronunciationImportFile" accept="application/json,.json" hidden>
+                <p id="pronunciationImportStatus" class="note" role="status" aria-live="polite"></p>
+            </section>
+        </div>
     </div>
 
     <div class="footer">
@@ -265,6 +330,7 @@
     <script src="api-client.js"></script>
     <script src="backend-disclosure.js"></script>
     <script src="local-voice-mixing.js"></script>
+    <script src="pronunciation-dictionary.js"></script>
     <script src="popup.js"></script>
 </body>
 

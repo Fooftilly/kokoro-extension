@@ -1,0 +1,130 @@
+/**
+ * @jest-environment node
+ *
+ * User pronunciation dictionary helpers (#200).
+ */
+
+const Dict = require('../pronunciation-dictionary.js');
+
+describe('pronunciation-dictionary (#200)', () => {
+    test('normalizeStored upgrades a legacy flat map', () => {
+        const stored = Dict.normalizeStored({
+            Hegel: '[Hegel](/hay-gel/)',
+            Gramsci: 'gram shee',
+        });
+        expect(stored.version).toBe(1);
+        expect(stored.rules).toHaveLength(2);
+        expect(stored.rules.map((r) => r.match).sort()).toEqual(['Gramsci', 'Hegel']);
+        expect(stored.rules.every((r) => r.enabled && r.wordBoundary)).toBe(true);
+    });
+
+    test('normalizeStored accepts versioned rules and drops invalid entries', () => {
+        const stored = Dict.normalizeStored({
+            version: 1,
+            rules: [
+                { id: 'a', match: 'SQL', replacement: 'sequel', enabled: true, caseSensitive: true, wordBoundary: true },
+                { id: 'bad', match: '', replacement: 'x' },
+                { match: 'AI', replacement: 'A I', enabled: false },
+            ],
+        });
+        expect(stored.rules).toHaveLength(2);
+        expect(stored.rules.find((r) => r.match === 'AI').enabled).toBe(false);
+        expect(stored.rules.find((r) => r.match === 'SQL').caseSensitive).toBe(true);
+    });
+
+    test('validateRule rejects empty, oversized, and control characters', () => {
+        expect(Dict.validateRule({ match: '', replacement: 'x' }).ok).toBe(false);
+        expect(Dict.validateRule({ match: 'ok', replacement: '' }).ok).toBe(false);
+        expect(Dict.validateRule({
+            match: 'x'.repeat(Dict.MAX_MATCH_LEN + 1),
+            replacement: 'y',
+        }).ok).toBe(false);
+        expect(Dict.validateRule({ match: 'hi\n', replacement: 'hello' }).ok).toBe(false);
+        expect(Dict.validateRule({ match: 'Hegel', replacement: 'hay gel' }).ok).toBe(true);
+    });
+
+    test('upsertRule rejects duplicate matches under the same case policy', () => {
+        let rules = [];
+        const first = Dict.validateRule({ match: 'SQL', replacement: 'sequel', caseSensitive: false });
+        const inserted = Dict.upsertRule(rules, first.rule);
+        expect(inserted.ok).toBe(true);
+        rules = inserted.rules;
+        const dup = Dict.validateRule({ match: 'sql', replacement: 'S Q L', caseSensitive: false });
+        const result = Dict.upsertRule(rules, dup.rule);
+        expect(result.ok).toBe(false);
+        expect(result.error).toMatch(/duplicate/i);
+    });
+
+    test('applyRules uses word boundaries, longest match first, and skips disabled rules', () => {
+        const { rules } = Dict.normalizeStored({
+            version: 1,
+            rules: [
+                { match: 'AI', replacement: 'A I', enabled: true, caseSensitive: true, wordBoundary: true },
+                { match: 'OpenAI', replacement: 'open A I', enabled: true, caseSensitive: true, wordBoundary: true },
+                { match: 'skip', replacement: 'GONE', enabled: false, caseSensitive: false, wordBoundary: true },
+            ],
+        });
+        expect(Dict.applyRules('OpenAI and AI skip me', rules)).toBe('open A I and A I skip me');
+    });
+
+    test('applyRules does not re-apply replacements (no loops)', () => {
+        const { rules } = Dict.normalizeStored({
+            version: 1,
+            rules: [
+                { match: 'a', replacement: 'aa', enabled: true, caseSensitive: false, wordBoundary: false },
+            ],
+        });
+        expect(Dict.applyRules('a', rules)).toBe('aa');
+    });
+
+    test('applyRules respects case sensitivity', () => {
+        const { rules } = Dict.normalizeStored({
+            version: 1,
+            rules: [
+                { match: 'US', replacement: 'United States', enabled: true, caseSensitive: true, wordBoundary: true },
+            ],
+        });
+        expect(Dict.applyRules('us and US', rules)).toBe('us and United States');
+    });
+
+    test('exportJson / importJson round-trip with size and conflict checks', () => {
+        const { rules } = Dict.normalizeStored({ Hegel: 'hay gel' });
+        const json = Dict.exportJson(rules);
+        const parsed = JSON.parse(json);
+        expect(parsed.version).toBe(1);
+        expect(parsed.rules).toHaveLength(1);
+
+        const imported = Dict.importJson(json);
+        expect(imported.ok).toBe(true);
+        expect(imported.rules).toHaveLength(1);
+
+        expect(Dict.importJson('{').ok).toBe(false);
+        expect(Dict.importJson('x'.repeat(Dict.MAX_IMPORT_CHARS + 1)).ok).toBe(false);
+    });
+
+    test('importJson reports duplicate conflicts inside the payload', () => {
+        const payload = JSON.stringify({
+            version: 1,
+            rules: [
+                { match: 'SQL', replacement: 'sequel', enabled: true, caseSensitive: false, wordBoundary: true },
+                { match: 'sql', replacement: 'S Q L', enabled: true, caseSensitive: false, wordBoundary: true },
+            ],
+        });
+        const result = Dict.importJson(payload);
+        expect(result.ok).toBe(false);
+        expect(result.error).toMatch(/duplicate|conflict/i);
+    });
+
+    test('backendSupportNote keeps ONNX fail-closed and never promises arbitrary G2P', () => {
+        expect(Dict.backendSupportNote('fastapi')).toMatch(/FastAPI|server/i);
+        expect(Dict.backendSupportNote('mediapipe')).toMatch(/MediaPipe/i);
+        const onnx = Dict.backendSupportNote('onnx');
+        expect(onnx).toMatch(/fails? closed|dictionary|CMUdict/i);
+        expect(onnx).not.toMatch(/arbitrary text is fully supported/i);
+    });
+
+    test('buildTestSample applies rules for preview text', () => {
+        const { rules } = Dict.normalizeStored({ Hegel: 'hay gel' });
+        expect(Dict.buildTestSample('Hegel argued that…', rules)).toBe('hay gel argued that…');
+    });
+});

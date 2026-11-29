@@ -1,0 +1,343 @@
+// User-editable pronunciation dictionary (#200).
+// Classic script for popup/overlay + CommonJS for Jest. No network I/O.
+(function () {
+    'use strict';
+
+    const SCHEMA_VERSION = 1;
+    const MAX_RULES = 200;
+    const MAX_MATCH_LEN = 80;
+    const MAX_REPLACEMENT_LEN = 200;
+    const MAX_IMPORT_CHARS = 64 * 1024;
+    /** Word characters for boundary checks (ASCII + Latin-1 supplement letters/digits). */
+    const WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u017F]/;
+
+    function newRuleId() {
+        return 'r_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    }
+
+    function isNonEmptyString(value) {
+        return typeof value === 'string' && value.length > 0;
+    }
+
+    function hasControlChars(value) {
+        for (let i = 0; i < value.length; i++) {
+            const code = value.charCodeAt(i);
+            if (code <= 0x08 || code === 0x0B || code === 0x0C ||
+                (code >= 0x0E && code <= 0x1F) || code === 0x7F) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function duplicateKey(match, caseSensitive) {
+        return caseSensitive ? `cs:${match}` : `ci:${match.toLowerCase()}`;
+    }
+
+    function coerceBool(value, fallback) {
+        return typeof value === 'boolean' ? value : fallback;
+    }
+
+    /**
+     * Validate and normalize one rule. Does not check duplicates against a list.
+     * @returns {{ ok: true, rule: object } | { ok: false, error: string }}
+     */
+    function validateRule(partial) {
+        if (!partial || typeof partial !== 'object') {
+            return { ok: false, error: 'Rule must be an object.' };
+        }
+        const rawMatch = typeof partial.match === 'string' ? partial.match : '';
+        const rawReplacement = typeof partial.replacement === 'string' ? partial.replacement : '';
+        if (hasControlChars(rawMatch) || hasControlChars(rawReplacement) ||
+            /\n|\r/.test(rawMatch) || /\n|\r/.test(rawReplacement)) {
+            return { ok: false, error: 'Control characters and newlines are not allowed.' };
+        }
+        const match = rawMatch.trim();
+        const replacement = rawReplacement.trim();
+        if (!match) return { ok: false, error: 'Match text is required.' };
+        if (!replacement) return { ok: false, error: 'Replacement text is required.' };
+        if (match.length > MAX_MATCH_LEN) {
+            return { ok: false, error: `Match text exceeds ${MAX_MATCH_LEN} characters.` };
+        }
+        if (replacement.length > MAX_REPLACEMENT_LEN) {
+            return { ok: false, error: `Replacement exceeds ${MAX_REPLACEMENT_LEN} characters.` };
+        }
+        const rule = {
+            id: isNonEmptyString(partial.id) ? partial.id : newRuleId(),
+            match,
+            replacement,
+            enabled: coerceBool(partial.enabled, true),
+            caseSensitive: coerceBool(partial.caseSensitive, false),
+            wordBoundary: coerceBool(partial.wordBoundary, true),
+        };
+        return { ok: true, rule };
+    }
+
+    function rulesFromLegacyMap(map) {
+        const rules = [];
+        for (const [match, replacement] of Object.entries(map)) {
+            if (match === 'version' || match === 'rules') continue;
+            const result = validateRule({
+                match,
+                replacement: typeof replacement === 'string' ? replacement : '',
+                enabled: true,
+                caseSensitive: false,
+                wordBoundary: true,
+            });
+            if (result.ok) rules.push(result.rule);
+        }
+        return rules;
+    }
+
+    /**
+     * Normalize sync-storage customPronunciations (legacy map or versioned object).
+     * Invalid entries are dropped; never throws.
+     */
+    function normalizeStored(raw) {
+        let rules = [];
+        if (Array.isArray(raw)) {
+            rules = raw;
+        } else if (raw && typeof raw === 'object' && Array.isArray(raw.rules)) {
+            rules = raw.rules;
+        } else if (raw && typeof raw === 'object') {
+            rules = rulesFromLegacyMap(raw);
+        }
+
+        const out = [];
+        const seen = new Set();
+        for (const entry of rules) {
+            if (out.length >= MAX_RULES) break;
+            const result = validateRule(entry);
+            if (!result.ok) continue;
+            const key = duplicateKey(result.rule.match, result.rule.caseSensitive);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(result.rule);
+        }
+        return { version: SCHEMA_VERSION, rules: out };
+    }
+
+    function serializeForStorage(rules) {
+        const normalized = normalizeStored({ version: SCHEMA_VERSION, rules: rules || [] });
+        return normalized;
+    }
+
+    /**
+     * Insert or update by id. Rejects duplicate match keys for a different id.
+     * @returns {{ ok: true, rules: object[] } | { ok: false, error: string, rules: object[] }}
+     */
+    function upsertRule(rules, rule) {
+        const list = Array.isArray(rules) ? rules.slice() : [];
+        const validated = validateRule(rule);
+        if (!validated.ok) return { ok: false, error: validated.error, rules: list };
+
+        const next = validated.rule;
+        const key = duplicateKey(next.match, next.caseSensitive);
+        const existingIdx = list.findIndex((r) => r.id === next.id);
+
+        for (let i = 0; i < list.length; i++) {
+            if (existingIdx === i) continue;
+            if (duplicateKey(list[i].match, list[i].caseSensitive) === key) {
+                return {
+                    ok: false,
+                    error: `Duplicate match for "${next.match}".`,
+                    rules: list,
+                };
+            }
+        }
+
+        if (existingIdx >= 0) {
+            list[existingIdx] = next;
+        } else {
+            if (list.length >= MAX_RULES) {
+                return {
+                    ok: false,
+                    error: `At most ${MAX_RULES} pronunciation rules are allowed.`,
+                    rules: list,
+                };
+            }
+            list.push(next);
+        }
+        return { ok: true, rules: list };
+    }
+
+    function removeRule(rules, id) {
+        return (Array.isArray(rules) ? rules : []).filter((r) => r.id !== id);
+    }
+
+    function isWordChar(ch) {
+        return typeof ch === 'string' && WORD_CHAR_RE.test(ch);
+    }
+
+    function matchesAt(text, index, match, caseSensitive) {
+        const slice = text.slice(index, index + match.length);
+        if (caseSensitive) return slice === match;
+        return slice.toLowerCase() === match.toLowerCase();
+    }
+
+    function respectsBoundary(text, index, length, wordBoundary) {
+        if (!wordBoundary) return true;
+        const before = index === 0 ? '' : text[index - 1];
+        const after = index + length >= text.length ? '' : text[index + length];
+        if (before && isWordChar(before)) return false;
+        if (after && isWordChar(after)) return false;
+        return true;
+    }
+
+    /**
+     * Apply enabled rules in one left-to-right pass.
+     * At each index, the longest matching rule wins (deterministic precedence).
+     * Replacements are copied as-is and are not scanned again (no loops).
+     */
+    function applyRules(text, rules) {
+        if (typeof text !== 'string' || !text) return text || '';
+        const enabled = (Array.isArray(rules) ? rules : [])
+            .filter((r) => r && r.enabled && isNonEmptyString(r.match) && isNonEmptyString(r.replacement))
+            .slice()
+            .sort((a, b) => b.match.length - a.match.length || a.match.localeCompare(b.match));
+
+        if (enabled.length === 0) return text;
+
+        let out = '';
+        let i = 0;
+        while (i < text.length) {
+            let hit = null;
+            for (const rule of enabled) {
+                if (i + rule.match.length > text.length) continue;
+                if (!matchesAt(text, i, rule.match, rule.caseSensitive)) continue;
+                if (!respectsBoundary(text, i, rule.match.length, rule.wordBoundary !== false)) continue;
+                hit = rule;
+                break; // already longest-first
+            }
+            if (hit) {
+                out += hit.replacement;
+                i += hit.match.length;
+            } else {
+                out += text[i];
+                i += 1;
+            }
+        }
+        return out;
+    }
+
+    function buildTestSample(sampleText, rules) {
+        return applyRules(sampleText, rules);
+    }
+
+    function exportJson(rules) {
+        const payload = serializeForStorage(rules);
+        return JSON.stringify(payload, null, 2);
+    }
+
+    /**
+     * Parse and validate an import payload.
+     * @returns {{ ok: true, rules: object[] } | { ok: false, error: string }}
+     */
+    function importJson(text) {
+        if (typeof text !== 'string') {
+            return { ok: false, error: 'Import must be a JSON string.' };
+        }
+        if (text.length > MAX_IMPORT_CHARS) {
+            return { ok: false, error: `Import exceeds ${MAX_IMPORT_CHARS} characters.` };
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(text);
+        } catch {
+            return { ok: false, error: 'Invalid JSON.' };
+        }
+
+        const candidates = Array.isArray(parsed)
+            ? parsed
+            : (parsed && typeof parsed === 'object' && Array.isArray(parsed.rules) ? parsed.rules : null);
+
+        if (!candidates) {
+            // Legacy flat map export
+            if (parsed && typeof parsed === 'object') {
+                const legacy = rulesFromLegacyMap(parsed);
+                if (legacy.length === 0) {
+                    return { ok: false, error: 'No pronunciation rules found in import.' };
+                }
+                return finalizeImport(legacy);
+            }
+            return { ok: false, error: 'Import must include a rules array.' };
+        }
+
+        return finalizeImport(candidates);
+    }
+
+    function finalizeImport(candidates) {
+        const out = [];
+        const seen = new Set();
+        for (const entry of candidates) {
+            if (out.length >= MAX_RULES) {
+                return { ok: false, error: `Import exceeds the ${MAX_RULES}-rule limit.` };
+            }
+            const result = validateRule(entry);
+            if (!result.ok) {
+                return { ok: false, error: result.error };
+            }
+            const key = duplicateKey(result.rule.match, result.rule.caseSensitive);
+            if (seen.has(key)) {
+                return {
+                    ok: false,
+                    error: `Duplicate/conflict for match "${result.rule.match}".`,
+                };
+            }
+            seen.add(key);
+            out.push(result.rule);
+        }
+        if (out.length === 0) {
+            return { ok: false, error: 'No pronunciation rules found in import.' };
+        }
+        return { ok: true, rules: out };
+    }
+
+    /**
+     * Honest backend notes for the popup Test / disclosure row.
+     * ONNX stays dictionary-gated; never claim arbitrary replacements work.
+     */
+    function backendSupportNote(backend) {
+        if (backend === 'onnx') {
+            return 'ONNX: replacements must be words the optional CMUdict download can pronounce. ' +
+                'Unsupported or OOV text fails closed — there is no silent FastAPI fallback.';
+        }
+        if (backend === 'mediapipe') {
+            return 'MediaPipe: free-text replacements are spoken on-device. ' +
+                'Optional FastAPI phoneme markup like [word](/ipa/) is not a MediaPipe feature.';
+        }
+        return 'Kokoro server (FastAPI): free-text replacements and optional [word](/phonemes/) markup ' +
+            'are sent only to your configured endpoint. Local backends never receive this text.';
+    }
+
+    /** Filter rules by a case-insensitive substring of match or replacement. */
+    function filterRules(rules, query) {
+        const list = Array.isArray(rules) ? rules : [];
+        const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+        if (!q) return list.slice();
+        return list.filter((r) =>
+            r.match.toLowerCase().includes(q) || r.replacement.toLowerCase().includes(q));
+    }
+
+    const api = Object.freeze({
+        SCHEMA_VERSION,
+        MAX_RULES,
+        MAX_MATCH_LEN,
+        MAX_REPLACEMENT_LEN,
+        MAX_IMPORT_CHARS,
+        validateRule,
+        normalizeStored,
+        serializeForStorage,
+        upsertRule,
+        removeRule,
+        applyRules,
+        buildTestSample,
+        exportJson,
+        importJson,
+        backendSupportNote,
+        filterRules,
+    });
+
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    globalThis.KokoroPronunciationDictionary = api;
+})();
