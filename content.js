@@ -628,8 +628,12 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         : (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
     let scrollTextIndex = null;
     let scrollTextObserver = null;
+    /** Active spoken highlight provenance for mutation revalidation (#199). */
+    let activePageHighlight = null;
+    let highlightMutationRaf = 0;
 
     function clearPageSpokenHighlight() {
+        activePageHighlight = null;
         if (highlightApi?.clearSpokenHighlight) {
             highlightApi.clearSpokenHighlight(document);
         }
@@ -665,6 +669,11 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             return;
         }
         highlightApi.applySpokenHighlight(document, range);
+        activePageHighlight = {
+            sourceText,
+            blockText,
+            element: match.element,
+        };
     }
 
     function isExtensionOwnedDomMutation(record) {
@@ -688,13 +697,65 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         });
     }
 
+    function mutationTouchesNode(record, node) {
+        if (!node) return true;
+        if (!node.isConnected) return true;
+        const target = record.target.nodeType === Node.ELEMENT_NODE
+            ? record.target : record.target.parentElement;
+        if (!target) return true;
+        if (node === target || node.contains(target) || target.contains(node)) {
+            return true;
+        }
+        return [...record.addedNodes, ...record.removedNodes].some((changed) => {
+            if (changed.nodeType !== Node.ELEMENT_NODE &&
+                changed.nodeType !== Node.TEXT_NODE) {
+                return false;
+            }
+            const el = changed.nodeType === Node.ELEMENT_NODE
+                ? changed : changed.parentElement;
+            if (!el) return false;
+            return node === el || node.contains(el) || el.contains(node);
+        });
+    }
+
+    function scheduleHighlightRevalidation() {
+        if (!activePageHighlight || highlightMutationRaf) return;
+        const view = document.defaultView;
+        if (!view?.requestAnimationFrame) {
+            const ctx = activePageHighlight;
+            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+            return;
+        }
+        highlightMutationRaf = view.requestAnimationFrame(() => {
+            highlightMutationRaf = 0;
+            const ctx = activePageHighlight;
+            if (!ctx) return;
+            if (!ctx.element?.isConnected) {
+                clearPageSpokenHighlight();
+                return;
+            }
+            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+        });
+    }
+
+    function handleSourceDomMutations(records) {
+        const relevant = records.filter((record) =>
+            !isExtensionOwnedDomMutation(record));
+        if (!relevant.length) return;
+        scrollTextIndex = null;
+        if (!activePageHighlight) return;
+        if (!activePageHighlight.element?.isConnected ||
+            relevant.some((record) =>
+                mutationTouchesNode(record, activePageHighlight.element))) {
+            scheduleHighlightRevalidation();
+        }
+        // Unrelated widget/clock mutations leave the current paint alone.
+    }
+
     function pageScrollTextIndex() {
         if (!scrollTextObserver) {
-            scrollTextObserver = new MutationObserver(records => {
-                if (records.some(record => !isExtensionOwnedDomMutation(record))) {
-                    scrollTextIndex = null;
-                    clearPageSpokenHighlight();
-                }
+            scrollTextObserver = new MutationObserver((records) => {
+                handleSourceDomMutations(records);
             });
             scrollTextObserver.observe(document.body, {
                 childList: true, characterData: true, subtree: true,
@@ -704,10 +765,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         // MutationObserver callbacks are asynchronous. A message may arrive
         // before their delivery, so account for changes already queued.
         const pending = scrollTextObserver.takeRecords();
-        if (pending.some(record => !isExtensionOwnedDomMutation(record))) {
-            scrollTextIndex = null;
-            clearPageSpokenHighlight();
-        }
+        if (pending.length) handleSourceDomMutations(pending);
 
         if (!scrollTextIndex) {
             scrollTextIndex = [...document.querySelectorAll(scrollTextSelector)]

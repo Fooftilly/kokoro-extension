@@ -11,6 +11,8 @@ const {
     findUniqueTextEntry,
     findSentenceRangeInElement,
     cssHighlightApiAvailable,
+    intersectClientRects,
+    clipClientRectsToVisible,
     applySpokenHighlight,
     clearSpokenHighlight,
 } = require('../page-spoken-highlight.js');
@@ -183,6 +185,44 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBeNull();
         // CSS delete only when we registered a Highlight entry.
         expect(del).not.toHaveBeenCalled();
+    });
+
+    test('clipClientRectsToVisible intersects overflow ancestors and viewport', () => {
+        document.body.innerHTML = `
+            <div id="panel" style="overflow:auto; width:100px; height:40px;">
+              <p id="p">Clipped spoken sentence.</p>
+            </div>`;
+        const panel = document.getElementById('panel');
+        const p = document.getElementById('p');
+        panel.getBoundingClientRect = () => ({
+            top: 100, left: 10, bottom: 140, right: 110,
+            width: 100, height: 40, toJSON() { return this; },
+        });
+        const range = findSentenceRangeInElement(p, 'Clipped spoken sentence.');
+        Object.defineProperty(document.defaultView, 'innerWidth', {
+            configurable: true, value: 800,
+        });
+        Object.defineProperty(document.defaultView, 'innerHeight', {
+            configurable: true, value: 600,
+        });
+        // Fully outside the overflow panel → suppressed.
+        expect(clipClientRectsToVisible(document, range, [{
+            top: 200, left: 20, bottom: 220, right: 80,
+            width: 60, height: 20, toJSON() { return this; },
+        }])).toEqual([]);
+        // Partially visible inside panel → clipped to intersection.
+        const partial = clipClientRectsToVisible(document, range, [{
+            top: 90, left: 20, bottom: 130, right: 80,
+            width: 60, height: 40, toJSON() { return this; },
+        }]);
+        expect(partial).toHaveLength(1);
+        expect(partial[0]).toEqual(expect.objectContaining({
+            top: 100, left: 20, bottom: 130, right: 80,
+        }));
+        expect(intersectClientRects(
+            { top: 0, left: 0, bottom: 10, right: 10 },
+            { top: 20, left: 20, bottom: 30, right: 30 },
+        )).toBeNull();
     });
 
     test('rect-overlay recomputes fixed positions on scroll', () => {

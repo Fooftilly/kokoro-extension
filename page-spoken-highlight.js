@@ -216,11 +216,73 @@
         void doc;
     }
 
+    function intersectClientRects(a, b) {
+        if (!a || !b) return null;
+        const top = Math.max(a.top, b.top);
+        const left = Math.max(a.left, b.left);
+        const bottom = Math.min(a.bottom, b.bottom);
+        const right = Math.min(a.right, b.right);
+        if (!(bottom > top) || !(right > left)) return null;
+        return {
+            top, left, bottom, right,
+            width: right - left,
+            height: bottom - top,
+        };
+    }
+
+    function overflowClipsAxis(value) {
+        return /^(auto|scroll|hidden|clip)$/.test(String(value || ''));
+    }
+
+    /**
+     * Visible client area for painting: viewport ∩ overflow-clipping ancestors.
+     * Returns null when the range is fully clipped out.
+     */
+    function visibleClipForRange(doc, range) {
+        const view = doc?.defaultView;
+        if (!view) return null;
+        let clip = {
+            top: 0,
+            left: 0,
+            right: view.innerWidth || 0,
+            bottom: view.innerHeight || 0,
+            width: view.innerWidth || 0,
+            height: view.innerHeight || 0,
+        };
+        let node = range.commonAncestorContainer;
+        if (node && node.nodeType !== Node.ELEMENT_NODE) {
+            node = node.parentElement;
+        }
+        while (node && node !== doc.documentElement) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                const style = view.getComputedStyle?.(node);
+                if (style && (overflowClipsAxis(style.overflowX) ||
+                    overflowClipsAxis(style.overflowY) ||
+                    overflowClipsAxis(style.overflow))) {
+                    const next = intersectClientRects(clip, node.getBoundingClientRect());
+                    if (!next) return null;
+                    clip = next;
+                }
+            }
+            node = node.parentElement;
+        }
+        return clip;
+    }
+
+    function clipClientRectsToVisible(doc, range, rects) {
+        const clip = visibleClipForRange(doc, range);
+        if (!clip) return [];
+        return (rects || [])
+            .map((rect) => intersectClientRects(rect, clip))
+            .filter((rect) => rect && rect.width > 0 && rect.height > 0);
+    }
+
     function paintRectOverlay(doc, range, options = {}) {
         const rects = typeof range.getClientRects === 'function'
             ? Array.from(range.getClientRects())
             : [];
-        const usable = rects.filter((r) => r && r.width > 0 && r.height > 0);
+        const usable = clipClientRectsToVisible(
+            doc, range, rects.filter((r) => r && r.width > 0 && r.height > 0));
         if (!usable.length) {
             if (!options.reuseOwned) {
                 clearSpokenHighlight(doc, activeGlobals || globalThis);
@@ -251,7 +313,7 @@
         }
         layer.textContent = '';
 
-        // Fixed + client rects: nested scroll / resize handled via listeners.
+        // Fixed + visible client rects: nested scroll / resize handled via listeners.
         for (const rect of usable) {
             const span = doc.createElement('span');
             span.style.top = rect.top + 'px';
@@ -298,6 +360,9 @@
         findUniqueTextEntry,
         findSentenceRangeInElement,
         cssHighlightApiAvailable,
+        intersectClientRects,
+        visibleClipForRange,
+        clipClientRectsToVisible,
         applySpokenHighlight,
         clearSpokenHighlight,
     };

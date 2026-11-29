@@ -350,6 +350,45 @@ describe('content.js parseArticle', () => {
         }
     });
 
+    test('highlight-on-page keeps paint across unrelated DOM text mutations', async () => {
+        document.body.innerHTML = `
+            <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>
+            <p id="target">Stable spoken sentence here.</p>
+            <div id="clock">12:00</div>`;
+        const iframe = document.getElementById('kokoro-player-frame');
+        iframe.src = browser.runtime.getURL('overlay.html');
+        const originalRects = Range.prototype.getClientRects;
+        Range.prototype.getClientRects = function getClientRects() {
+            return [{
+                top: 10, left: 20, width: 80, height: 12,
+                bottom: 22, right: 100, toJSON() { return this; },
+            }];
+        };
+        const raf = [];
+        const view = document.defaultView;
+        const originalRaf = view.requestAnimationFrame;
+        view.requestAnimationFrame = (cb) => {
+            raf.push(cb);
+            return raf.length;
+        };
+        try {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'Stable spoken sentence here.',
+                blockText: 'Stable spoken sentence here.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            document.getElementById('clock').textContent = '12:01';
+            await Promise.resolve();
+            // Unrelated mutation must not clear the current sentence paint.
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            expect(raf.length).toBe(0);
+        } finally {
+            Range.prototype.getClientRects = originalRects;
+            view.requestAnimationFrame = originalRaf;
+        }
+    });
+
     test('highlight-on-page clears when original block context is gone', () => {
         document.body.innerHTML = `
             <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>
