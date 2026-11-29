@@ -231,71 +231,77 @@ describe('audio-export scopes and bounds (#197)', () => {
             .toContain('&lt;tag&gt;');
     });
 
-    test('flattenDocumentExportSentences stops when sentence budget is exceeded', () => {
-        const segmenter = { segment: (text) => [{ segment: text, index: 0, input: text }] };
-        const processContent = jest.fn((blocks) => {
-            if (blocks[0]?.content === 'first') {
-                return {
-                    sentences: Array.from(
-                        { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
-                        (_, i) => ({ text: 'Sentence ' + i + '.' }),
-                    ),
-                };
-            }
-            return { sentences: [{ text: 'Should not flatten.' }] };
-        });
-        expectSentenceBudgetOverflow({
+    test.each([
+        {
+            name: 'stops when the first chapter alone would exceed the sentence budget',
+            segmenter: { segment: (text) => [{ segment: text, index: 0, input: text }] },
+            processContent: jest.fn((blocks) => {
+                if (blocks[0]?.content === 'first') {
+                    return {
+                        sentences: Array.from(
+                            { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
+                            (_, i) => ({ text: 'Sentence ' + i + '.' }),
+                        ),
+                    };
+                }
+                return { sentences: [{ text: 'Should not flatten.' }] };
+            }),
             chapters: [
                 { text: 'first' },
                 { text: 'overflow' },
             ],
-            processContent,
-            segmenter,
             expectedCalls: [['first']],
-        });
-    });
-
-    test('flattenDocumentExportSentences stops before processing later blocks once the remaining sentence budget is exhausted', () => {
-        const segmenter = { segment: (text) => [{ segment: text, index: 0, input: text }] };
-        const processContent = jest.fn((blocks) => {
-            const text = blocks.map((block) => block.content).join(' ');
-            if (text === 'A.') {
-                return {
-                    sentences: Array.from(
-                        { length: EXPORT_LIMITS.MAX_SENTENCES },
-                        () => ({ text: 'A.' }),
-                    ),
-                };
-            }
-            return { sentences: [{ text }] };
-        });
-        expectSentenceBudgetOverflow({
+        },
+        {
+            name: 'stops before processing later blocks once the remaining budget is exhausted',
+            segmenter: { segment: (text) => [{ segment: text, index: 0, input: text }] },
+            processContent: jest.fn((blocks) => {
+                const text = blocks.map((block) => block.content).join(' ');
+                if (text === 'A.') {
+                    return {
+                        sentences: Array.from(
+                            { length: EXPORT_LIMITS.MAX_SENTENCES },
+                            () => ({ text: 'A.' }),
+                        ),
+                    };
+                }
+                return { sentences: [{ text }] };
+            }),
             chapters: [{
                 blocks: [
                     { type: 'text', content: 'A.', html: 'A.' },
                     { type: 'text', content: 'B.', html: 'B.' },
                 ],
             }],
-            processContent,
-            segmenter,
             expectedCalls: [['A.']],
-        });
-    });
-
-    test('flattenDocumentExportSentences rejects a single block that would exceed the remaining sentence budget', () => {
-        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-        const blockText = Array.from(
-            { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
-            (_, index) => 'Sentence ' + index + '.',
-        ).join(' ');
-        const processContent = jest.fn(() => ({ sentences: [] }));
-        expectSentenceBudgetOverflow({
+        },
+        {
+            name: 'rejects a single block that would exceed the remaining sentence budget',
+            segmenter: new Intl.Segmenter('en', { granularity: 'sentence' }),
+            processContent: jest.fn(() => ({ sentences: [] })),
             chapters: [{
-                blocks: [{ type: 'text', content: blockText, html: blockText }],
+                blocks: [(() => {
+                    const overflowText = Array.from(
+                        { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
+                        (_, index) => 'Sentence ' + index + '.',
+                    ).join(' ');
+                    return {
+                        type: 'text',
+                        content: overflowText,
+                        html: overflowText,
+                    };
+                })()],
             }],
+            expectedCalls: [],
+        },
+    ])('flattenDocumentExportSentences $name', ({
+        segmenter, processContent, chapters, expectedCalls,
+    }) => {
+        expectSentenceBudgetOverflow({
+            chapters,
             processContent,
             segmenter,
-            expectedCalls: [],
+            expectedCalls,
         });
     });
 
