@@ -328,6 +328,37 @@ describe('page-spoken-highlight helpers (#199)', () => {
         });
     });
 
+    test('rect-overlay recomputes when ResizeObserver fires without scroll', () => {
+        document.body.innerHTML = '<p id="p">Resize spoken sentence.</p>';
+        const moving = stubMovingRange(
+            document.getElementById('p'), 'Resize spoken sentence.', 40);
+        let observerCb = null;
+        const view = document.defaultView;
+        const OriginalRO = view.ResizeObserver;
+        view.ResizeObserver = class MockResizeObserver {
+            constructor(cb) { observerCb = cb; }
+            observe() { /* tracked via observerCb */ }
+            disconnect() { observerCb = null; }
+        };
+        try {
+            withMockRaf((rafCallbacks) => {
+                applySpokenHighlight(document, moving.range, {
+                    Highlight: undefined, CSS: {},
+                });
+                const layer = document.getElementById(HIGHLIGHT_LAYER_ID);
+                expect(layer.children[0].style.top).toBe('40px');
+                expect(typeof observerCb).toBe('function');
+                moving.setTop(22);
+                observerCb([]);
+                expect(rafCallbacks.length).toBe(1);
+                rafCallbacks[0]();
+                expect(layer.children[0].style.top).toBe('22px');
+            });
+        } finally {
+            view.ResizeObserver = OriginalRO;
+        }
+    });
+
     test('refreshSpokenHighlightGeometry repaints without a new apply call', () => {
         document.body.innerHTML = '<p id="p">Geometry refresh spoken sentence.</p>';
         const moving = stubMovingRange(

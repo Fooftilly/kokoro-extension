@@ -723,6 +723,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         const view = document.defaultView;
         if (!view?.requestAnimationFrame) {
             const ctx = activePageHighlight;
+            // Rematch even when the prior element was replaced (SPA re-render);
+            // applyPageSpokenHighlight fail-closes when no unique match remains.
             applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
             return;
         }
@@ -730,10 +732,6 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             highlightMutationRaf = 0;
             const ctx = activePageHighlight;
             if (!ctx) return;
-            if (!ctx.element?.isConnected) {
-                clearPageSpokenHighlight();
-                return;
-            }
             applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
         });
     }
@@ -762,7 +760,13 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                 handleSourceDomMutations(records);
             });
             scrollTextObserver.observe(document.body, {
-                childList: true, characterData: true, subtree: true,
+                childList: true,
+                characterData: true,
+                // Accordion/tab hide/show and style reflow can move spoken text
+                // without childList/characterData churn (#199).
+                attributes: true,
+                attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],
+                subtree: true,
             });
         }
 

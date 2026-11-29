@@ -21,6 +21,7 @@
     let activeMode = 'none';
     let layoutListenersBound = false;
     let layoutRaf = 0;
+    let layoutResizeObserver = null;
 
     function normalizePageText(value) {
         return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
@@ -154,6 +155,10 @@
     }
 
     function unbindLayoutListeners() {
+        if (layoutResizeObserver) {
+            try { layoutResizeObserver.disconnect(); } catch { /* ignore */ }
+            layoutResizeObserver = null;
+        }
         if (!layoutListenersBound || !activeDoc?.defaultView) {
             layoutListenersBound = false;
             return;
@@ -174,6 +179,17 @@
         // Capture phase catches nested scroll containers.
         view.addEventListener('scroll', scheduleRectRepaint, true);
         view.addEventListener('resize', scheduleRectRepaint, true);
+        // Late image/font loads shift layout without scroll/resize/DOM text churn.
+        if (typeof view.ResizeObserver === 'function') {
+            try {
+                layoutResizeObserver = new view.ResizeObserver(() => {
+                    scheduleRectRepaint();
+                });
+                layoutResizeObserver.observe(doc.documentElement);
+            } catch {
+                layoutResizeObserver = null;
+            }
+        }
         layoutListenersBound = true;
     }
 

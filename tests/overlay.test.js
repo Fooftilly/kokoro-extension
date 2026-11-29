@@ -469,6 +469,7 @@ describe('overlay.js logic', () => {
             data?.action === 'KOKORO_SCROLL_TO_BLOCK')).toBe(false);
         await new Promise(resolve => setTimeout(resolve, 0));
         window.parent.postMessage.mockClear();
+        mediaPaused = false;
         document.getElementById('audio').dispatchEvent(new Event('play'));
         expect(window.parent.postMessage).toHaveBeenCalledWith({
             action: 'KOKORO_HIGHLIGHT_ON_PAGE',
@@ -479,6 +480,33 @@ describe('overlay.js logic', () => {
         listener({ highlightOnPage: { oldValue: true, newValue: false } }, 'local');
         expect(window.parent.postMessage).toHaveBeenCalledWith({
             action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+    });
+
+    test('Highlight on page does not paint while media is still paused during fetch', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const listener = browser.storage.onChanged.addListener.mock.calls.at(-1)[0];
+        let mediaPaused = true;
+        Object.defineProperty(document.getElementById('audio'), 'paused', {
+            configurable: true, get: () => mediaPaused,
+        });
+        // isPaused false after a prior play intent, but audio has not started yet.
+        document.getElementById('audio').dispatchEvent(new Event('play'));
+        mediaPaused = true;
+        window.parent.postMessage.mockClear();
+        listener({ highlightOnPage: { oldValue: false, newValue: true } }, 'local');
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_HIGHLIGHT_ON_PAGE')).toBe(false);
+        window.parent.postMessage.mockClear();
+        mediaPaused = false;
+        document.getElementById('audio').dispatchEvent(new Event('play'));
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+            text: 'Original 5 kg.',
+            blockText: 'Original 5 kg. Context.',
         }, '*');
     });
 

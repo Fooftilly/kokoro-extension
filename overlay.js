@@ -112,7 +112,9 @@ function clearOriginPageHighlight() {
 
 function syncOriginPageHighlight() {
     if (!onOriginWebpage()) return;
-    if (!window.kokoroHighlightOnPage || isPaused) {
+    // Gate on actual media playback, not only isPaused: enabling the setting
+    // during in-flight getAudio must not paint before audio starts (#199).
+    if (!window.kokoroHighlightOnPage || isPaused || audioEl.paused) {
         clearOriginPageHighlight();
         return;
     }

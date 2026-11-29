@@ -350,6 +350,48 @@ describe('content.js parseArticle', () => {
         }
     });
 
+    test('highlight-on-page rematches when the spoken element is replaced', async () => {
+        document.body.innerHTML = `
+            <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>
+            <div id="root"><p id="target">SPA spoken sentence stays.</p></div>`;
+        const iframe = document.getElementById('kokoro-player-frame');
+        iframe.src = browser.runtime.getURL('overlay.html');
+        const originalRects = Range.prototype.getClientRects;
+        Range.prototype.getClientRects = function getClientRects() {
+            return [{
+                top: 10, left: 20, width: 80, height: 12,
+                bottom: 22, right: 100, toJSON() { return this; },
+            }];
+        };
+        const raf = [];
+        const view = document.defaultView;
+        const originalRaf = view.requestAnimationFrame;
+        view.requestAnimationFrame = (cb) => {
+            raf.push(cb);
+            return raf.length;
+        };
+        try {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'SPA spoken sentence stays.',
+                blockText: 'SPA spoken sentence stays.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            // SPA re-render replaces the paragraph with an equivalent node.
+            document.getElementById('root').innerHTML =
+                '<p id="target2">SPA spoken sentence stays.</p>';
+            await Promise.resolve();
+            expect(raf.length).toBe(1);
+            raf[0]();
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            expect(document.getElementById('target2').textContent)
+                .toBe('SPA spoken sentence stays.');
+        } finally {
+            Range.prototype.getClientRects = originalRects;
+            view.requestAnimationFrame = originalRaf;
+        }
+    });
+
     test('highlight-on-page keeps paint across unrelated DOM text mutations', async () => {
         document.body.innerHTML = `
             <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>
@@ -380,10 +422,11 @@ describe('content.js parseArticle', () => {
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
             document.getElementById('clock').textContent = '12:01';
             await Promise.resolve();
-            // Unrelated mutation must not clear/rematch — only geometry refresh.
+            // Unrelated mutation must not clear/rematch — only geometry refresh
+            // (ResizeObserver may also schedule a coalesced layout raf).
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
-            expect(raf.length).toBe(1);
-            raf[0]();
+            expect(raf.length).toBeGreaterThanOrEqual(1);
+            raf.forEach((cb) => cb());
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
             expect(document.getElementById('target').textContent)
                 .toBe('Stable spoken sentence here.');
