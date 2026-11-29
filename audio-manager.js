@@ -449,11 +449,18 @@ export class AudioManager {
                         throw new DOMException('Local generation cancelled', 'AbortError');
                     }
                 }
+                // Mark the request only when it actually reaches the official
+                // engine, not while waiting behind prior queued work. Recheck
+                // after the hook (outside its try/catch) so an aborting hook
+                // cannot start cancelled inference on the shared lane.
+                try {
+                    onSynthesisStart();
+                } catch (_) { /* diagnostic */ }
+                if (generation !== this.generation || isStale()) {
+                    throw new DOMException('Local generation cancelled', 'AbortError');
+                }
                 let result;
                 try {
-                    // Mark the request only when it actually reaches the official
-                    // engine, not while waiting behind prior queued work.
-                    onSynthesisStart();
                     result = await this.localProvider.synthesize(text, synthesisOptions);
                 } catch (error) {
                     // A best-effort cancel() may make the SDK throw its own error.
@@ -487,7 +494,12 @@ export class AudioManager {
         if (entry) entry.remoteRequestId = requestId;
         // A server prefetch that already reached the background request is
         // useful if its sentence becomes active. Avoid issuing it twice.
-        onRequestStart();
+        try {
+            onRequestStart();
+        } catch (_) { /* diagnostic */ }
+        if (entry?.evicted) {
+            throw new DOMException('Audio request cancelled', 'AbortError');
+        }
         try {
             const result = await browser.runtime.sendMessage({
                 action: 'FETCH_TTS_AUDIO',
@@ -567,7 +579,10 @@ export class AudioManager {
                 entry._exportOnStart = onSynthesisStart;
             }
             const generation = this.generation;
-            const promise = this.fetchAudio(text, generation, entry, settings);
+            // Prefer an explicit override, else the loaded session snapshot —
+            // never re-read shared storage for export when a snapshot exists.
+            const promise = this.fetchAudio(
+                text, generation, entry, settings || this.defaultSettings);
             entry.promise = promise;
             const url = await promise;
             entry.pending = false;

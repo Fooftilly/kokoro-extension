@@ -1896,6 +1896,15 @@ describe('EPUB file read/parse lifecycle', () => {
         ]);
         expect(responses[0].chapters[0].blocks.map(b => b.content).join(' '))
             .toContain('Preface hello.');
+        // Text-only export: no original markup / data-URI HTML payloads.
+        expect(responses[0].chapters[0].blocks.every(b =>
+            typeof b.html === 'string' &&
+            !b.html.includes('<img') &&
+            b.html === b.content
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;'))).toBe(true);
         expect(book.archive.createUrl).not.toHaveBeenCalled();
 
         const bytes = new (require('util').TextEncoder)().encode('Plain text book.');
@@ -1908,6 +1917,113 @@ describe('EPUB file read/parse lifecycle', () => {
             .map(([value]) => value)
             .find(value => value.pendingTitle === 'plain.txt');
         expect(textWrite.pendingDocumentExportAvailable).toBe(true);
+    });
+
+    test('document export strips large non-speech markup from chapter blocks', async () => {
+        const huge = 'data:image/png;base64,' + 'A'.repeat(50_000);
+        const sections = [{
+            href: 'ch1.xhtml', url: 'ch1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p>Hi<img src="' + huge + '"></p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = {
+            ready: Promise.resolve(),
+            open: jest.fn(async () => {}),
+            destroy: jest.fn(),
+            navigation: { toc: [{ label: 'One', href: 'ch1.xhtml' }] },
+            spine: {
+                length: 1,
+                get: jest.fn(id => typeof id === 'number'
+                    ? sections[id] : sections.find(s => s.href === id)),
+            },
+            load: jest.fn(),
+            archive: { createUrl: jest.fn(async src => 'blob:' + src), urlCache: {} },
+            sections,
+        };
+        books.push(book);
+        selectFile('markup.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        // Playback may resolve images; reset before measuring export work.
+        book.archive.createUrl.mockClear();
+        const frame = document.getElementById('playerFrame');
+        const responses = [];
+        frame.contentWindow.postMessage.mockImplementation((message) => {
+            if (message?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE') {
+                responses.push(message);
+            }
+        });
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId: 'markup-1',
+                revision,
+            },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < 40 && responses.length === 0; i++) await tick();
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(true);
+        const payload = JSON.stringify(responses[0].chapters);
+        expect(payload.length).toBeLessThan(500);
+        expect(responses[0].chapters[0].blocks[0].content).toBe('Hi');
+        expect(responses[0].chapters[0].blocks[0].html).toBe('Hi');
+        expect(book.archive.createUrl).not.toHaveBeenCalled();
+    });
+
+    test('document export enforces chapter cap including Front matter', async () => {
+        const names = Array.from({ length: 100 }, (_, i) => 'c' + i + '.xhtml');
+        names.unshift('preface.xhtml');
+        const sections = names.map((href, index) => ({
+            href, url: href, index,
+            load: jest.fn(async () => documentWithText('Body ' + href)),
+            unload: jest.fn(),
+        }));
+        const book = {
+            ready: Promise.resolve(),
+            open: jest.fn(async () => {}),
+            destroy: jest.fn(),
+            navigation: {
+                toc: names.slice(1).map((href, i) => ({
+                    label: 'Chapter ' + (i + 1), href,
+                })),
+            },
+            spine: {
+                length: names.length,
+                get: jest.fn(id => typeof id === 'number'
+                    ? sections[id] : sections.find(s => s.href === id)),
+            },
+            load: jest.fn(),
+            archive: { createUrl: jest.fn(async src => 'blob:' + src), urlCache: {} },
+            sections,
+        };
+        books.push(book);
+        selectFile('capped.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        const frame = document.getElementById('playerFrame');
+        const responses = [];
+        frame.contentWindow.postMessage.mockImplementation((message) => {
+            if (message?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE') {
+                responses.push(message);
+            }
+        });
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId: 'cap-1',
+                revision,
+            },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < 80 && responses.length === 0; i++) await tick();
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(false);
+        expect(responses[0].error).toMatch(/chapter limit/i);
     });
 
     test('document export rejects stale revision while a replacement is committed', async () => {
@@ -1998,7 +2114,9 @@ describe('EPUB file read/parse lifecycle', () => {
         for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
         expect(messages).toContain('RELOAD_DATA');
         acknowledgeCurrentChapter();
-        // Export still owns A's deferred section.load — destroy must wait.
+        // Yield so releaseRetiredBooks' async settle can run while export
+        // still owns the deferred section.load — destroy must wait.
+        for (let n = 0; n < 10; n++) await tick();
         expect(a.destroy).not.toHaveBeenCalled();
         exportLoad.resolve(documentWithText('Held A chapter'));
         for (let n = 0; n < 40 &&

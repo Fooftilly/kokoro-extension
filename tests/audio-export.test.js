@@ -150,6 +150,35 @@ describe('audio-export scopes and bounds (#197)', () => {
                 blocks: [{ type: 'text', content: 'x'.repeat(EXPORT_LIMITS.MAX_CHARS + 1) }],
             }],
         })).toThrow(/character length limit/i);
+        // Plain-text fallback must count toward the raw character budget.
+        expect(() => assertDocumentChapterPlan({
+            chapters: [{
+                blocks: [],
+                text: 'y'.repeat(EXPORT_LIMITS.MAX_CHARS + 1),
+            }],
+        })).toThrow(/character length limit/i);
+    });
+
+    test('normalizeDocumentChapterBlocks falls back to text when blocks are unusable', () => {
+        const { documentChapterRawCharCount } = require('../audio-export.js');
+        expect(normalizeDocumentChapterBlocks({
+            blocks: [null],
+            text: 'Read this chapter.',
+        })).toEqual([expect.objectContaining({
+            content: 'Read this chapter.',
+            html: 'Read this chapter.',
+        })]);
+        expect(documentChapterRawCharCount({
+            blocks: [],
+            text: 'abc',
+        })).toBe(3);
+        expect(documentChapterRawCharCount({
+            blocks: [{
+                type: 'text',
+                content: 'Hi',
+                html: 'H'.repeat(10_000),
+            }],
+        })).toBe(2);
     });
 
     test('assertDocumentCollectionBudget fails before later chapters load', () => {

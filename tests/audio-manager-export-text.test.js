@@ -66,6 +66,18 @@ describe('AudioManager.exportAudioForText (#197 document export)', () => {
         expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:export-text');
     });
 
+    test('omitted settings override uses the loaded session snapshot', async () => {
+        manager.setDefaultSettings(MEDIA_PIPE_SETTINGS);
+        browser.storage.local.get.mockResolvedValue({
+            ...FASTAPI_SETTINGS,
+            pendingTtsBackend: 'fastapi',
+        });
+        await manager.exportAudioForText('Use session snapshot.');
+        expect(provider.synthesize).toHaveBeenCalledWith(
+            'Use session snapshot.', { voiceId: 'af_heart' });
+        expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+    });
+
     test('abort signal cancels in-flight export synthesis', async () => {
         const started = {};
         started.promise = new Promise(resolve => { started.resolve = resolve; });

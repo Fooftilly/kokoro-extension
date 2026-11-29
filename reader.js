@@ -8,6 +8,8 @@ import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
 import {
     DOCUMENT_EXPORT_LIMITS,
     assertDocumentCollectionBudget,
+    toTextOnlyExportBlocks,
+    blocksSpeakableCharCount,
 } from './document-export-limits.js';
 import {
     MAX_PDF_DOCUMENT_BYTES,
@@ -2181,15 +2183,6 @@ function settleDocumentExportResponse(
     });
 }
 
-function blocksRawCharCount(blocks) {
-    let chars = 0;
-    for (const block of blocks || []) {
-        if (typeof block?.content === 'string') chars += block.content.length;
-        else if (typeof block?.html === 'string') chars += block.html.length;
-    }
-    return chars;
-}
-
 function throwIfDocumentExportCancelled(isCancelled, generation, requestId, source) {
     if (isCancelled() ||
         !documentExportIsCurrent(generation, requestId, source)) {
@@ -2198,8 +2191,9 @@ function throwIfDocumentExportCancelled(isCancelled, generation, requestId, sour
 }
 
 function textDocumentExportPayload(sourceDocument = textDocument) {
-    const blocks = Array.isArray(sourceDocument?.blocks) ? sourceDocument.blocks : [];
-    assertDocumentCollectionBudget(0, blocksRawCharCount(blocks));
+    const blocks = toTextOnlyExportBlocks(
+        Array.isArray(sourceDocument?.blocks) ? sourceDocument.blocks : []);
+    assertDocumentCollectionBudget(0, blocksSpeakableCharCount(blocks));
     return {
         title: sourceDocument.title || currentDocumentMeta?.name || 'Document',
         chapters: [{
@@ -2221,8 +2215,18 @@ function tocBaseLabelMapFromFlatToc(toc) {
     return tocBaseToLabel;
 }
 
+function pushDocumentExportChapter(chapters, chapter) {
+    if (!chapter?.blocks?.length) return;
+    if (chapters.length >= DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS) {
+        throw new RangeError(
+            'Export exceeds the ' + DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS +
+            '-chapter limit; export chapters individually');
+    }
+    chapters.push(chapter);
+}
+
 function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel) {
-    if (current?.blocks?.length) chapters.push(current);
+    pushDocumentExportChapter(chapters, current);
     return {
         href: sectionHref,
         label: tocBaseToLabel.get(sectionHref),
@@ -2240,9 +2244,9 @@ async function extractSectionBlocksForExport(
         }
         const body = doc.body ||
             (doc.documentElement ? doc.documentElement : doc);
-        return extractBlocks(section, body, exportBook, {
-            resolveImages: false,
-        });
+        // Text-only payloads: never retain original innerHTML / inline images.
+        return toTextOnlyExportBlocks(await extractBlocks(
+            section, body, exportBook, { resolveImages: false }));
     });
     if (!blocks) {
         throw new DOMException('Document export cancelled', 'AbortError');
@@ -2265,11 +2269,6 @@ async function collectEpubDocumentExportChapters({
     const tocBaseToLabel = tocBaseLabelMapFromFlatToc(flatToc);
     if (tocBaseToLabel.size === 0) {
         throw new Error('Document has no exportable chapters');
-    }
-    if (tocBaseToLabel.size > DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS) {
-        throw new RangeError(
-            'Export exceeds the ' + DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS +
-            '-chapter limit; export chapters individually');
     }
 
     const chapters = [];
@@ -2302,10 +2301,10 @@ async function collectEpubDocumentExportChapters({
         throwIfDocumentExportCancelled(
             isCancelled, generation, requestId, source);
         rawChars = assertDocumentCollectionBudget(
-            rawChars, blocksRawCharCount(blocks));
+            rawChars, blocksSpeakableCharCount(blocks));
         current.blocks.push(...blocks);
     }
-    if (current?.blocks?.length) chapters.push(current);
+    pushDocumentExportChapter(chapters, current);
     if (chapters.length === 0) {
         throw new RangeError('Document export found no readable chapter text');
     }

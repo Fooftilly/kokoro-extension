@@ -24,3 +24,47 @@ export function assertDocumentCollectionBudget(currentChars, nextChars = 0) {
     }
     return current + next;
 }
+
+/** Escape plain speakable text so processContent can treat it as HTML safely. */
+export function escapePlainTextAsHtml(text) {
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+/**
+ * Convert extracted blocks into text-only export payloads.
+ * Drops images and non-speakable markup so collection budgets track speakable
+ * text and the overlay never receives huge inline HTML (#197).
+ */
+export function toTextOnlyExportBlocks(blocks) {
+    const out = [];
+    for (const block of blocks || []) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'image') continue;
+        const content = typeof block.content === 'string'
+            ? block.content.trim()
+            : '';
+        if (!content) continue;
+        const next = {
+            type: block.type || 'text',
+            content,
+            html: escapePlainTextAsHtml(content),
+        };
+        if (Array.isArray(block.ids) && block.ids.length) next.ids = block.ids;
+        if (typeof block.id === 'string') next.id = block.id;
+        out.push(next);
+    }
+    return out;
+}
+
+/** Speakable character weight for text-only export blocks. */
+export function blocksSpeakableCharCount(blocks) {
+    let chars = 0;
+    for (const block of blocks || []) {
+        if (typeof block?.content === 'string') chars += block.content.length;
+    }
+    return chars;
+}

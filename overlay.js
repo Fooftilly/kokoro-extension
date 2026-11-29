@@ -565,22 +565,30 @@ function cancelInFlightExportSynthesis(index, {
     generation = exportFenceGeneration,
     entry = exportOwnedEntry,
 } = {}) {
+    // Require a known export-owned entry. Document export indices are not
+    // playback cache keys — cancelling by index alone can evict a prefetch.
+    if (entry == null) return;
+    const cached = Number.isInteger(index)
+        ? audioManager.audioCache?.get?.(index)
+        : null;
+    if (cached !== entry) {
+        // Standalone exportAudioForText entry (Entire document) — cancel it
+        // without touching the playback index cache.
+        if (entry.pending) audioManager.cancelPendingSynthesis?.(entry);
+        return;
+    }
     if (!Number.isInteger(index) || index === currentIndex) return;
     // Obsolete cleanup must not mutate a replacement document's cache.
     if (generation != null && audioManager.generation !== generation) return;
-    const current = audioManager.audioCache.get(index);
-    if (!current?.pending) return;
-    if (entry != null && current !== entry) return;
-    audioManager.cancelPendingSynthesis(current);
-    audioManager.evictAudio(index, current);
+    if (!cached?.pending) return;
+    audioManager.cancelPendingSynthesis?.(cached);
+    audioManager.evictAudio(index, cached);
 }
 
 function abortActiveExport(reason = 'session') {
     if (!exportAbortController) return;
     exportAbortController.abort();
-    if (exportActiveIndex !== null) {
-        cancelInFlightExportSynthesis(exportActiveIndex);
-    }
+    cancelInFlightExportSynthesis(exportActiveIndex);
     if (reason === 'session' && exportProgressLabel) {
         exportProgressLabel.textContent = 'Export cancelled (document changed)';
     }
@@ -679,7 +687,11 @@ function canStartSaveAudioExport() {
         setExportUiBusy(false);
         return false;
     }
-    if (!sentences.length) {
+    const scope = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    // Entire-document collection decides readability; an image-only opening
+    // chapter must not block Save when later chapters have speakable text.
+    if (!sentences.length &&
+        !(scope === EXPORT_SCOPE.DOCUMENT && documentExportAvailable)) {
         statusEl.textContent = 'Could not save audio: No selected sentence';
         return false;
     }

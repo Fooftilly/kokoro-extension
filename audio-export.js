@@ -9,11 +9,16 @@
 import {
     DOCUMENT_EXPORT_LIMITS,
     assertDocumentCollectionBudget,
+    escapePlainTextAsHtml,
+    blocksSpeakableCharCount,
 } from './document-export-limits.js';
 
 export {
     DOCUMENT_EXPORT_LIMITS,
     assertDocumentCollectionBudget,
+    escapePlainTextAsHtml,
+    toTextOnlyExportBlocks,
+    blocksSpeakableCharCount,
 } from './document-export-limits.js';
 
 export const EXPORT_SCOPE = Object.freeze({
@@ -232,34 +237,29 @@ export function resolveExportIndices({ scope, currentIndex, sentenceCount }) {
     throw new RangeError('Unknown export scope: ' + String(scope));
 }
 
-function escapePlainTextAsHtml(text) {
-    return String(text)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-}
-
-function chapterHasSpeakableContent(chapter) {
-    if (Array.isArray(chapter?.blocks) && chapter.blocks.some(block => {
+function usableDocumentChapterBlocks(chapter) {
+    if (!Array.isArray(chapter?.blocks)) return [];
+    return chapter.blocks.filter(block => {
         if (!block || typeof block !== 'object') return false;
         if (typeof block.content === 'string' && block.content.trim()) return true;
         if (typeof block.html === 'string' && block.html.trim()) return true;
         return false;
-    })) {
-        return true;
-    }
+    });
+}
+
+function chapterHasSpeakableContent(chapter) {
+    if (usableDocumentChapterBlocks(chapter).length > 0) return true;
     return typeof chapter?.text === 'string' && Boolean(chapter.text.trim());
 }
 
 /**
  * Normalize a document-export chapter into processContent blocks.
- * Prefer structured blocks from the reader; fall back to escaped plain text.
+ * Prefer usable structured blocks; fall back to escaped plain text when the
+ * block list is empty or contains only null/blank entries.
  */
 export function normalizeDocumentChapterBlocks(chapter) {
-    if (Array.isArray(chapter?.blocks) && chapter.blocks.length > 0) {
-        return chapter.blocks.filter(block => block && typeof block === 'object');
-    }
+    const usable = usableDocumentChapterBlocks(chapter);
+    if (usable.length > 0) return usable;
     const plain = typeof chapter?.text === 'string' ? chapter.text.trim() : '';
     if (!plain) return [];
     return [{
@@ -269,16 +269,13 @@ export function normalizeDocumentChapterBlocks(chapter) {
     }];
 }
 
-/** Raw character weight for incremental collection / flatten budgets. */
+/**
+ * Raw character weight for the representation normalizeDocumentChapterBlocks
+ * will actually process (usable blocks, else plain-text fallback).
+ */
 export function documentChapterRawCharCount(chapter) {
-    if (Array.isArray(chapter?.blocks)) {
-        let chars = 0;
-        for (const block of chapter.blocks) {
-            if (typeof block?.content === 'string') chars += block.content.length;
-            else if (typeof block?.html === 'string') chars += block.html.length;
-        }
-        return chars;
-    }
+    const usable = usableDocumentChapterBlocks(chapter);
+    if (usable.length > 0) return blocksSpeakableCharCount(usable);
     return typeof chapter?.text === 'string' ? chapter.text.length : 0;
 }
 

@@ -802,6 +802,41 @@ describe('overlay.js logic', () => {
         }, { pendingDocumentExportAvailable: false });
     });
 
+    test('Entire document Save starts when the open chapter has no sentences', async () => {
+        await withDocumentReaderOverlay(12, async () => {
+            let requested = false;
+            window.parent.postMessage.mockImplementation((message) => {
+                if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
+                    requested = true;
+                    expect(message.revision).toBe(12);
+                    queueMicrotask(() => {
+                        window.dispatchEvent(new MessageEvent('message', {
+                            data: {
+                                type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                                requestId: message.requestId,
+                                ok: false,
+                                error: 'Document export found no readable chapter text',
+                            },
+                            source: window.parent,
+                            origin: window.location.origin,
+                        }));
+                    });
+                }
+            });
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 40));
+            expect(requested).toBe(true);
+            expect(document.getElementById('status').textContent)
+                .not.toMatch(/No selected sentence/i);
+        }, {
+            // Image-only / blank opener: no playback sentences, but document
+            // export capability remains available for later chapters.
+            pendingText: '\u00a0',
+            pendingContent: [{ type: 'text', content: '\u00a0' }],
+        });
+    });
+
     test('cancel during entire-document chapter collection notifies the reader', async () => {
         await withDocumentReaderOverlay(9, async () => {
             let requestId = null;
