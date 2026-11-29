@@ -278,7 +278,16 @@ describe('audio-export scopes and bounds (#197)', () => {
         {
             name: 'rejects a single block that would exceed the remaining sentence budget',
             segmenter: new Intl.Segmenter('en', { granularity: 'sentence' }),
-            processContent: jest.fn(() => ({ sentences: [] })),
+            processContent: jest.fn((blocks) => {
+                const text = blocks[0].content;
+                return {
+                    sentences: text
+                        .split('.')
+                        .map((part) => part.trim())
+                        .filter(Boolean)
+                        .map((part) => ({ text: part + '.' })),
+                };
+            }),
             chapters: [{
                 blocks: [(() => {
                     const overflowText = Array.from(
@@ -292,7 +301,10 @@ describe('audio-export scopes and bounds (#197)', () => {
                     };
                 })()],
             }],
-            expectedCalls: [],
+            expectedCalls: [[Array.from(
+                { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
+                (_, index) => 'Sentence ' + index + '.',
+            ).join(' ')]],
         },
     ])('flattenDocumentExportSentences $name', ({
         segmenter, processContent, chapters, expectedCalls,
@@ -303,6 +315,30 @@ describe('audio-export scopes and bounds (#197)', () => {
             segmenter,
             expectedCalls,
         });
+    });
+
+    test('flattenDocumentExportSentences allows many short raw segments when processContent merges them below the limit', () => {
+        window.DOMPurify = { sanitize: (html) => html };
+        window.nlp = (text) => ({
+            contractions: () => ({ expand: () => {} }),
+            text: () => text,
+            topics: () => ({ out: () => [] }),
+        });
+        window.transliterate = (text) => text;
+        const { processContent } = require('../text-processor.js');
+        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+        const merged = flattenDocumentExportSentences({
+            chapters: [{
+                blocks: [{
+                    type: 'text',
+                    content: 'Hi! '.repeat(EXPORT_LIMITS.MAX_SENTENCES + 1),
+                    html: 'Hi! '.repeat(EXPORT_LIMITS.MAX_SENTENCES + 1),
+                }],
+            }],
+            processContent,
+            segmenter,
+        });
+        expect(merged.length).toBeLessThan(EXPORT_LIMITS.MAX_SENTENCES);
     });
 
     test('assertExportBounds enforces documented sentence and char limits', () => {
