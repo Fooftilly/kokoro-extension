@@ -107,6 +107,30 @@ function overflowText(count = EXPORT_LIMITS.MAX_SENTENCES + 1) {
         (_, index) => 'Sentence ' + index + '.',
     ).join(' ');
 }
+const singleSentenceSegmenter = {
+    segment: (text) => [{ segment: text, index: 0, input: text }],
+};
+
+function textBlock(content) {
+    return { type: 'text', content, html: content };
+}
+
+function withRealProcessContent(chapters) {
+    installRealTextProcessorGlobals();
+    const { processContent } = require('../text-processor.js');
+    const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+    return flattenDocumentExportSentences({
+        chapters,
+        processContent,
+        segmenter,
+    });
+}
+
+function sentenceBudgetCase({
+    name, processContent, chapters, expectedCalls, segmenter = singleSentenceSegmenter,
+}) {
+    return { name, processContent, chapters, expectedCalls, segmenter };
+}
 
 describe('audio-export scopes and bounds (#197)', () => {
     test('lists sentence + article for webpage article sources', () => {
@@ -217,25 +241,11 @@ describe('audio-export scopes and bounds (#197)', () => {
     });
 
     test('flattenDocumentExportSentences uses real processContent contract', () => {
-        installRealTextProcessorGlobals();
-        const { processContent } = require('../text-processor.js');
-        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-        const sentences = flattenDocumentExportSentences({
-            chapters: [
-                { label: 'A', text: 'Hello world.' },
-                { label: 'B', text: '  ' },
-                {
-                    label: 'C',
-                    blocks: [{
-                        type: 'text',
-                        content: 'Next chapter.',
-                        html: 'Next chapter.',
-                    }],
-                },
-            ],
-            processContent,
-            segmenter,
-        });
+        const sentences = withRealProcessContent([
+            { label: 'A', text: 'Hello world.' },
+            { label: 'B', text: '  ' },
+            { label: 'C', blocks: [textBlock('Next chapter.')] },
+        ]);
         expect(sentences.map(s => s.text).join(' ')).toMatch(/Hello world/);
         expect(sentences.map(s => s.text).join(' ')).toMatch(/Next chapter/);
         expect(normalizeDocumentChapterBlocks({ text: 'Plain <tag>.' })[0].html)
@@ -243,9 +253,8 @@ describe('audio-export scopes and bounds (#197)', () => {
     });
 
     test.each([
-        {
+        sentenceBudgetCase({
             name: 'stops when the first chapter alone would exceed the sentence budget',
-            segmenter: { segment: (text) => [{ segment: text, index: 0, input: text }] },
             processContent: jest.fn((blocks) => {
                 if (blocks[0]?.content === 'first') {
                     return {
@@ -262,10 +271,9 @@ describe('audio-export scopes and bounds (#197)', () => {
                 { text: 'overflow' },
             ],
             expectedCalls: [['first']],
-        },
-        {
+        }),
+        sentenceBudgetCase({
             name: 'checks the next block once the remaining budget is exhausted and rejects only when it emits a sentence',
-            segmenter: { segment: (text) => [{ segment: text, index: 0, input: text }] },
             processContent: jest.fn((blocks) => {
                 const text = blocks.map((block) => block.content).join(' ');
                 if (text === 'A.') {
@@ -280,13 +288,13 @@ describe('audio-export scopes and bounds (#197)', () => {
             }),
             chapters: [{
                 blocks: [
-                    { type: 'text', content: 'A.', html: 'A.' },
-                    { type: 'text', content: 'B.', html: 'B.' },
+                    textBlock('A.'),
+                    textBlock('B.'),
                 ],
             }],
             expectedCalls: [['A.'], ['B.']],
-        },
-        {
+        }),
+        sentenceBudgetCase({
             name: 'rejects a single block that would exceed the remaining sentence budget',
             segmenter: new Intl.Segmenter('en', { granularity: 'sentence' }),
             processContent: jest.fn((blocks) => {
@@ -302,11 +310,11 @@ describe('audio-export scopes and bounds (#197)', () => {
             chapters: [{
                 blocks: [(() => {
                     const text = overflowText();
-                    return { type: 'text', content: text, html: text };
+                    return textBlock(text);
                 })()],
             }],
             expectedCalls: [[overflowText()]],
-        },
+        }),
     ])('flattenDocumentExportSentences $name', ({
         segmenter, processContent, chapters, expectedCalls,
     }) => {
@@ -319,20 +327,9 @@ describe('audio-export scopes and bounds (#197)', () => {
     });
 
     test('flattenDocumentExportSentences allows many short raw segments when processContent merges them below the limit', () => {
-        installRealTextProcessorGlobals();
-        const { processContent } = require('../text-processor.js');
-        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-        const merged = flattenDocumentExportSentences({
-            chapters: [{
-                blocks: [{
-                    type: 'text',
-                    content: 'Hi! '.repeat(EXPORT_LIMITS.MAX_SENTENCES + 1),
-                    html: 'Hi! '.repeat(EXPORT_LIMITS.MAX_SENTENCES + 1),
-                }],
-            }],
-            processContent,
-            segmenter,
-        });
+        const merged = withRealProcessContent([{
+            blocks: [textBlock('Hi! '.repeat(EXPORT_LIMITS.MAX_SENTENCES + 1))],
+        }]);
         expect(merged.length).toBeLessThan(EXPORT_LIMITS.MAX_SENTENCES);
     });
 
