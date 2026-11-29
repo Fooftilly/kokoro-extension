@@ -38,6 +38,8 @@ export function escapePlainTextAsHtml(text) {
  * Convert extracted blocks into text-only export payloads.
  * Drops images and non-speakable markup so collection budgets track speakable
  * text and the overlay never receives huge inline HTML (#197).
+ * Fragment `id` / `ids` are playback/bookmark anchors only — omit them from
+ * export so they cannot bloat the postMessage payload outside MAX_CHARS.
  */
 export function toTextOnlyExportBlocks(blocks) {
     const out = [];
@@ -48,14 +50,11 @@ export function toTextOnlyExportBlocks(blocks) {
             ? block.content.trim()
             : '';
         if (!content) continue;
-        const next = {
+        out.push({
             type: block.type || 'text',
             content,
             html: escapePlainTextAsHtml(content),
-        };
-        if (Array.isArray(block.ids) && block.ids.length) next.ids = block.ids;
-        if (typeof block.id === 'string') next.id = block.id;
-        out.push(next);
+        });
     }
     return out;
 }

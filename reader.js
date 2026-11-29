@@ -71,6 +71,30 @@ const bookmarkListEl = document.getElementById('bookmarkList');
 const addBookmarkButton = document.getElementById('addBookmark');
 const clearBookmarksButton = document.getElementById('clearBookmarks');
 
+/**
+ * Per-tab reader identity for shared pending* snapshots (#197).
+ * Bound into the player iframe URL and every chapter storage write so a
+ * sibling tab cannot ACK or export under this reader's revision.
+ */
+const readerSessionId = (typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function')
+    ? crypto.randomUUID()
+    : ('rs-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+
+(function bindPlayerFrameSession() {
+    if (!playerFrame) return;
+    const current = playerFrame.getAttribute('src');
+    if (!current) return; // unit tests mount a bare iframe
+    try {
+        const url = new URL(current, window.location.href);
+        if (url.searchParams.get('readerSessionId') === readerSessionId) return;
+        url.searchParams.set('readerSessionId', readerSessionId);
+        playerFrame.setAttribute('src', url.pathname.split('/').pop() + url.search);
+    } catch {
+        // Ignore malformed src; chapter loads still publish session via storage.
+    }
+})();
+
 let book = null; // EPUB object
 let textDocument = null; // parsed TXT/Markdown/HTML/DOCX document, not an EPUB archive
 let pdfDocument = null; // open PDF.js document + metadata (#198)
@@ -2062,6 +2086,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         pendingContinuousReader: Boolean(requestedBook && settings.continuousReader === true),
         // Entire-document export is EPUB/text only until #198 PDF orchestration.
         pendingDocumentExportAvailable: Boolean(book || textDocument),
+        // Scope this snapshot to this reader tab so a sibling cannot ACK it.
+        pendingReaderSessionId: readerSessionId,
     };
     // Storage updates can finish out of order even when chapter extraction
     // completed in the desired order. Serialize writes; ignore stale requests
@@ -2082,6 +2108,7 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
             revision, sourceBook: requestedBook, requestId,
             continuousReader: pending.pendingContinuousReader,
             chapterHref: sourceHref,
+            readerSessionId,
         };
         playerFrame.contentWindow.postMessage('RELOAD_DATA', '*');
     });
@@ -2121,6 +2148,8 @@ function continueAfterChapter(revision) {
 /** Active entire-document export collection fence (#197). */
 let documentExportRequestId = null;
 let documentExportGeneration = 0;
+/** Serialize collectors so cancel+restart cannot overlap section loads. */
+let documentExportTaskTail = Promise.resolve();
 
 /** True while this collection still owns the active request slot. */
 function documentExportRequestActive(generation, requestId) {
@@ -2355,11 +2384,18 @@ function respondDocumentExport(requestId, payload) {
     }, window.location.origin);
 }
 
-function beginDocumentExportCollection(requestId, revision) {
-    // Bind to the ACK'd player revision. Reject when a successor document is
-    // already committed but its first chapter has not yet reached the iframe —
-    // otherwise collection would walk the new book's spine under the old
-    // player's settings snapshot.
+function beginDocumentExportCollection(requestId, revision, sessionId) {
+    // Bind to this reader's session + ACK'd revision. Reject when a successor
+    // document is already committed but its first chapter has not yet reached
+    // the iframe — otherwise collection would walk the new book's spine under
+    // the old player's settings snapshot.
+    if (sessionId !== readerSessionId) {
+        respondDocumentExport(requestId, {
+            ok: false,
+            error: 'Document export is bound to a different reader tab',
+        });
+        return;
+    }
     if (!Number.isSafeInteger(revision) ||
         revision !== renderedChapterRevision) {
         respondDocumentExport(requestId, {
@@ -2402,28 +2438,35 @@ function beginDocumentExportCollection(requestId, revision) {
     // a committed replacement still yields a terminal error to the overlay.
     const isCancelled = () =>
         !documentExportRequestActive(generation, requestId);
-    const task = collectDocumentExportChapters({
-        requestId,
-        generation,
-        isCancelled,
-        exportBook,
-        exportTextDocument,
-    }).then(payload => {
-        settleDocumentExportResponse(
-            generation, requestId, source, { ok: true, payload });
-    }, error => {
-        if (!documentExportRequestActive(generation, requestId) &&
-            error?.name === 'AbortError') {
-            return;
+    // Wait for any prior collector (including a just-cancelled one) to leave
+    // section.load before starting — overlapping collectors defeat reclaim.
+    const task = documentExportTaskTail.catch(() => {}).then(async () => {
+        if (!documentExportRequestActive(generation, requestId)) return;
+        try {
+            const payload = await collectDocumentExportChapters({
+                requestId,
+                generation,
+                isCancelled,
+                exportBook,
+                exportTextDocument,
+            });
+            settleDocumentExportResponse(
+                generation, requestId, source, { ok: true, payload });
+        } catch (error) {
+            if (!documentExportRequestActive(generation, requestId) &&
+                error?.name === 'AbortError') {
+                return;
+            }
+            settleDocumentExportResponse(
+                generation, requestId, source, { ok: false, error });
         }
-        settleDocumentExportResponse(
-            generation, requestId, source, { ok: false, error });
     }).finally(() => {
         if (documentExportRequestId === requestId &&
             documentExportGeneration === generation) {
             documentExportRequestId = null;
         }
     });
+    documentExportTaskTail = task.catch(() => {});
     // Keep a retiring EPUB archive alive until export section loads settle.
     trackBookTask(exportBook, task);
 }
@@ -2442,13 +2485,17 @@ window.addEventListener('message', (event) => {
         event.data?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST' &&
         typeof event.data.requestId === 'string') {
         beginDocumentExportCollection(
-            event.data.requestId, event.data.revision);
+            event.data.requestId,
+            event.data.revision,
+            event.data.readerSessionId,
+        );
     }
     // Accept a successful reload only from our own extension iframe and
     // only for the latest published chapter of the currently selected book.
     // Earlier acknowledgements must not free images still in use by the player.
     if (event.source === playerFrame.contentWindow &&
         event.data?.type === 'KOKORO_READER_RELOAD_READY' &&
+        event.data.readerSessionId === readerSessionId &&
         lastPublishedReload?.revision === event.data.revision &&
         lastPublishedReload.sourceBook === book) {
         if (lastPublishedReload.requestId === chapterRequestId) {

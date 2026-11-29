@@ -161,8 +161,14 @@ function installDownloadChangeListeners() {
 async function withDocumentReaderOverlay(revision, run, extras = {}) {
     await new Promise(resolve => setTimeout(resolve, 0));
     const previousUrl = window.location.pathname + window.location.search;
+    const readerSessionId = extras.pendingReaderSessionId || 'test-reader-session';
     try {
-        window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+        window.history.replaceState(
+            {},
+            '',
+            '/overlay.html?waitForData=true&readerSessionId=' +
+                encodeURIComponent(readerSessionId),
+        );
         browser.storage.local.get.mockResolvedValueOnce({
             pendingText: 'Chapter one sentence.',
             pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
@@ -171,11 +177,12 @@ async function withDocumentReaderOverlay(revision, run, extras = {}) {
             pendingTtsBackend: 'mediapipe',
             pendingReaderReloadRevision: revision,
             pendingDocumentExportAvailable: true,
+            pendingReaderSessionId: readerSessionId,
             ...extras,
         });
         window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
         await new Promise(resolve => setTimeout(resolve, 20));
-        await run();
+        await run(readerSessionId);
     } finally {
         window.history.replaceState({}, '', previousUrl);
     }
@@ -792,6 +799,38 @@ describe('overlay.js logic', () => {
         }, { pendingTtsBackend: undefined });
     });
 
+    test('reader iframe ignores pending* from a different reader session', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        try {
+            window.history.replaceState(
+                {},
+                '',
+                '/overlay.html?waitForData=true&readerSessionId=own-session',
+            );
+            window.parent.postMessage.mockClear();
+            browser.storage.local.get.mockResolvedValueOnce({
+                pendingText: 'Foreign tab chapter',
+                pendingContent: [{ type: 'text', content: 'Foreign tab chapter' }],
+                pendingTitle: 'Other book',
+                pendingAutoplay: false,
+                pendingReaderReloadRevision: 7,
+                pendingReaderSessionId: 'other-session',
+                pendingDocumentExportAvailable: true,
+            });
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(document.getElementById('status').textContent)
+                .toMatch(/Waiting for document/i);
+            expect(document.getElementById('pageTitle').textContent)
+                .not.toBe('Other book');
+            expect(window.parent.postMessage.mock.calls.some(([message]) =>
+                message?.type === 'KOKORO_READER_RELOAD_READY')).toBe(false);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
     test('PDF reader hides entire-document export until #198', async () => {
         await withDocumentReaderOverlay(4, async () => {
             const select = document.getElementById('exportScope');
@@ -856,6 +895,7 @@ describe('overlay.js logic', () => {
             expect(window.parent.postMessage).toHaveBeenCalledWith({
                 type: 'KOKORO_EXPORT_DOCUMENT_CANCEL',
                 requestId,
+                readerSessionId: 'test-reader-session',
             }, window.location.origin);
             expect(document.getElementById('status').textContent)
                 .toMatch(/cancel/i);
@@ -929,6 +969,7 @@ describe('overlay.js logic', () => {
                 expect.objectContaining({
                     type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
                     revision: 8,
+                    readerSessionId: 'test-reader-session',
                 }),
                 window.location.origin,
             );

@@ -38,6 +38,10 @@ let readerPauseRequested = false; // Close persists across asynchronous reader r
 let autoScrollChangeRevision = 0; // a late reload must not undo a live toggle
 let continuousReaderEnabled = false; // only true for an opted-in EPUB iframe
 let activeReaderRevision = null; // which acknowledged chapter is playing
+/** Reader-tab session from the iframe URL; null for ordinary webpage overlays. */
+function boundReaderSessionId() {
+    return new URLSearchParams(window.location.search).get('readerSessionId');
+}
 // EPUB/text publish true; PDF stays false until #198 entire-document support.
 let documentExportAvailable = false;
 let isPaused = false;
@@ -773,6 +777,7 @@ function requestDocumentExportChapters(signal) {
             window.parent.postMessage({
                 type: 'KOKORO_EXPORT_DOCUMENT_CANCEL',
                 requestId,
+                readerSessionId: boundReaderSessionId(),
             }, window.location.origin);
             reject(new DOMException('Audio export cancelled', 'AbortError'));
         };
@@ -788,6 +793,8 @@ function requestDocumentExportChapters(signal) {
             // Bind collection to the ACK'd player chapter, not a successor
             // document that may already be committed in the reader.
             revision: activeReaderRevision,
+            // Scope the request to the reader tab that owns this iframe.
+            readerSessionId: boundReaderSessionId(),
         }, window.location.origin);
     });
 }
@@ -1152,7 +1159,7 @@ async function initialize() {
         'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
         'pendingAutoplay', 'pendingContinuousReader',
         'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
-        'pendingDocumentExportAvailable',
+        'pendingDocumentExportAvailable', 'pendingReaderSessionId',
         ...AUDIO_SETTINGS_KEYS,
     ]);
     // A newer chapter can finish loading while an earlier storage read is
@@ -1175,6 +1182,13 @@ async function initialize() {
     // Check for URL params
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('waitForData') === 'true' && !window.hasReceivedData) {
+        statusEl.textContent = "Waiting for document...";
+        return;
+    }
+    // Reader iframe is bound to one tab via URL; ignore another tab's pending*.
+    const sessionId = boundReaderSessionId();
+    if (urlParams.get('waitForData') === 'true' && sessionId &&
+        data.pendingReaderSessionId !== sessionId) {
         statusEl.textContent = "Waiting for document...";
         return;
     }
@@ -1255,6 +1269,7 @@ async function initialize() {
         postToHostPage({
             type: 'KOKORO_READER_RELOAD_READY',
             revision: data.pendingReaderReloadRevision,
+            readerSessionId: sessionId || data.pendingReaderSessionId,
         });
     }
 

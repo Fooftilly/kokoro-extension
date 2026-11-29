@@ -151,22 +151,33 @@ describe('EPUB file read/parse lifecycle', () => {
         require('../reader.js');
     });
 
-    function latestPlayerReloadRevision() {
+    function latestPlayerReloadWrite() {
         const writes = browser.storage.local.set.mock.calls
             .map(([value]) => value)
             .filter(value => Number.isSafeInteger(value?.pendingReaderReloadRevision));
-        return writes[writes.length - 1]?.pendingReaderReloadRevision;
+        return writes[writes.length - 1];
     }
 
-    function acknowledgeCurrentChapter({ revision, source } = {}) {
+    function latestPlayerReloadRevision() {
+        return latestPlayerReloadWrite()?.pendingReaderReloadRevision;
+    }
+
+    function latestReaderSessionId() {
+        return latestPlayerReloadWrite()?.pendingReaderSessionId;
+    }
+
+    function acknowledgeCurrentChapter({ revision, source, readerSessionId } = {}) {
         // Progress upserts share storage.local.set; find the latest player reload.
         const latestRevision = latestPlayerReloadRevision();
         expect(Number.isSafeInteger(latestRevision)).toBe(true);
+        const sessionId = readerSessionId ?? latestReaderSessionId();
+        expect(typeof sessionId).toBe('string');
         const frame = document.getElementById('playerFrame');
         window.dispatchEvent(new MessageEvent('message', {
             data: {
                 type: 'KOKORO_READER_RELOAD_READY',
                 revision: revision ?? latestRevision,
+                readerSessionId: sessionId,
             },
             source: source === undefined ? frame.contentWindow : source,
         }));
@@ -257,6 +268,7 @@ describe('EPUB file read/parse lifecycle', () => {
 
     async function requestDocumentExport(requestId, revision, responses, {
         ticks = 40,
+        readerSessionId = latestReaderSessionId(),
     } = {}) {
         const frame = document.getElementById('playerFrame');
         window.dispatchEvent(new MessageEvent('message', {
@@ -264,6 +276,7 @@ describe('EPUB file read/parse lifecycle', () => {
                 type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
                 requestId,
                 revision,
+                readerSessionId,
             },
             source: frame.contentWindow,
             origin: window.location.origin,
@@ -2119,5 +2132,134 @@ describe('EPUB file read/parse lifecycle', () => {
         }));
         // No successful ACK means A stays until a later successful reload.
         expect(a.destroy).not.toHaveBeenCalled();
+    });
+
+    test('cancel then restart serializes document export section loads', async () => {
+        const sections = [
+            {
+                href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+                load: jest.fn(async () => documentWithText('One')),
+                unload: jest.fn(),
+            },
+            {
+                href: 'c2.xhtml', url: 'c2.xhtml', index: 1,
+                load: jest.fn(async () => documentWithText('Two')),
+                unload: jest.fn(),
+            },
+        ];
+        const book = createBookFromSections(
+            sections,
+            [
+                { label: 'One', href: 'c1.xhtml' },
+                { label: 'Two', href: 'c2.xhtml' },
+            ],
+        );
+        books.push(book);
+        selectFile('serial.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        // Ignore chapter-playback loads; only count export collectors below.
+        sections[0].load.mockClear();
+        sections[1].load.mockClear();
+
+        const firstHold = deferred();
+        sections[0].load.mockImplementationOnce(() => firstHold.promise);
+        const { frame, responses } = installDocumentExportListener();
+        await requestDocumentExport('serial-1', revision, responses, { ticks: 1 });
+        for (let i = 0; i < 30 && sections[0].load.mock.calls.length === 0; i++) {
+            await tick();
+        }
+        expect(sections[0].load).toHaveBeenCalledTimes(1);
+
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_EXPORT_DOCUMENT_CANCEL', requestId: 'serial-1' },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+
+        sections[0].load.mockImplementation(
+            async () => documentWithText('One again'));
+        await requestDocumentExport('serial-2', revision, responses, { ticks: 5 });
+        // Prior collector still owns the deferred load — restart must wait.
+        expect(sections[0].load).toHaveBeenCalledTimes(1);
+
+        firstHold.resolve(documentWithText('Cancelled One'));
+        for (let n = 0; n < 60 &&
+            !responses.some(r => r.requestId === 'serial-2' && r.ok === true);
+            n++) {
+            await tick();
+        }
+        expect(responses.some(r => r.requestId === 'serial-1')).toBe(false);
+        const second = responses.find(r => r.requestId === 'serial-2');
+        expect(second).toEqual(expect.objectContaining({ ok: true }));
+        // Second collector runs only after the first load settles.
+        expect(sections[0].load.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    test('document export drops EPUB fragment identifiers from payload blocks', async () => {
+        const hugeId = 'x'.repeat(80_000);
+        const sections = [{
+            href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p id="' + hugeId + '">Speak.</p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'One', href: 'c1.xhtml' }]);
+        books.push(book);
+        selectFile('ids.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('ids-1', revision, responses);
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(true);
+        const block = responses[0].chapters[0].blocks[0];
+        expect(block.content).toBe('Speak.');
+        expect(block).not.toHaveProperty('id');
+        expect(block).not.toHaveProperty('ids');
+        expect(JSON.stringify(responses[0].chapters).length).toBeLessThan(200);
+    });
+
+    test('ACK and document export require this reader session id', async () => {
+        const book = createMockBook('Book A');
+        books.push(book);
+        selectFile('session.epub').succeed();
+        await expectLoaded('Book A');
+        const revision = latestPlayerReloadRevision();
+        const sessionId = latestReaderSessionId();
+        expect(typeof sessionId).toBe('string');
+
+        // Foreign session ACK must not mark the chapter ready.
+        const frame = document.getElementById('playerFrame');
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_READER_RELOAD_READY',
+                revision,
+                readerSessionId: 'other-tab-session',
+            },
+            source: frame.contentWindow,
+        }));
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('foreign-ack', revision, responses, {
+            ticks: 10,
+            readerSessionId: sessionId,
+        });
+        expect(responses[0]).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/out of date|reload/i),
+        }));
+
+        acknowledgeCurrentChapter();
+        responses.length = 0;
+        await requestDocumentExport('foreign-export', revision, responses, {
+            ticks: 10,
+            readerSessionId: 'other-tab-session',
+        });
+        expect(responses[0]).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/different reader/i),
+        }));
     });
 });
