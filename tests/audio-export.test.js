@@ -81,6 +81,16 @@ function encodeFakeMp3(label) {
     ]).buffer;
 }
 
+function expectSentenceBudgetOverflow({ chapters, processContent, segmenter, expectedCalls }) {
+    expect(() => flattenDocumentExportSentences({
+        chapters,
+        processContent,
+        segmenter,
+    })).toThrow(/sentence limit/i);
+    expect(processContent.mock.calls.map(([blocks]) =>
+        blocks.map((block) => block.content))).toEqual(expectedCalls);
+}
+
 describe('audio-export scopes and bounds (#197)', () => {
     test('lists sentence + article for webpage article sources', () => {
         const scopes = listAvailableScopes({ sourceKind: 'article' });
@@ -223,10 +233,8 @@ describe('audio-export scopes and bounds (#197)', () => {
 
     test('flattenDocumentExportSentences stops when sentence budget is exceeded', () => {
         const segmenter = { segment: (text) => [{ segment: text, index: 0, input: text }] };
-        let calls = 0;
-        const processContent = jest.fn(() => {
-            calls += 1;
-            if (calls === 1) {
+        const processContent = jest.fn((blocks) => {
+            if (blocks[0]?.content === 'first') {
                 return {
                     sentences: Array.from(
                         { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
@@ -236,16 +244,15 @@ describe('audio-export scopes and bounds (#197)', () => {
             }
             return { sentences: [{ text: 'Should not flatten.' }] };
         });
-        expect(() => flattenDocumentExportSentences({
+        expectSentenceBudgetOverflow({
             chapters: [
                 { text: 'first' },
                 { text: 'overflow' },
             ],
             processContent,
             segmenter,
-        })).toThrow(/sentence limit/i);
-        // Cap is hit inside the first chapter — later chapters stay unloaded.
-        expect(processContent).toHaveBeenCalledTimes(1);
+            expectedCalls: [['first']],
+        });
     });
 
     test('flattenDocumentExportSentences stops before processing later blocks once the remaining sentence budget is exhausted', () => {
@@ -262,7 +269,7 @@ describe('audio-export scopes and bounds (#197)', () => {
             }
             return { sentences: [{ text }] };
         });
-        expect(() => flattenDocumentExportSentences({
+        expectSentenceBudgetOverflow({
             chapters: [{
                 blocks: [
                     { type: 'text', content: 'A.', html: 'A.' },
@@ -271,11 +278,25 @@ describe('audio-export scopes and bounds (#197)', () => {
             }],
             processContent,
             segmenter,
-        })).toThrow(/sentence limit/i);
-        expect(processContent.mock.calls.map(([blocks]) =>
-            blocks.map((block) => block.content))).toEqual([
-            ['A.'],
-        ]);
+            expectedCalls: [['A.']],
+        });
+    });
+
+    test('flattenDocumentExportSentences rejects a single block that would exceed the remaining sentence budget', () => {
+        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+        const blockText = Array.from(
+            { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
+            (_, index) => 'Sentence ' + index + '.',
+        ).join(' ');
+        const processContent = jest.fn(() => ({ sentences: [] }));
+        expectSentenceBudgetOverflow({
+            chapters: [{
+                blocks: [{ type: 'text', content: blockText, html: blockText }],
+            }],
+            processContent,
+            segmenter,
+            expectedCalls: [],
+        });
     });
 
     test('assertExportBounds enforces documented sentence and char limits', () => {

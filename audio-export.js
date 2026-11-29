@@ -346,7 +346,17 @@ export function flattenDocumentExportSentences({
         const blocks = normalizeDocumentChapterBlocks(chapter);
         if (blocks.length === 0) continue;
         for (const block of blocks) {
-            if (sentences.length >= EXPORT_LIMITS.MAX_SENTENCES) {
+            const remainingSentenceBudget =
+                EXPORT_LIMITS.MAX_SENTENCES - sentences.length;
+            if (remainingSentenceBudget <= 0) {
+                throw new RangeError(
+                    'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
+                    '-sentence limit; split the document or export a smaller scope');
+            }
+            const estimatedSentences = Array.from(
+                segmenter.segment(String(block?.content || '')),
+            ).filter((part) => String(part?.segment || '').trim()).length;
+            if (estimatedSentences > remainingSentenceBudget) {
                 throw new RangeError(
                     'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
                     '-sentence limit; split the document or export a smaller scope');
