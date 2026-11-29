@@ -2447,6 +2447,7 @@ async function collectDocumentExportChapters({
             isCancelled, generation, requestId, source);
         const chapters = [];
         const budget = createPdfDocumentCharBudget();
+        let rawChars = 0;
         for (let pageNumber = 1; pageNumber <= exportPdfDocument.pageCount; pageNumber++) {
             throwIfDocumentExportCancelled(
                 isCancelled, generation, requestId, source);
@@ -2473,6 +2474,8 @@ async function collectDocumentExportChapters({
             throwIfDocumentExportCancelled(
                 isCancelled, generation, requestId, source);
             accountPdfPageChars(budget, pageNumber, blocks);
+            rawChars = assertDocumentCollectionBudget(
+                rawChars, blocksSpeakableCharCount(blocks));
             pushDocumentExportChapter(chapters, {
                 href: pdfPageHref(pageNumber),
                 label: flatToc[pageNumber - 1]?.label || ('Page ' + pageNumber),

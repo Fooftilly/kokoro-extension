@@ -281,6 +281,31 @@ describe('PDF blank page selection while playing', () => {
         expect(response.chapters[1].blocks[0].content).toBe('Page 3 text.');
     });
 
+    test('entire-document export enforces the collection character budget during PDF collection', async () => {
+        const first = await openMixedPdf();
+        acknowledgeCurrentChapter();
+        messages.length = 0;
+        mockExtractPdfPageBlocks.mockClear();
+        mockExtractPdfPageBlocks.mockImplementation(async (_pdf, pageNumber) => [{
+            type: 'paragraph',
+            content: String(pageNumber).repeat(70_000),
+            html: String(pageNumber).repeat(70_000),
+            ids: [],
+        }]);
+
+        const response = await requestDocumentExport(
+            'pdf-doc-budget',
+            first.pendingReaderReloadRevision,
+            first.pendingReaderSessionId,
+        );
+
+        expect(response).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/character length limit/i),
+        }));
+        expect(mockExtractPdfPageBlocks).toHaveBeenCalledTimes(2);
+    });
+
     test('stale blank-page error does not overwrite a newer successful page', async () => {
         await openMixedPdf();
         const chapters = [...document.querySelectorAll('.playable-chapter')];
