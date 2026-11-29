@@ -91,6 +91,23 @@ function expectSentenceBudgetOverflow({ chapters, processContent, segmenter, exp
         blocks.map((block) => block.content))).toEqual(expectedCalls);
 }
 
+function installRealTextProcessorGlobals() {
+    window.DOMPurify = { sanitize: (html) => html };
+    window.nlp = (text) => ({
+        contractions: () => ({ expand: () => {} }),
+        text: () => text,
+        topics: () => ({ out: () => [] }),
+    });
+    window.transliterate = (text) => text;
+}
+
+function overflowText(count = EXPORT_LIMITS.MAX_SENTENCES + 1) {
+    return Array.from(
+        { length: count },
+        (_, index) => 'Sentence ' + index + '.',
+    ).join(' ');
+}
+
 describe('audio-export scopes and bounds (#197)', () => {
     test('lists sentence + article for webpage article sources', () => {
         const scopes = listAvailableScopes({ sourceKind: 'article' });
@@ -200,13 +217,7 @@ describe('audio-export scopes and bounds (#197)', () => {
     });
 
     test('flattenDocumentExportSentences uses real processContent contract', () => {
-        window.DOMPurify = { sanitize: (html) => html };
-        window.nlp = (text) => ({
-            contractions: () => ({ expand: () => {} }),
-            text: () => text,
-            topics: () => ({ out: () => [] }),
-        });
-        window.transliterate = (text) => text;
+        installRealTextProcessorGlobals();
         const { processContent } = require('../text-processor.js');
         const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
         const sentences = flattenDocumentExportSentences({
@@ -253,7 +264,7 @@ describe('audio-export scopes and bounds (#197)', () => {
             expectedCalls: [['first']],
         },
         {
-            name: 'stops before processing later blocks once the remaining budget is exhausted',
+            name: 'checks the next block once the remaining budget is exhausted and rejects only when it emits a sentence',
             segmenter: { segment: (text) => [{ segment: text, index: 0, input: text }] },
             processContent: jest.fn((blocks) => {
                 const text = blocks.map((block) => block.content).join(' ');
@@ -273,7 +284,7 @@ describe('audio-export scopes and bounds (#197)', () => {
                     { type: 'text', content: 'B.', html: 'B.' },
                 ],
             }],
-            expectedCalls: [['A.']],
+            expectedCalls: [['A.'], ['B.']],
         },
         {
             name: 'rejects a single block that would exceed the remaining sentence budget',
@@ -290,21 +301,11 @@ describe('audio-export scopes and bounds (#197)', () => {
             }),
             chapters: [{
                 blocks: [(() => {
-                    const overflowText = Array.from(
-                        { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
-                        (_, index) => 'Sentence ' + index + '.',
-                    ).join(' ');
-                    return {
-                        type: 'text',
-                        content: overflowText,
-                        html: overflowText,
-                    };
+                    const text = overflowText();
+                    return { type: 'text', content: text, html: text };
                 })()],
             }],
-            expectedCalls: [[Array.from(
-                { length: EXPORT_LIMITS.MAX_SENTENCES + 1 },
-                (_, index) => 'Sentence ' + index + '.',
-            ).join(' ')]],
+            expectedCalls: [[overflowText()]],
         },
     ])('flattenDocumentExportSentences $name', ({
         segmenter, processContent, chapters, expectedCalls,
@@ -318,13 +319,7 @@ describe('audio-export scopes and bounds (#197)', () => {
     });
 
     test('flattenDocumentExportSentences allows many short raw segments when processContent merges them below the limit', () => {
-        window.DOMPurify = { sanitize: (html) => html };
-        window.nlp = (text) => ({
-            contractions: () => ({ expand: () => {} }),
-            text: () => text,
-            topics: () => ({ out: () => [] }),
-        });
-        window.transliterate = (text) => text;
+        installRealTextProcessorGlobals();
         const { processContent } = require('../text-processor.js');
         const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
         const merged = flattenDocumentExportSentences({

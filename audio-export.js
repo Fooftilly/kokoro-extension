@@ -348,11 +348,6 @@ export function flattenDocumentExportSentences({
         for (const block of blocks) {
             const remainingSentenceBudget =
                 EXPORT_LIMITS.MAX_SENTENCES - sentences.length;
-            if (remainingSentenceBudget <= 0) {
-                throw new RangeError(
-                    'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
-                    '-sentence limit; split the document or export a smaller scope');
-            }
             const result = processContent([block], segmenter);
             const parts = Array.isArray(result?.sentences) ? result.sentences : [];
             let emitted = 0;
