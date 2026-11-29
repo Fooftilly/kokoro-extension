@@ -7,6 +7,8 @@
 const {
     HIGHLIGHT_NAME,
     HIGHLIGHT_LAYER_ID,
+    HIGHLIGHT_STYLE_ID,
+    OWNER_ATTR,
     normalizePageText,
     findUniqueTextEntry,
     findSentenceRangeInElement,
@@ -171,6 +173,9 @@ describe('page-spoken-highlight helpers (#199)', () => {
 
             globalThis.Highlight = function Highlight() {};
             globalThis.CSS = { highlights: { set() {}, delete() {} } };
+            expect(cssHighlightApiAvailable(globalThis)).toBe(false);
+
+            globalThis.CSS = { highlights: { set() {}, get() {}, delete() {} } };
             expect(cssHighlightApiAvailable(globalThis)).toBe(true);
         } finally {
             if (hadHighlight === 'undefined') {
@@ -222,6 +227,26 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(registry.has(name)).toBe(false);
     });
 
+    test('CSS highlight registration skips generated names already present in the registry', () => {
+        document.body.innerHTML = '<p id="p">Generated name collision sentence.</p>';
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Generated name collision sentence.');
+        const occupied = { owner: 'page-collision' };
+        const registry = new Map([
+            [`${HIGHLIGHT_NAME}-1`, occupied],
+        ]);
+        const globals = createCssHighlightGlobals(registry);
+
+        applySpokenHighlight(document, range, globals);
+
+        expect(registry.get(`${HIGHLIGHT_NAME}-1`)).toBe(occupied);
+        const names = Array.from(registry.keys());
+        expect(names).toContain(`${HIGHLIGHT_NAME}-1`);
+        const generatedName = names.find((name) => name !== `${HIGHLIGHT_NAME}-1`);
+        expectGeneratedHighlightName(generatedName);
+        expect(generatedName).not.toBe(`${HIGHLIGHT_NAME}-1`);
+    });
+
     test('CSS highlight cleanup leaves pre-existing and externally replaced registry entries intact', () => {
         document.body.innerHTML = '<p id="p">Registry collision sentence.</p>';
         const range = findSentenceRangeInElement(
@@ -262,6 +287,40 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(names).toHaveLength(1);
         expect(names[0]).not.toBe(firstName);
         expect(globals.CSS.highlights.delete).toHaveBeenCalledWith(firstName);
+    });
+
+    test('applySpokenHighlight does not adopt pre-marked style or layer nodes', () => {
+        document.body.innerHTML = `
+            <style id="${HIGHLIGHT_STYLE_ID}" ${OWNER_ATTR}="1">site style</style>
+            <p id="p">Pre-marked ownership sentence.</p>
+            <div id="${HIGHLIGHT_LAYER_ID}" ${OWNER_ATTR}="1">site layer</div>`;
+        const siteStyle = document.getElementById(HIGHLIGHT_STYLE_ID);
+        const siteLayer = document.getElementById(HIGHLIGHT_LAYER_ID);
+        const styleRemoveSpy = jest.spyOn(siteStyle, 'remove');
+        const layerRemoveSpy = jest.spyOn(siteLayer, 'remove');
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Pre-marked ownership sentence.');
+        range.getClientRects = () => [clientRect(10, 20, 40, 12)];
+
+        const cssBlocked = applySpokenHighlight(document, range, createCssHighlightGlobals(new Map()));
+        expect(cssBlocked.mode).toBe('none');
+        expect(siteStyle.textContent).toBe('site style');
+
+        const overlayBlocked = applySpokenHighlight(document, range, {
+            Highlight: undefined,
+            CSS: {},
+        });
+        expect(overlayBlocked.mode).toBe('none');
+        expect(siteLayer.textContent).toBe('site layer');
+
+        clearSpokenHighlight(document);
+        expect(styleRemoveSpy).not.toHaveBeenCalled();
+        expect(layerRemoveSpy).not.toHaveBeenCalled();
+        expect(document.getElementById(HIGHLIGHT_STYLE_ID)).toBe(siteStyle);
+        expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBe(siteLayer);
+
+        styleRemoveSpy.mockRestore();
+        layerRemoveSpy.mockRestore();
     });
 
     test('applySpokenHighlight falls back to extension-owned rect layer', () => {

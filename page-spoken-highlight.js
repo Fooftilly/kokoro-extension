@@ -121,6 +121,7 @@
         return typeof globalObj?.Highlight === 'function' &&
             !!globalObj.CSS?.highlights &&
             typeof globalObj.CSS.highlights.set === 'function' &&
+            typeof globalObj.CSS.highlights.get === 'function' &&
             typeof globalObj.CSS.highlights.delete === 'function';
     }
 
@@ -143,15 +144,16 @@
     }
 
     function ensureOwnedStyle(doc, highlightName = '') {
-        if (ownedStyle && ownedStyle.isConnected) return ownedStyle;
-        const existing = doc.getElementById(HIGHLIGHT_STYLE_ID);
-        // Never adopt a pre-existing same-ID page node as ours.
-        if (existing && existing.getAttribute(OWNER_ATTR) !== '1') {
-            ownedStyle = null;
-        } else if (existing) {
-            existing.textContent = buildOwnedStyleText(highlightName);
-            ownedStyle = existing;
+        if (ownedStyle && ownedStyle.isConnected) {
+            ownedStyle.textContent = buildOwnedStyleText(highlightName);
             return ownedStyle;
+        }
+        const existing = doc.getElementById(HIGHLIGHT_STYLE_ID);
+        // Never adopt a pre-existing page node as ours, even if it carries our
+        // marker attribute.
+        if (existing) {
+            ownedStyle = null;
+            return null;
         }
         const style = doc.createElement('style');
         style.id = HIGHLIGHT_STYLE_ID;
@@ -162,9 +164,13 @@
         return ownedStyle;
     }
 
-    function nextOwnedHighlightName() {
-        highlightNameCounter += 1;
-        return `${HIGHLIGHT_NAME}-${highlightNameCounter}`;
+    function nextOwnedHighlightName(globals = globalThis) {
+        const registry = globals?.CSS?.highlights;
+        do {
+            highlightNameCounter += 1;
+            const candidate = `${HIGHLIGHT_NAME}-${highlightNameCounter}`;
+            if (registry?.get?.(candidate) == null) return candidate;
+        } while (true);
     }
 
     function unbindLayoutListeners() {
@@ -357,26 +363,24 @@
             return { mode: 'rect-overlay' };
         }
 
-        ensureOwnedStyle(doc);
+        const style = ensureOwnedStyle(doc);
+        if (!style) return { mode: 'none' };
         let layer = ownedLayer;
         if (!layer || !layer.isConnected) {
             const existing = doc.getElementById(HIGHLIGHT_LAYER_ID);
-            if (existing && existing.getAttribute(OWNER_ATTR) !== '1') {
-                // Collision with page markup — do not hijack or remove it.
+            if (existing) {
+                // Collision with page markup — do not hijack or remove it even
+                // when it carries our ownership marker.
                 if (!options.reuseOwned) {
                     clearSpokenHighlight(doc, activeGlobals || globalThis);
                 }
                 return { mode: 'none' };
             }
-            layer = existing && existing.getAttribute(OWNER_ATTR) === '1'
-                ? existing
-                : doc.createElement('div');
-            if (!layer.getAttribute(OWNER_ATTR)) {
-                layer.id = HIGHLIGHT_LAYER_ID;
-                layer.setAttribute(OWNER_ATTR, '1');
-                layer.setAttribute('aria-hidden', 'true');
-                (doc.body || doc.documentElement).appendChild(layer);
-            }
+            layer = doc.createElement('div');
+            layer.id = HIGHLIGHT_LAYER_ID;
+            layer.setAttribute(OWNER_ATTR, '1');
+            layer.setAttribute('aria-hidden', 'true');
+            (doc.body || doc.documentElement).appendChild(layer);
             ownedLayer = layer;
         }
         layer.textContent = '';
@@ -404,8 +408,9 @@
 
         if (cssHighlightApiAvailable(globals)) {
             try {
-                const highlightName = nextOwnedHighlightName();
-                ensureOwnedStyle(doc, highlightName);
+                const highlightName = nextOwnedHighlightName(globals);
+                const style = ensureOwnedStyle(doc, highlightName);
+                if (!style) return { mode: 'none' };
                 const highlight = new globals.Highlight(range);
                 globals.CSS.highlights.set(highlightName, highlight);
                 ownedCssHighlight = highlight;
