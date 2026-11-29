@@ -485,6 +485,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
 
     function removeOverlayContainer() {
         endOverlayDrag();
+        clearPageSpokenHighlight();
         const container = document.getElementById('kokoro-overlay-container');
         if (container) {
             container.remove();
@@ -620,34 +621,159 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     // One source-page text snapshot per DOM revision. Reader navigation can
     // emit hundreds of sentences: rescanning entire article ancestors for
     // every sentence is both unnecessary and increasingly expensive.
+    const highlightApi = globalThis.KokoroPageSpokenHighlight;
     const scrollTextSelector = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, div, section, article, main';
-    const scrollNormalize = value => typeof value === 'string'
-        ? value.replace(/\s+/g, ' ').trim() : '';
+    const scrollNormalize = value => highlightApi?.normalizePageText
+        ? highlightApi.normalizePageText(value)
+        : (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
     let scrollTextIndex = null;
     let scrollTextObserver = null;
+    /** Active spoken highlight provenance for mutation revalidation (#199). */
+    let activePageHighlight = null;
+    let highlightMutationRaf = 0;
+
+    function clearPageSpokenHighlight() {
+        activePageHighlight = null;
+        if (highlightApi?.clearSpokenHighlight) {
+            highlightApi.clearSpokenHighlight(document);
+        }
+    }
+
+    function applyPageSpokenHighlight(sourceText, blockText) {
+        if (!highlightApi?.findUniqueTextEntry ||
+            !highlightApi?.findSentenceRangeInElement ||
+            !highlightApi?.applySpokenHighlight) {
+            clearPageSpokenHighlight();
+            return;
+        }
+        const entries = pageScrollTextIndex();
+        // Highlight must not relocate a sentence to a different paragraph when
+        // the original block context disappeared or became ambiguous (#199).
+        const match = highlightApi.findUniqueTextEntry(
+            entries, sourceText, blockText, { requireBlockContext: true });
+        if (!match?.element) {
+            clearPageSpokenHighlight();
+            return;
+        }
+        const range = highlightApi.findSentenceRangeInElement(
+            match.element, sourceText);
+        if (!range) {
+            clearPageSpokenHighlight();
+            return;
+        }
+        // Skip inaccessible / hidden content — never paint into display:none.
+        const style = match.element.ownerDocument?.defaultView
+            ?.getComputedStyle?.(match.element);
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+            clearPageSpokenHighlight();
+            return;
+        }
+        highlightApi.applySpokenHighlight(document, range);
+        activePageHighlight = {
+            sourceText,
+            blockText,
+            element: match.element,
+        };
+    }
+
+    function isExtensionOwnedDomMutation(record) {
+        const layerId = highlightApi?.HIGHLIGHT_LAYER_ID ||
+            'kokoro-spoken-highlight-layer';
+        const styleId = highlightApi?.HIGHLIGHT_STYLE_ID ||
+            'kokoro-spoken-highlight-style';
+        const parent = record.target.nodeType === Node.ELEMENT_NODE
+            ? record.target : record.target.parentElement;
+        if (parent?.closest?.('#kokoro-overlay-container') ||
+            parent?.closest?.('#' + layerId) ||
+            parent?.id === layerId ||
+            parent?.id === styleId) {
+            return true;
+        }
+        const nodes = [...record.addedNodes, ...record.removedNodes];
+        return nodes.some((node) => {
+            if (node.nodeType !== Node.ELEMENT_NODE) return false;
+            return node.id === layerId || node.id === styleId ||
+                !!node.closest?.('#' + layerId);
+        });
+    }
+
+    function mutationTouchesNode(record, node) {
+        if (!node) return true;
+        if (!node.isConnected) return true;
+        const target = record.target.nodeType === Node.ELEMENT_NODE
+            ? record.target : record.target.parentElement;
+        if (!target) return true;
+        if (node === target || node.contains(target) || target.contains(node)) {
+            return true;
+        }
+        return [...record.addedNodes, ...record.removedNodes].some((changed) => {
+            if (changed.nodeType !== Node.ELEMENT_NODE &&
+                changed.nodeType !== Node.TEXT_NODE) {
+                return false;
+            }
+            const el = changed.nodeType === Node.ELEMENT_NODE
+                ? changed : changed.parentElement;
+            if (!el) return false;
+            return node === el || node.contains(el) || el.contains(node);
+        });
+    }
+
+    function scheduleHighlightRevalidation() {
+        if (!activePageHighlight || highlightMutationRaf) return;
+        const view = document.defaultView;
+        if (!view?.requestAnimationFrame) {
+            const ctx = activePageHighlight;
+            // Rematch even when the prior element was replaced (SPA re-render);
+            // applyPageSpokenHighlight fail-closes when no unique match remains.
+            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+            return;
+        }
+        highlightMutationRaf = view.requestAnimationFrame(() => {
+            highlightMutationRaf = 0;
+            const ctx = activePageHighlight;
+            if (!ctx) return;
+            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+        });
+    }
+
+    function handleSourceDomMutations(records) {
+        const relevant = records.filter((record) =>
+            !isExtensionOwnedDomMutation(record));
+        if (!relevant.length) return;
+        scrollTextIndex = null;
+        if (!activePageHighlight) return;
+        if (!activePageHighlight.element?.isConnected ||
+            relevant.some((record) =>
+                mutationTouchesNode(record, activePageHighlight.element))) {
+            // Text rematch when the spoken element (or its connectivity) changed.
+            scheduleHighlightRevalidation();
+        } else if (highlightApi?.refreshSpokenHighlightGeometry) {
+            // Sibling/layout churn can move the spoken range without touching
+            // it — refresh fixed rect geometry only; do not rematch text.
+            highlightApi.refreshSpokenHighlightGeometry();
+        }
+    }
 
     function pageScrollTextIndex() {
         if (!scrollTextObserver) {
-            scrollTextObserver = new MutationObserver(records => {
-                if (records.some(record => {
-                    const parent = record.target.nodeType === Node.ELEMENT_NODE
-                        ? record.target : record.target.parentElement;
-                    return !parent?.closest('#kokoro-overlay-container');
-                })) scrollTextIndex = null;
+            scrollTextObserver = new MutationObserver((records) => {
+                handleSourceDomMutations(records);
             });
             scrollTextObserver.observe(document.body, {
-                childList: true, characterData: true, subtree: true,
+                childList: true,
+                characterData: true,
+                // Accordion/tab hide/show and style reflow can move spoken text
+                // without childList/characterData churn (#199).
+                attributes: true,
+                attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],
+                subtree: true,
             });
         }
 
         // MutationObserver callbacks are asynchronous. A message may arrive
         // before their delivery, so account for changes already queued.
         const pending = scrollTextObserver.takeRecords();
-        if (pending.some(record => {
-            const parent = record.target.nodeType === Node.ELEMENT_NODE
-                ? record.target : record.target.parentElement;
-            return !parent?.closest('#kokoro-overlay-container');
-        })) scrollTextIndex = null;
+        if (pending.length) handleSourceDomMutations(pending);
 
         if (!scrollTextIndex) {
             scrollTextIndex = [...document.querySelectorAll(scrollTextSelector)]
@@ -692,14 +818,20 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             // context disambiguates short sentences, and all later sentences
             // reuse the same normalized text until the source page changes.
             const entries = pageScrollTextIndex();
-            const matches = (needle, exact = false) => entries.filter(({ text }) =>
-                exact ? text === needle : text.includes(needle));
-            let options = blockText ? matches(blockText) : [];
-            if (options.length !== 1) {
-                // Never guess which short or duplicated phrase is being read.
-                options = matches(sourceText, sourceText.length < 20);
+            const bestEntry = highlightApi?.findUniqueTextEntry
+                ? highlightApi.findUniqueTextEntry(entries, sourceText, blockText)
+                : null;
+            let bestMatch = bestEntry?.element || null;
+            if (!bestMatch) {
+                const matches = (needle, exact = false) => entries.filter(({ text }) =>
+                    exact ? text === needle : text.includes(needle));
+                let options = blockText ? matches(blockText) : [];
+                if (options.length !== 1) {
+                    // Never guess which short or duplicated phrase is being read.
+                    options = matches(sourceText, sourceText.length < 20);
+                }
+                bestMatch = options.length === 1 ? options[0].element : null;
             }
-            const bestMatch = options.length === 1 ? options[0].element : null;
 
             if (bestMatch) {
                 // Refined scrolling logic: only scroll if the element is not comfortably in view
@@ -718,6 +850,10 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                     bestMatch.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 }
             }
+        } else if (event.data && event.data.action === 'KOKORO_HIGHLIGHT_ON_PAGE') {
+            applyPageSpokenHighlight(event.data.text, event.data.blockText);
+        } else if (event.data && event.data.action === 'KOKORO_CLEAR_PAGE_HIGHLIGHT') {
+            clearPageSpokenHighlight();
         }
     });
 

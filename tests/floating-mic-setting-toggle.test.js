@@ -20,6 +20,7 @@ describe('floating mic setting toggle (#11 P3)', () => {
         global.Readability = jest.fn();
         require('../overlay-position.js');
         require('../floating-mic-position.js');
+        require('../page-spoken-highlight.js');
 
         // jsdom caret geometry is unreliable; stub focus rect for this interaction test.
         focusRectSpy = jest.spyOn(globalThis.KokoroFloatingMicPosition, 'getSelectionFocusClientRect')

@@ -442,6 +442,101 @@ describe('overlay.js logic', () => {
             data?.action === 'KOKORO_SCROLL_TO_BLOCK')).toBe(false);
     });
 
+    test('Highlight on page toggles independently of Auto-scroll', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const listener = browser.storage.onChanged.addListener.mock.calls.at(-1)[0];
+        let mediaPaused = false;
+        Object.defineProperty(document.getElementById('audio'), 'paused', {
+            configurable: true, get: () => mediaPaused,
+        });
+        document.getElementById('audio').dispatchEvent(new Event('play'));
+        window.parent.postMessage.mockClear();
+        listener({ highlightOnPage: { oldValue: false, newValue: true } }, 'local');
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+            text: 'Original 5 kg.',
+            blockText: 'Original 5 kg. Context.',
+        }, '*');
+        window.parent.postMessage.mockClear();
+        document.querySelectorAll('.sentence')[1].click();
+        // Navigation clears immediately; paint waits until playback starts.
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_HIGHLIGHT_ON_PAGE')).toBe(false);
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_SCROLL_TO_BLOCK')).toBe(false);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        window.parent.postMessage.mockClear();
+        mediaPaused = false;
+        document.getElementById('audio').dispatchEvent(new Event('play'));
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+            text: 'Next original sentence.',
+            blockText: 'Next original sentence.',
+        }, '*');
+
+        listener({ highlightOnPage: { oldValue: true, newValue: false } }, 'local');
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+    });
+
+    test('Highlight on page does not paint while media is still paused during fetch', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const listener = browser.storage.onChanged.addListener.mock.calls.at(-1)[0];
+        let mediaPaused = true;
+        Object.defineProperty(document.getElementById('audio'), 'paused', {
+            configurable: true, get: () => mediaPaused,
+        });
+        // isPaused false after a prior play intent, but audio has not started yet.
+        document.getElementById('audio').dispatchEvent(new Event('play'));
+        mediaPaused = true;
+        window.parent.postMessage.mockClear();
+        listener({ highlightOnPage: { oldValue: false, newValue: true } }, 'local');
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_HIGHLIGHT_ON_PAGE')).toBe(false);
+        window.parent.postMessage.mockClear();
+        mediaPaused = false;
+        document.getElementById('audio').dispatchEvent(new Event('play'));
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+            text: 'Original 5 kg.',
+            blockText: 'Original 5 kg. Context.',
+        }, '*');
+    });
+
+    test('Highlight on page clears on pause without needing another seek', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const listener = browser.storage.onChanged.addListener.mock.calls.at(-1)[0];
+        let mediaPaused = false;
+        Object.defineProperty(document.getElementById('audio'), 'paused', {
+            configurable: true, get: () => mediaPaused,
+        });
+        document.getElementById('audio').dispatchEvent(new Event('play'));
+        listener({ highlightOnPage: { oldValue: false, newValue: true } }, 'local');
+        window.parent.postMessage.mockClear();
+        mediaPaused = false;
+        document.getElementById('playPause').click(); // pause()
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+        // Sentence click force-plays (product behavior) and may restore highlight;
+        // prev/next while still paused must clear instead.
+        window.parent.postMessage.mockClear();
+        document.getElementById('seekFwd').click();
+        // After pause(), isPaused stays true for seekFwd (no forcePlay).
+        expect(window.parent.postMessage.mock.calls.some(([data]) =>
+            data?.action === 'KOKORO_HIGHLIGHT_ON_PAGE')).toBe(false);
+        expect(window.parent.postMessage).toHaveBeenCalledWith({
+            action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT',
+        }, '*');
+    });
+
     test('a late chapter reload cannot revert a newer live Auto-scroll toggle', async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         let resolveStorage;

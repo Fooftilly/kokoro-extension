@@ -13,6 +13,7 @@ describe('content.js parseArticle', () => {
         global.Readability = Readability;
         require('../overlay-position.js');
         require('../floating-mic-position.js');
+        require('../page-spoken-highlight.js');
 
         global.browser = {
             runtime: {
@@ -214,6 +215,43 @@ describe('content.js parseArticle', () => {
         }));
     }
 
+    /** Host page + overlay iframe for origin-page highlight tests (#199). */
+    function mountHighlightHost(bodyHtml) {
+        document.body.innerHTML = `
+            <div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>
+            ${bodyHtml}`;
+        const iframe = document.getElementById('kokoro-player-frame');
+        iframe.src = browser.runtime.getURL('overlay.html');
+        return iframe;
+    }
+
+    function stubHighlightClientRects() {
+        const originalRects = Range.prototype.getClientRects;
+        Range.prototype.getClientRects = function getClientRects() {
+            return [{
+                top: 10, left: 20, width: 80, height: 12,
+                bottom: 22, right: 100, toJSON() { return this; },
+            }];
+        };
+        return () => { Range.prototype.getClientRects = originalRects; };
+    }
+
+    async function withMockRaf(run) {
+        const raf = [];
+        const view = document.defaultView;
+        const originalRaf = view.requestAnimationFrame;
+        view.requestAnimationFrame = (cb) => {
+            raf.push(cb);
+            return raf.length;
+        };
+        try {
+            // Await so MutationObserver/async work still sees the stubbed rAF.
+            return await run(raf);
+        } finally {
+            view.requestAnimationFrame = originalRaf;
+        }
+    }
+
     /** Shared floating-overlay DOM + viewport for postMessage bridge tests. */
     function mountOverlayPlayerFixture({ mode = 'popup', style = '' } = {}) {
         const posApi = globalThis.KokoroOverlayPosition;
@@ -346,6 +384,112 @@ describe('content.js parseArticle', () => {
         });
         for (const id of ['first', 'second', 'unrelated']) {
             expect(document.getElementById(id).scrollIntoView).not.toHaveBeenCalled();
+        }
+    });
+
+    test('highlight-on-page rematches when the spoken element is replaced', async () => {
+        const iframe = mountHighlightHost(
+            '<div id="root"><p id="target">SPA spoken sentence stays.</p></div>');
+        const restoreRects = stubHighlightClientRects();
+        await withMockRaf(async (raf) => {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'SPA spoken sentence stays.',
+                blockText: 'SPA spoken sentence stays.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            // SPA re-render replaces the paragraph with an equivalent node.
+            document.getElementById('root').innerHTML =
+                '<p id="target2">SPA spoken sentence stays.</p>';
+            await Promise.resolve();
+            expect(raf.length).toBe(1);
+            raf[0]();
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            expect(document.getElementById('target2').textContent)
+                .toBe('SPA spoken sentence stays.');
+        });
+        restoreRects();
+    });
+
+    test('highlight-on-page keeps paint across unrelated DOM text mutations', async () => {
+        const iframe = mountHighlightHost(`
+            <p id="target">Stable spoken sentence here.</p>
+            <div id="clock">12:00</div>`);
+        const restoreRects = stubHighlightClientRects();
+        await withMockRaf(async (raf) => {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'Stable spoken sentence here.',
+                blockText: 'Stable spoken sentence here.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            document.getElementById('clock').textContent = '12:01';
+            await Promise.resolve();
+            // Unrelated mutation must not clear/rematch — only geometry refresh
+            // (ResizeObserver may also schedule a coalesced layout raf).
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            expect(raf.length).toBeGreaterThanOrEqual(1);
+            raf.forEach((cb) => cb());
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            expect(document.getElementById('target').textContent)
+                .toBe('Stable spoken sentence here.');
+        });
+        restoreRects();
+    });
+
+    test('highlight-on-page clears when original block context is gone', () => {
+        const iframe = mountHighlightHost(
+            '<p id="other">Different context. The train leaves at noon.</p>');
+        const restoreRects = stubHighlightClientRects();
+        try {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'The train leaves at noon.',
+                blockText: 'Original context. The train leaves at noon.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).toBeNull();
+            expect(document.getElementById('other').innerHTML)
+                .toBe('Different context. The train leaves at noon.');
+        } finally {
+            restoreRects();
+        }
+    });
+
+    test('highlight-on-page paints unique source text and clears on close', () => {
+        const iframe = mountHighlightHost(`
+            <p id="target">Unique spoken sentence on the page.</p>
+            <p id="other">A different paragraph.</p>`);
+        const target = document.getElementById('target');
+        const restoreRects = stubHighlightClientRects();
+        try {
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'Unique spoken sentence on the page.',
+                blockText: 'Unique spoken sentence on the page.',
+            });
+            // jsdom lacks CSS Highlight API — expect rect-overlay fallback layer.
+            const layer = document.getElementById('kokoro-spoken-highlight-layer');
+            expect(layer).not.toBeNull();
+            expect(target.innerHTML).toBe('Unique spoken sentence on the page.');
+
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'The parcel weighed 5 kg.',
+                blockText: 'The parcel weighed 5 kg.',
+            });
+            // Ambiguous / missing text must clear rather than guess.
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).toBeNull();
+
+            postFromOverlayIframe(iframe, {
+                action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+                text: 'Unique spoken sentence on the page.',
+                blockText: 'Unique spoken sentence on the page.',
+            });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
+            postFromOverlayIframe(iframe, { action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT' });
+            expect(document.getElementById('kokoro-spoken-highlight-layer')).toBeNull();
+        } finally {
+            restoreRects();
         }
     });
 

@@ -10,6 +10,7 @@ describe('Substack Fixes', () => {
         global.Readability = Readability;
         require('../overlay-position.js');
         require('../floating-mic-position.js');
+        require('../page-spoken-highlight.js');
         global.browser = {
             runtime: {
                 onMessage: {

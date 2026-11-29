@@ -9,6 +9,7 @@ Guidance for humans and coding agents working in this repository.
 | `background.js` | MV3 service worker / background scripts: context menus, API fetch, downloads, shortcuts, connection icon |
 | `content.js` | Content script: selection/article extract, overlay injection, auto-scroll, floating mic |
 | `floating-mic-position.js` | Pure helpers for floating mic end-caret position + viewport clamp (#11) |
+| `page-spoken-highlight.js` | Origin-page spoken-sentence Range match + CSS Highlight / rect overlay (#199) |
 | `popup.html` / `popup.js` / `popup.css` | Settings UI: three backend cards, API URL, voice mixer / MediaPipe voice / fixed ONNX asset, Test TTS backends CTA, theme |
 | `backend-disclosure.js` | Popup / download footprint disclosure copy for the three backends (#58) |
 | `local-voice-mixing.js` | FastAPI vs MediaPipe vs ONNX voice prefs (#59): separate keys, single-voice / fixed-asset policy |
