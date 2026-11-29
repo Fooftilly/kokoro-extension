@@ -808,6 +808,7 @@ describe('overlay.js logic', () => {
             window.parent.postMessage.mockImplementation((message) => {
                 if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
                     requestId = message.requestId;
+                    expect(message.revision).toBe(9);
                 }
             });
 
@@ -890,7 +891,10 @@ describe('overlay.js logic', () => {
             document.getElementById('saveAudio').click();
             await waitForDownloadCalls(1, 1500);
             expect(window.parent.postMessage).toHaveBeenCalledWith(
-                expect.objectContaining({ type: 'KOKORO_EXPORT_DOCUMENT_REQUEST' }),
+                expect.objectContaining({
+                    type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                    revision: 8,
+                }),
                 window.location.origin,
             );
             expect(manager.exportAudioForText).toHaveBeenCalled();

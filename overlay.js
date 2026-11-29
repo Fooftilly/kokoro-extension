@@ -773,6 +773,9 @@ function requestDocumentExportChapters(signal) {
         window.parent.postMessage({
             type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
             requestId,
+            // Bind collection to the ACK'd player chapter, not a successor
+            // document that may already be committed in the reader.
+            revision: activeReaderRevision,
         }, window.location.origin);
     });
 }

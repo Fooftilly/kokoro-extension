@@ -1870,6 +1870,7 @@ describe('EPUB file read/parse lifecycle', () => {
             .map(([value]) => value)
             .find(value => Number.isSafeInteger(value?.pendingReaderReloadRevision));
         expect(epubWrite.pendingDocumentExportAvailable).toBe(true);
+        const revision = acknowledgeCurrentChapter();
 
         const frame = document.getElementById('playerFrame');
         const responses = [];
@@ -1879,7 +1880,11 @@ describe('EPUB file read/parse lifecycle', () => {
             }
         });
         window.dispatchEvent(new MessageEvent('message', {
-            data: { type: 'KOKORO_EXPORT_DOCUMENT_REQUEST', requestId: 'exp-1' },
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId: 'exp-1',
+                revision,
+            },
             source: frame.contentWindow,
             origin: window.location.origin,
         }));
@@ -1903,5 +1908,102 @@ describe('EPUB file read/parse lifecycle', () => {
             .map(([value]) => value)
             .find(value => value.pendingTitle === 'plain.txt');
         expect(textWrite.pendingDocumentExportAvailable).toBe(true);
+    });
+
+    test('document export rejects stale revision while a replacement is committed', async () => {
+        const a = createMockBook('Book A');
+        const b = createMockBook('Book B');
+        const nextReady = deferred();
+        b.sections[0].load.mockImplementationOnce(() => nextReady.promise);
+        books.push(a, b);
+        selectFile('a.epub').succeed();
+        await expectLoaded('Book A');
+        const priorRevision = acknowledgeCurrentChapter();
+
+        messages.length = 0;
+        selectFile('b.epub').succeed();
+        for (let n = 0; n < 40 &&
+            document.querySelector('.chapter-label')?.textContent !== 'Book B 1'; n++) {
+            await tick();
+        }
+        expect(document.querySelector('.chapter-label').textContent).toBe('Book B 1');
+        // B is committed but its first chapter load is still deferred — the
+        // player still shows A. Export with A's revision must refuse B's spine.
+        const frame = document.getElementById('playerFrame');
+        const responses = [];
+        frame.contentWindow.postMessage.mockImplementation((message) => {
+            if (message?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE') {
+                responses.push(message);
+            }
+        });
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId: 'stale-1',
+                revision: priorRevision,
+            },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < 20 && responses.length === 0; i++) await tick();
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(false);
+        expect(responses[0].error).toMatch(/replaced|wait/i);
+        expect(a.destroy).not.toHaveBeenCalled();
+
+        nextReady.resolve(documentWithText('First B chapter'));
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        acknowledgeCurrentChapter();
+        for (let n = 0; n < 40 && a.destroy.mock.calls.length === 0; n++) await tick();
+        expect(a.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    test('retired book waits for in-flight document export section load', async () => {
+        const a = createMockBook('Book A');
+        const b = createMockBook('Book B');
+        books.push(a, b);
+        selectFile('a.epub').succeed();
+        await expectLoaded('Book A');
+        const revision = acknowledgeCurrentChapter();
+
+        const exportLoad = deferred();
+        a.sections[0].load.mockImplementationOnce(() => exportLoad.promise);
+        a.sections[1].load.mockImplementation(() =>
+            Promise.resolve(documentWithText('A chapter two')));
+
+        const frame = document.getElementById('playerFrame');
+        const responses = [];
+        frame.contentWindow.postMessage.mockImplementation((message) => {
+            messages.push(message);
+            if (message?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE') {
+                responses.push(message);
+            }
+        });
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId: 'hold-1',
+                revision,
+            },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < 30 && a.sections[0].load.mock.calls.length === 0; i++) {
+            await tick();
+        }
+        expect(a.sections[0].load).toHaveBeenCalled();
+
+        messages.length = 0;
+        selectFile('b.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        expect(messages).toContain('RELOAD_DATA');
+        acknowledgeCurrentChapter();
+        // Export still owns A's deferred section.load — destroy must wait.
+        expect(a.destroy).not.toHaveBeenCalled();
+        exportLoad.resolve(documentWithText('Held A chapter'));
+        for (let n = 0; n < 40 && a.destroy.mock.calls.length === 0; n++) await tick();
+        expect(a.destroy).toHaveBeenCalledTimes(1);
+        // Cancelled export should not deliver a successful wrong-book payload.
+        expect(responses.every(r => r.ok !== true || r.requestId !== 'hold-1')).toBe(true);
     });
 });
