@@ -2196,6 +2196,55 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(sections[0].load.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
 
+    test('cancelled document export does not continue loading or send a response', async () => {
+        const sections = [
+            {
+                href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+                load: jest.fn(async () => documentWithText('One')),
+                unload: jest.fn(),
+            },
+            {
+                href: 'c2.xhtml', url: 'c2.xhtml', index: 1,
+                load: jest.fn(async () => documentWithText('Two')),
+                unload: jest.fn(),
+            },
+        ];
+        const book = createBookFromSections(
+            sections,
+            [
+                { label: 'One', href: 'c1.xhtml' },
+                { label: 'Two', href: 'c2.xhtml' },
+            ],
+        );
+        books.push(book);
+        selectFile('cancel-only.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        sections[0].load.mockClear();
+        sections[1].load.mockClear();
+
+        const firstHold = deferred();
+        sections[0].load.mockImplementationOnce(() => firstHold.promise);
+        const { frame, responses } = installDocumentExportListener();
+        await requestDocumentExport('cancel-only-1', revision, responses, { ticks: 1 });
+        for (let i = 0; i < 30 && sections[0].load.mock.calls.length === 0; i++) {
+            await tick();
+        }
+        expect(sections[0].load).toHaveBeenCalledTimes(1);
+
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_EXPORT_DOCUMENT_CANCEL', requestId: 'cancel-only-1' },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+
+        firstHold.resolve(documentWithText('Cancelled One'));
+        for (let n = 0; n < 30; n++) await tick();
+
+        expect(sections[1].load).not.toHaveBeenCalled();
+        expect(responses.some(r => r.requestId === 'cancel-only-1')).toBe(false);
+    });
+
     test('document export drops EPUB fragment identifiers from payload blocks', async () => {
         const hugeId = 'x'.repeat(80_000);
         const sections = [{
@@ -2334,5 +2383,24 @@ describe('EPUB file read/parse lifecycle', () => {
             .map(([value]) => value)
             .find(value => value.pendingTitle === 'One');
         expect(write.pendingContent[0].content).toBe('Hello. World.');
+    });
+
+    test('chapter extraction preserves visible CDATA text in EPUB blocks', async () => {
+        const sections = [{
+            href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Before <![CDATA[important words]]> after.</p></body></html>',
+                'application/xhtml+xml')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'One', href: 'c1.xhtml' }]);
+        books.push(book);
+        selectFile('cdata.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const write = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'One');
+        expect(write.pendingContent[0].content).toBe('Before important words after.');
     });
 });

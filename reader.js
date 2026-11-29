@@ -1864,7 +1864,8 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 
     function descendantSpeakableText(node) {
         if (!node) return '';
-        if (node.nodeType === Node.TEXT_NODE) {
+        if (node.nodeType === Node.TEXT_NODE ||
+            node.nodeType === Node.CDATA_SECTION_NODE) {
             return node.textContent || '';
         }
         if (node.nodeType !== Node.ELEMENT_NODE) {

@@ -1092,6 +1092,7 @@ describe('overlay.js logic', () => {
     test('entire-document export requests chapters then downloads merged audio', async () => {
         await withDocumentReaderOverlay(8, async () => {
             const { AudioManager } = require('../audio-manager.js');
+            const { processContent } = require('../text-processor.js');
             const manager = AudioManager.mock.results[0].value;
             manager.generation = 1;
             const playbackSentences = manager.sentences?.slice?.() ||
@@ -1099,6 +1100,23 @@ describe('overlay.js logic', () => {
             manager.sentences = playbackSentences.slice();
             const setSentences = jest.fn((next) => { manager.sentences = next; });
             manager.setSentences = setSentences;
+            processContent.mockImplementation((blocks) => ({
+                sentences: (blocks || []).map((block, index) => ({
+                    index,
+                    text: block.content,
+                    html: block.html || block.content,
+                    blockIndex: index,
+                })),
+                renderData: [{
+                    type: 'paragraph',
+                    sentences: (blocks || []).map((block, index) => ({
+                        index,
+                        text: block.content,
+                        html: block.html || block.content,
+                        blockIndex: index,
+                    })),
+                }],
+            }));
             manager.exportAudioForText = jest.fn(async (text) => {
                 const url = 'blob:doc-export-' + encodeURIComponent(text.slice(0, 12));
                 return {
@@ -1160,7 +1178,10 @@ describe('overlay.js logic', () => {
                 }),
                 window.location.origin,
             );
-            expect(manager.exportAudioForText).toHaveBeenCalled();
+            expect(manager.exportAudioForText.mock.calls.map(([text]) => text)).toEqual([
+                'First chapter.',
+                'Second chapter.',
+            ]);
             expect(setSentences).not.toHaveBeenCalled();
             expect(browser.downloads.download).toHaveBeenCalledWith(
                 expect.objectContaining({
