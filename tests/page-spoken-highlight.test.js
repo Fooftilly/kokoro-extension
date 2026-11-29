@@ -84,6 +84,25 @@ describe('page-spoken-highlight helpers (#199)', () => {
         };
     }
 
+    function createCssHighlightGlobals(registry) {
+        return {
+            Highlight: jest.fn(function HighlightCtor(innerRange) {
+                this.range = innerRange;
+            }),
+            CSS: {
+                highlights: {
+                    set: jest.fn((name, value) => registry.set(name, value)),
+                    get: jest.fn((name) => registry.get(name)),
+                    delete: jest.fn((name) => registry.delete(name)),
+                },
+            },
+        };
+    }
+
+    function expectGeneratedHighlightName(name) {
+        expect(name).toMatch(new RegExp(`^${HIGHLIGHT_NAME}-\\d+$`));
+    }
+
     test('normalizePageText collapses whitespace', () => {
         expect(normalizePageText('  Hello\n  world  ')).toBe('Hello world');
         expect(normalizePageText(null)).toBe('');
@@ -179,9 +198,9 @@ describe('page-spoken-highlight helpers (#199)', () => {
         });
         expect(result.mode).toBe('css-highlight');
         expect(HighlightCtor).toHaveBeenCalled();
-        expect(set).toHaveBeenCalledWith(
-            expect.stringMatching(new RegExp(`^${HIGHLIGHT_NAME}-\\d+$`)),
-            expect.any(Object));
+        expect(set).toHaveBeenCalledWith(expect.any(String), expect.any(Object));
+        const generatedName = set.mock.calls[0][0];
+        expectGeneratedHighlightName(generatedName);
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBeNull();
     });
 
@@ -190,22 +209,11 @@ describe('page-spoken-highlight helpers (#199)', () => {
         const range = findSentenceRangeInElement(
             document.getElementById('p'), 'CSS cleanup sentence.');
         const registry = new Map();
-        const globals = {
-            Highlight: jest.fn(function HighlightCtor(innerRange) {
-                this.range = innerRange;
-            }),
-            CSS: {
-                highlights: {
-                    set: jest.fn((name, value) => registry.set(name, value)),
-                    get: jest.fn((name) => registry.get(name)),
-                    delete: jest.fn((name) => registry.delete(name)),
-                },
-            },
-        };
+        const globals = createCssHighlightGlobals(registry);
 
         applySpokenHighlight(document, range, globals);
         const [[name, highlight]] = Array.from(registry.entries());
-        expect(name).toMatch(new RegExp(`^${HIGHLIGHT_NAME}-\\d+$`));
+        expectGeneratedHighlightName(name);
         expect(highlight).toBeTruthy();
 
         clearSpokenHighlight(document, globals);
@@ -221,18 +229,7 @@ describe('page-spoken-highlight helpers (#199)', () => {
         const registry = new Map([
             [HIGHLIGHT_NAME, { owner: 'page' }],
         ]);
-        const globals = {
-            Highlight: jest.fn(function HighlightCtor(innerRange) {
-                this.range = innerRange;
-            }),
-            CSS: {
-                highlights: {
-                    set: jest.fn((name, value) => registry.set(name, value)),
-                    get: jest.fn((name) => registry.get(name)),
-                    delete: jest.fn((name) => registry.delete(name)),
-                },
-            },
-        };
+        const globals = createCssHighlightGlobals(registry);
 
         applySpokenHighlight(document, range, globals);
         expect(registry.get(HIGHLIGHT_NAME)).toEqual({ owner: 'page' });
@@ -255,18 +252,7 @@ describe('page-spoken-highlight helpers (#199)', () => {
         const range = findSentenceRangeInElement(
             document.getElementById('p'), 'Repeat CSS sentence.');
         const registry = new Map();
-        const globals = {
-            Highlight: jest.fn(function HighlightCtor(innerRange) {
-                this.range = innerRange;
-            }),
-            CSS: {
-                highlights: {
-                    set: jest.fn((name, value) => registry.set(name, value)),
-                    get: jest.fn((name) => registry.get(name)),
-                    delete: jest.fn((name) => registry.delete(name)),
-                },
-            },
-        };
+        const globals = createCssHighlightGlobals(registry);
 
         applySpokenHighlight(document, range, globals);
         const [firstName] = Array.from(registry.keys());
