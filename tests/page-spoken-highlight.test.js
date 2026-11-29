@@ -255,4 +255,50 @@ describe('page-spoken-highlight helpers (#199)', () => {
             clearSpokenHighlight(document);
         }
     });
+
+    test('initially clipped range keeps listeners and paints after scroll-into-view', () => {
+        document.body.innerHTML = '<p id="p">Offscreen spoken sentence.</p>';
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Offscreen spoken sentence.');
+        Object.defineProperty(document.defaultView, 'innerWidth', {
+            configurable: true, value: 800,
+        });
+        Object.defineProperty(document.defaultView, 'innerHeight', {
+            configurable: true, value: 600,
+        });
+        let top = 900; // fully below the viewport on first paint
+        range.getClientRects = () => [{
+            top, left: 10, width: 80, height: 14,
+            bottom: top + 14, right: 90, toJSON() { return this; },
+        }];
+        const rafCallbacks = [];
+        const view = document.defaultView;
+        const originalRaf = view.requestAnimationFrame;
+        view.requestAnimationFrame = (cb) => {
+            rafCallbacks.push(cb);
+            return rafCallbacks.length;
+        };
+        try {
+            const first = applySpokenHighlight(document, range, {
+                Highlight: undefined, CSS: {},
+            });
+            expect(first.mode).toBe('rect-overlay');
+            expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBeNull();
+
+            // Geometry becomes visible; scroll alone must repaint (no re-apply).
+            top = 120;
+            view.dispatchEvent(new Event('scroll'));
+            expect(rafCallbacks.length).toBe(1);
+            rafCallbacks[0]();
+
+            const layer = document.getElementById(HIGHLIGHT_LAYER_ID);
+            expect(layer).toBeTruthy();
+            expect(layer.getAttribute('data-kokoro-spoken-highlight')).toBe('1');
+            expect(layer.children).toHaveLength(1);
+            expect(layer.children[0].style.top).toBe('120px');
+        } finally {
+            view.requestAnimationFrame = originalRaf;
+            clearSpokenHighlight(document);
+        }
+    });
 });

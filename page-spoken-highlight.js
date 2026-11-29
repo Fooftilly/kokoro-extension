@@ -283,13 +283,17 @@
             : [];
         const usable = clipClientRectsToVisible(
             doc, range, rects.filter((r) => r && r.width > 0 && r.height > 0));
+
+        // Keep a valid range + layout listeners even while fully clipped so a
+        // later scroll/resize can reveal the highlight without another paint
+        // message from the overlay (#199).
         if (!usable.length) {
-            if (!options.reuseOwned) {
-                clearSpokenHighlight(doc, activeGlobals || globalThis);
-            } else if (ownedLayer) {
-                ownedLayer.textContent = '';
-            }
-            return { mode: 'none' };
+            activeRange = range;
+            activeDoc = doc;
+            activeMode = 'rect-overlay';
+            bindLayoutListeners(doc);
+            if (ownedLayer) ownedLayer.textContent = '';
+            return { mode: 'rect-overlay' };
         }
 
         ensureOwnedStyle(doc);
@@ -298,6 +302,9 @@
             const existing = doc.getElementById(HIGHLIGHT_LAYER_ID);
             if (existing && existing.getAttribute(OWNER_ATTR) !== '1') {
                 // Collision with page markup — do not hijack or remove it.
+                if (!options.reuseOwned) {
+                    clearSpokenHighlight(doc, activeGlobals || globalThis);
+                }
                 return { mode: 'none' };
             }
             layer = existing && existing.getAttribute(OWNER_ATTR) === '1'
