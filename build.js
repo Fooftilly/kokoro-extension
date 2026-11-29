@@ -42,6 +42,7 @@ const SRC_FILES = [
     'local-cancel-join.js',
     'longer-shared-english-sample.js',
     'text-processor.js',
+    'pronunciation-dictionary.js',
     'audio-manager.js',
     'audio-export.js',
     'model-data-store.js',
@@ -189,7 +190,7 @@ function createManifest(browser) {
         ],
         web_accessible_resources: [
             {
-                resources: ["overlay.html", "overlay.css", "overlay.js", "overlay-position.js", "floating-mic-position.js", "page-spoken-highlight.js", "text-processor.js", "audio-manager.js", "audio-export.js", "model-data-lock.js", "dom-utils.js", "browser-polyfill.min.js",
+                resources: ["overlay.html", "overlay.css", "overlay.js", "overlay-position.js", "floating-mic-position.js", "page-spoken-highlight.js", "text-processor.js", "pronunciation-dictionary.js", "audio-manager.js", "audio-export.js", "model-data-lock.js", "dom-utils.js", "browser-polyfill.min.js",
                     "compromise.js", "compromise-dates.min.js", "compromise-numbers.min.js",
                     "transliteration-lite.js", "purify.js", "theme-init.js",
                     "reader.html", "reader.js", "reader-progress.js", "reader.css", "document-formats.js", "docx-reader.js",

@@ -5,6 +5,8 @@ jest.mock('../dom-utils.js', () => ({
     findRange: jest.fn(() => null)
 }));
 
+require('../pronunciation-dictionary.js');
+
 describe('Pronunciation and Math Fixes', () => {
     let segmenter;
 
@@ -121,6 +123,24 @@ describe('Pronunciation and Math Fixes', () => {
         expect(runProcessor('Gramsci and state theory')).toContain('[Gramsci](/gram-shee/)');
         expect(runProcessor('Thomas Aquinas wrote')).toContain('[Thomas Aquinas](/tom-as a-kwi-nas/)');
         expect(runProcessor('Vuk Karadžić is a linguist')).toContain('[Vuk Karadzhitsh](/vook ka-ra-djetch/)');
+    });
+
+    test('Dictionary rules apply without NLP topic detection (#200)', () => {
+        window.kokoroCustomPronunciations = {
+            version: 1,
+            rules: [
+                {
+                    id: 'r1',
+                    match: 'SQL',
+                    replacement: 'sequel',
+                    enabled: true,
+                    caseSensitive: true,
+                    wordBoundary: true,
+                },
+            ],
+        };
+        expect(runProcessor('Write SQL queries')).toContain('sequel');
+        expect(runProcessor('Write sql queries')).toContain('sql');
     });
 
     test('Multilingual Phonetic Expansion', () => {

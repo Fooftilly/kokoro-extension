@@ -81,7 +81,11 @@ function installDefaultPopupGlobals({
         runtime: {
             getManifest: jest.fn(() => ({ version: manifestVersion })),
         },
-        tabs: { create: jest.fn() },
+        tabs: {
+            create: jest.fn(),
+            query: jest.fn(async () => [{ id: 1, url: 'https://example.com/' }]),
+            sendMessage: jest.fn(async () => ({})),
+        },
         commands: {
             getAll: jest.fn(
                 async () => (typeof commandsGetAll === 'function'
@@ -99,6 +103,7 @@ function installDefaultPopupGlobals({
     Object.assign(global, require('../api-client.js'));
     Object.assign(global, { KokoroLocalVoiceMixing: require('../local-voice-mixing.js') });
     Object.assign(global, { KokoroBackendDisclosure: require('../backend-disclosure.js') });
+    Object.assign(global, { KokoroPronunciationDictionary: require('../pronunciation-dictionary.js') });
 }
 
 module.exports = {
