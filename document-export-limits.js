@@ -11,6 +11,15 @@ export const DOCUMENT_EXPORT_LIMITS = Object.freeze({
 });
 
 /**
+ * Per-reader storage key for pending* playback snapshots (#197).
+ * Sibling tabs keep writing shared flat pending* keys; each reader iframe
+ * reads only its own scoped blob so a foreign overwrite cannot strand it.
+ */
+export function readerPendingStorageKey(sessionId) {
+    return 'kokoroReaderPending:' + String(sessionId || '');
+}
+
+/**
  * Running raw-text budget for reader chapter collection. Throws before the
  * caller appends `nextChars` when the document would exceed MAX_CHARS.
  */

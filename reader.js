@@ -10,6 +10,7 @@ import {
     assertDocumentCollectionBudget,
     toTextOnlyExportBlocks,
     blocksSpeakableCharCount,
+    readerPendingStorageKey,
 } from './document-export-limits.js';
 import {
     MAX_PDF_DOCUMENT_BYTES,
@@ -2108,10 +2109,17 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         // The token travels in the same atomic storage update as the chapter.
         // The iframe acknowledges it after rendering, never merely on postMessage.
         const revision = ++playerReloadRevision;
-        await browser.storage.local.set({
+        const snapshot = {
             ...pending,
             pendingAutoplay: pending.pendingAutoplay && !readerPausedForPicker,
             pendingReaderReloadRevision: revision,
+            pendingReaderSessionId: readerSessionId,
+        };
+        // Flat pending* stays for progress/helpers; the session-scoped blob is
+        // what the owning iframe loads so sibling tabs cannot overwrite it.
+        await browser.storage.local.set({
+            ...snapshot,
+            [readerPendingStorageKey(readerSessionId)]: snapshot,
         });
         if (requestId !== chapterRequestId || requestedBook !== book) return;
         lastPublishedReload = {

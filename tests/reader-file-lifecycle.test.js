@@ -2222,6 +2222,23 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(JSON.stringify(responses[0].chapters).length).toBeLessThan(200);
     });
 
+    test('sendToPlayer writes a session-scoped pending snapshot', async () => {
+        const book = createMockBook('Book A');
+        books.push(book);
+        selectFile('scoped.epub').succeed();
+        await expectLoaded('Book A');
+        const write = latestPlayerReloadWrite();
+        const sessionId = write.pendingReaderSessionId;
+        expect(typeof sessionId).toBe('string');
+        const scoped = write['kokoroReaderPending:' + sessionId];
+        expect(scoped).toEqual(expect.objectContaining({
+            pendingTitle: 'Book A 1',
+            pendingReaderSessionId: sessionId,
+            pendingReaderReloadRevision: write.pendingReaderReloadRevision,
+            pendingDocumentExportAvailable: true,
+        }));
+    });
+
     test('ACK and document export require this reader session id', async () => {
         const book = createMockBook('Book A');
         books.push(book);

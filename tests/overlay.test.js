@@ -169,7 +169,7 @@ async function withDocumentReaderOverlay(revision, run, extras = {}) {
             '/overlay.html?waitForData=true&readerSessionId=' +
                 encodeURIComponent(readerSessionId),
         );
-        browser.storage.local.get.mockResolvedValueOnce({
+        const snapshot = {
             pendingText: 'Chapter one sentence.',
             pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
             pendingTitle: 'Chapter 1',
@@ -179,6 +179,11 @@ async function withDocumentReaderOverlay(revision, run, extras = {}) {
             pendingDocumentExportAvailable: true,
             pendingReaderSessionId: readerSessionId,
             ...extras,
+        };
+        browser.storage.local.get.mockResolvedValueOnce({
+            ...snapshot,
+            // Session-scoped blob is what the reader iframe prefers (#197).
+            ['kokoroReaderPending:' + readerSessionId]: { ...snapshot },
         });
         window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
         await new Promise(resolve => setTimeout(resolve, 20));
@@ -826,6 +831,57 @@ describe('overlay.js logic', () => {
                 .not.toBe('Other book');
             expect(window.parent.postMessage.mock.calls.some(([message]) =>
                 message?.type === 'KOKORO_READER_RELOAD_READY')).toBe(false);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
+    test('reader iframe recovers from foreign flat overwrite via scoped snapshot', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        try {
+            window.history.replaceState(
+                {},
+                '',
+                '/overlay.html?waitForData=true&readerSessionId=own-session',
+            );
+            window.parent.postMessage.mockClear();
+            const ownSnapshot = {
+                pendingText: 'Own chapter text.',
+                pendingContent: [{ type: 'text', content: 'Own chapter text.' }],
+                pendingTitle: 'My book',
+                pendingAutoplay: false,
+                pendingTtsBackend: 'mediapipe',
+                pendingReaderReloadRevision: 3,
+                pendingReaderSessionId: 'own-session',
+                pendingDocumentExportAvailable: true,
+            };
+            browser.storage.local.get.mockResolvedValueOnce({
+                // Sibling tab already overwrote the shared flat keys.
+                pendingText: 'Foreign tab chapter',
+                pendingContent: [{ type: 'text', content: 'Foreign tab chapter' }],
+                pendingTitle: 'Other book',
+                pendingAutoplay: false,
+                pendingReaderReloadRevision: 7,
+                pendingReaderSessionId: 'other-session',
+                pendingDocumentExportAvailable: true,
+                'kokoroReaderPending:own-session': ownSnapshot,
+            });
+            const { processContent } = require('../text-processor.js');
+            processContent.mockClear();
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(document.getElementById('pageTitle').textContent).toBe('My book');
+            // processContent is mocked globally; assert the scoped snapshot was
+            // selected over the foreign flat pending* overwrite.
+            expect(processContent).toHaveBeenCalledWith(
+                ownSnapshot.pendingContent,
+                expect.any(Intl.Segmenter),
+            );
+            expect(window.parent.postMessage.mock.calls.some(([message]) =>
+                message?.type === 'KOKORO_READER_RELOAD_READY' &&
+                message.revision === 3 &&
+                message.readerSessionId === 'own-session')).toBe(true);
         } finally {
             window.history.replaceState({}, '', previousUrl);
         }

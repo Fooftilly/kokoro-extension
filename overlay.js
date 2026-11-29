@@ -8,6 +8,7 @@ import {
     listAvailableScopes,
     runScopedAudioExport,
 } from './audio-export.js';
+import { readerPendingStorageKey } from './document-export-limits.js';
 
 const statusEl = document.getElementById('status');
 const audioEl = document.getElementById('audio');
@@ -1131,6 +1132,34 @@ window.addEventListener('message', (event) => {
     }
 });
 
+/** Shared + optional session-scoped pending* snapshot for initialize(). */
+async function readPendingPlaybackData(sessionId) {
+    const sharedKeys = [
+        'pendingText', 'pendingContent', 'pendingTitle',
+        'defaultSpeed', 'defaultVolume', 'autoScroll',
+        'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
+        'pendingAutoplay', 'pendingContinuousReader',
+        'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
+        'pendingDocumentExportAvailable', 'pendingReaderSessionId',
+        ...AUDIO_SETTINGS_KEYS,
+    ];
+    if (!sessionId) {
+        return browser.storage.local.get(sharedKeys);
+    }
+    const scopedKey = readerPendingStorageKey(sessionId);
+    const bag = await browser.storage.local.get([...sharedKeys, scopedKey]);
+    const scoped = bag[scopedKey];
+    if (!scoped || typeof scoped !== 'object') {
+        return { ...bag, missingScopedSnapshot: true };
+    }
+    // Prefer this reader's snapshot over flat pending* (may belong to a sibling).
+    return {
+        ...bag,
+        ...scoped,
+        missingScopedSnapshot: false,
+    };
+}
+
 async function initialize() {
     const loadId = ++initializationRequestId;
     const scrollRevisionAtStart = autoScrollChangeRevision;
@@ -1153,18 +1182,26 @@ async function initialize() {
     audioManager.clear();
     textDisplay.textContent = '';
 
-    const data = await browser.storage.local.get([
-        'pendingText', 'pendingContent', 'pendingTitle',
-        'defaultSpeed', 'defaultVolume', 'autoScroll',
-        'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
-        'pendingAutoplay', 'pendingContinuousReader',
-        'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
-        'pendingDocumentExportAvailable', 'pendingReaderSessionId',
-        ...AUDIO_SETTINGS_KEYS,
-    ]);
+    const urlParams = new URLSearchParams(window.location.search);
+    const sessionId = boundReaderSessionId();
+    const data = await readPendingPlaybackData(
+        urlParams.get('waitForData') === 'true' ? sessionId : null);
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
     if (loadId !== initializationRequestId) return;
+
+    if (urlParams.get('waitForData') === 'true' && !window.hasReceivedData) {
+        statusEl.textContent = "Waiting for document...";
+        return;
+    }
+    // Session-bound iframe: require this tab's scoped snapshot (flat pending*
+    // alone may be a sibling's overwrite after we already cleared the player).
+    if (urlParams.get('waitForData') === 'true' && sessionId &&
+        (data.missingScopedSnapshot ||
+            data.pendingReaderSessionId !== sessionId)) {
+        statusEl.textContent = "Waiting for document...";
+        return;
+    }
 
     // Bind this player generation to the provider context loaded with the
     // document — later popup/tab pending* writes must not redirect synthesis.
@@ -1177,20 +1214,6 @@ async function initialize() {
 
     if (autoScrollChangeRevision === scrollRevisionAtStart) {
         window.kokoroAutoScroll = data.autoScroll === true;
-    }
-
-    // Check for URL params
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('waitForData') === 'true' && !window.hasReceivedData) {
-        statusEl.textContent = "Waiting for document...";
-        return;
-    }
-    // Reader iframe is bound to one tab via URL; ignore another tab's pending*.
-    const sessionId = boundReaderSessionId();
-    if (urlParams.get('waitForData') === 'true' && sessionId &&
-        data.pendingReaderSessionId !== sessionId) {
-        statusEl.textContent = "Waiting for document...";
-        return;
     }
     // Only the extension's own EPUB reader iframe may request another TOC
     // entry; ordinary webpage overlays never emit chapter-advance messages.
