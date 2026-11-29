@@ -38,6 +38,8 @@ let readerPauseRequested = false; // Close persists across asynchronous reader r
 let autoScrollChangeRevision = 0; // a late reload must not undo a live toggle
 let continuousReaderEnabled = false; // only true for an opted-in EPUB iframe
 let activeReaderRevision = null; // which acknowledged chapter is playing
+// EPUB/text publish true; PDF stays false until #198 entire-document support.
+let documentExportAvailable = false;
 let isPaused = false;
 let ignoreNextPause = false;
 let overlayCollapsed = false;
@@ -383,9 +385,17 @@ function exportSourceKind() {
 function refreshExportScopeOptions() {
     if (!exportScopeSelect) return;
     const previous = exportScopeSelect.value || EXPORT_SCOPE.SENTENCE;
-    const scopes = listAvailableScopes({ sourceKind: exportSourceKind() });
+    const scopes = listAvailableScopes({
+        sourceKind: exportSourceKind(),
+        documentExportAvailable,
+    });
     exportScopeSelect.textContent = '';
     for (const scope of scopes) {
+        // Hide unavailable Entire-document for PDF rather than leaving a
+        // disabled dead option in the Save Audio menu.
+        if (scope.id === EXPORT_SCOPE.DOCUMENT && scope.available !== true) {
+            continue;
+        }
         const option = document.createElement('option');
         option.value = scope.id;
         option.disabled = scope.available !== true;
@@ -1116,6 +1126,7 @@ async function initialize() {
     currentIndex = 0;
     continuousReaderEnabled = false;
     activeReaderRevision = null;
+    documentExportAvailable = false;
     sessionAudioSettings = null;
     audioManager.clear();
     textDisplay.textContent = '';
@@ -1126,6 +1137,7 @@ async function initialize() {
         'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
         'pendingAutoplay', 'pendingContinuousReader',
         'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
+        'pendingDocumentExportAvailable',
         ...AUDIO_SETTINGS_KEYS,
     ]);
     // A newer chapter can finish loading while an earlier storage read is
@@ -1161,6 +1173,8 @@ async function initialize() {
         Number.isSafeInteger(data.pendingReaderReloadRevision) &&
         data.pendingReaderReloadRevision > 0
         ? data.pendingReaderReloadRevision : null;
+    documentExportAvailable = urlParams.get('waitForData') === 'true' &&
+        data.pendingDocumentExportAvailable === true;
 
     if (!data.pendingText) {
         statusEl.textContent = "Extracting article...";

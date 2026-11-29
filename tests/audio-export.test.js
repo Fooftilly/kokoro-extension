@@ -101,6 +101,20 @@ describe('audio-export scopes and bounds (#197)', () => {
         expect(scopes.every(s => s.available)).toBe(true);
     });
 
+    test('disables document scope when reader marks PDF unsupported', () => {
+        const scopes = listAvailableScopes({
+            sourceKind: 'reader-chapter',
+            documentExportAvailable: false,
+        });
+        const document = scopes.find(s => s.id === EXPORT_SCOPE.DOCUMENT);
+        expect(document.available).toBe(false);
+        expect(document.reason).toMatch(/not available/i);
+        expect(scopes.filter(s => s.available).map(s => s.id)).toEqual([
+            EXPORT_SCOPE.SENTENCE,
+            EXPORT_SCOPE.CHAPTER,
+        ]);
+    });
+
     test('resolveExportIndices covers sentence, chapter, article, and document', () => {
         expect(resolveExportIndices({
             scope: EXPORT_SCOPE.SENTENCE, currentIndex: 2, sentenceCount: 5,

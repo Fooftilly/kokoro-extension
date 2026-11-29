@@ -1832,4 +1832,76 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(b.sections[1].load.mock.calls.length - before).toBe(1);
         expect(document.getElementById('errorMsg').style.display).toBe('none');
     });
+
+    test('EPUB and text publish document-export availability; export keeps preface text', async () => {
+        const names = ['preface.xhtml', 'ch1.xhtml'];
+        const sections = names.map((href, index) => ({
+            href, url: href, index,
+            load: jest.fn(async () => {
+                if (href === 'preface.xhtml') {
+                    return new DOMParser().parseFromString(
+                        '<html><body><p>Preface hello.</p>' +
+                        '<img src="cover.png" alt="">' +
+                        '</body></html>', 'text/html');
+                }
+                return documentWithText('Chapter one body.');
+            }),
+            unload: jest.fn(),
+        }));
+        const book = {
+            ready: Promise.resolve(),
+            open: jest.fn(async () => {}),
+            destroy: jest.fn(),
+            navigation: { toc: [{ label: 'Chapter 1', href: 'ch1.xhtml' }] },
+            spine: {
+                length: 2,
+                get: jest.fn(id => typeof id === 'number'
+                    ? sections[id] : sections.find(s => s.href === id)),
+            },
+            load: jest.fn(),
+            archive: { createUrl: jest.fn(async src => 'blob:' + src), urlCache: {} },
+            sections,
+        };
+        books.push(book);
+        selectFile('prefaced.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        expect(messages).toContain('RELOAD_DATA');
+        const epubWrite = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => Number.isSafeInteger(value?.pendingReaderReloadRevision));
+        expect(epubWrite.pendingDocumentExportAvailable).toBe(true);
+
+        const frame = document.getElementById('playerFrame');
+        const responses = [];
+        frame.contentWindow.postMessage.mockImplementation((message) => {
+            if (message?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE') {
+                responses.push(message);
+            }
+        });
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_EXPORT_DOCUMENT_REQUEST', requestId: 'exp-1' },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < 40 && responses.length === 0; i++) await tick();
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(true);
+        expect(responses[0].chapters.map(c => c.label)).toEqual([
+            'Front matter', 'Chapter 1',
+        ]);
+        expect(responses[0].chapters[0].blocks.map(b => b.content).join(' '))
+            .toContain('Preface hello.');
+        expect(book.archive.createUrl).not.toHaveBeenCalled();
+
+        const bytes = new (require('util').TextEncoder)().encode('Plain text book.');
+        selectFile('plain.txt', 'text/plain').succeed(bytes.buffer);
+        for (let i = 0; i < 40 &&
+            !browser.storage.local.set.mock.calls.some(([value]) =>
+                value.pendingTitle === 'plain.txt');
+            i++) await tick();
+        const textWrite = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'plain.txt');
+        expect(textWrite.pendingDocumentExportAvailable).toBe(true);
+    });
 });

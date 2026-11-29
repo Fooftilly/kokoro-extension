@@ -172,20 +172,33 @@ export function looksLikeMp3(bytes) {
 }
 
 /**
- * @param {{ sourceKind: 'article' | 'reader-chapter' | 'selection' }} opts
+ * @param {{
+ *   sourceKind: 'article' | 'reader-chapter' | 'selection',
+ *   documentExportAvailable?: boolean,
+ * }} opts
  * @returns {Array<{ id: string, available: boolean, reason?: string }>}
  */
-export function listAvailableScopes({ sourceKind }) {
+export function listAvailableScopes({
+    sourceKind,
+    documentExportAvailable = true,
+}) {
     const kind = sourceKind === 'reader-chapter' || sourceKind === 'article' ||
         sourceKind === 'selection'
         ? sourceKind
         : 'selection';
 
     if (kind === 'reader-chapter') {
+        const documentScope = documentExportAvailable === true
+            ? { id: EXPORT_SCOPE.DOCUMENT, available: true }
+            : {
+                id: EXPORT_SCOPE.DOCUMENT,
+                available: false,
+                reason: 'Entire-document export is not available for this file type yet',
+            };
         return [
             { id: EXPORT_SCOPE.SENTENCE, available: true },
             { id: EXPORT_SCOPE.CHAPTER, available: true },
-            { id: EXPORT_SCOPE.DOCUMENT, available: true },
+            documentScope,
         ];
     }
 

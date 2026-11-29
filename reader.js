@@ -1758,29 +1758,35 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
 
 // --- Content Processing & Extraction ---
 
-async function extractBlocks(section, bodyElement, sourceBook = book) {
-    if (!bodyElement) return [];
-
-    // 1. Resolve images
-    if (typeof bodyElement.querySelectorAll === 'function') {
-        const images = bodyElement.querySelectorAll('img');
-        for (const img of images) {
-            const src = img.getAttribute('src');
-            if (src && sourceBook) {
-                try {
-                    // Resolve relative path within the selected EPUB
-                    const baseUrl = new URL(section.url || section.href, "http://temp/").href;
-                    const absolutePath = new URL(src, baseUrl).pathname;
-                    const url = await sourceBook.archive.createUrl(absolutePath);
-                    img.src = url;
-                } catch (e) {
-                    console.warn("Failed to resolve image", src, e);
-                }
-            }
+/** Resolve EPUB archive image URLs into the chapter DOM for playback display. */
+async function resolveDocumentImages(section, bodyElement, sourceBook) {
+    if (!sourceBook || typeof bodyElement?.querySelectorAll !== 'function') return;
+    const images = bodyElement.querySelectorAll('img');
+    for (const img of images) {
+        const src = img.getAttribute('src');
+        if (!src) continue;
+        try {
+            const baseUrl = new URL(section.url || section.href, 'http://temp/').href;
+            const absolutePath = new URL(src, baseUrl).pathname;
+            img.src = await sourceBook.archive.createUrl(absolutePath);
+        } catch (e) {
+            console.warn('Failed to resolve image', src, e);
         }
     }
+}
 
-    // 2. Extract raw blocks
+async function extractBlocks(section, bodyElement, sourceBook = book, {
+    resolveImages = true,
+} = {}) {
+    if (!bodyElement) return [];
+
+    // Playback needs displayable image URLs. Entire-document audio export only
+    // needs speakable text — skip archive.createUrl to avoid retaining blobs.
+    if (resolveImages) {
+        await resolveDocumentImages(section, bodyElement, sourceBook);
+    }
+
+    // Extract raw blocks
     const blocks = [];
     const usedIds = new Set();
     let pendingIds = [];
@@ -1822,7 +1828,9 @@ async function extractBlocks(section, bodyElement, sourceBook = book) {
                 });
                 pendingIds = []; // Reset after assigning to a block
             } else if (tagName === 'img') {
-                blocks.push({ type: 'image', src: node.src, ids: [...pendingIds] });
+                if (resolveImages) {
+                    blocks.push({ type: 'image', src: node.src, ids: [...pendingIds] });
+                }
                 pendingIds = [];
             } else {
                 for (const child of node.childNodes) {
@@ -2032,6 +2040,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
             ? false
             : (continuePlaying || settings.autoplayReader === true),
         pendingContinuousReader: Boolean(requestedBook && settings.continuousReader === true),
+        // Entire-document export is EPUB/text only until #198 PDF orchestration.
+        pendingDocumentExportAvailable: Boolean(book || textDocument),
     };
     // Storage updates can finish out of order even when chapter extraction
     // completed in the desired order. Serialize writes; ignore stale requests
@@ -2158,20 +2168,22 @@ function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel)
 async function extractSectionBlocksForExport(
     section, exportBook, { isCancelled, generation, requestId },
 ) {
-    const blocks = await consumeSection(section, exportBook, async doc => {
-        if (isCancelled() ||
-            !documentExportIsCurrent(generation, requestId, exportBook)) {
-            return null;
+        const blocks = await consumeSection(section, exportBook, async doc => {
+            if (isCancelled() ||
+                !documentExportIsCurrent(generation, requestId, exportBook)) {
+                return null;
+            }
+            const body = doc.body ||
+                (doc.documentElement ? doc.documentElement : doc);
+            return extractBlocks(section, body, exportBook, {
+                resolveImages: false,
+            });
+        });
+        if (!blocks) {
+            throw new DOMException('Document export cancelled', 'AbortError');
         }
-        const body = doc.body ||
-            (doc.documentElement ? doc.documentElement : doc);
-        return extractBlocks(section, body, exportBook);
-    });
-    if (!blocks) {
-        throw new DOMException('Document export cancelled', 'AbortError');
+        return blocks;
     }
-    return blocks;
-}
 
 /**
  * Walk applicable spine sections once for Entire-document export (#197).
@@ -2205,15 +2217,18 @@ async function collectEpubDocumentExportChapters({
         const section = spine.get(i);
         if (!section) continue;
         const sectionHref = section.href;
-        // Start a new export chapter only at TOC base files; still include
-        // non-TOC continuation spine files under the preceding chapter.
+        // Start a new export chapter at TOC base files; continue non-TOC spine
+        // under the current chapter. Readable linear spine before the first
+        // TOC entry becomes a fallback "Front matter" chapter (#197).
         if (tocBaseToLabel.has(sectionHref)) {
             current = beginExportChapterAtToc(
                 chapters, current, sectionHref, tocBaseToLabel);
         } else if (!current) {
-            // Spine content before the first TOC entry is skipped for export
-            // (same as playback chapter navigation, which starts at flatToc[0]).
-            continue;
+            current = {
+                href: sectionHref,
+                label: 'Front matter',
+                blocks: [],
+            };
         }
 
         const blocks = await extractSectionBlocksForExport(
@@ -2246,6 +2261,10 @@ async function collectDocumentExportChapters({
         throw new Error('Open a document before exporting the entire book');
     }
     if (textDocument) return textDocumentExportPayload();
+    if (pdfDocument) {
+        throw new Error(
+            'Entire-document export is not available for PDF yet');
+    }
     if (!book) {
         throw new Error(
             'Entire-document export requires an open EPUB or text document');

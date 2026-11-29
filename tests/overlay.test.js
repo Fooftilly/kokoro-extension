@@ -170,6 +170,7 @@ async function withDocumentReaderOverlay(revision, run, extras = {}) {
             pendingAutoplay: false,
             pendingTtsBackend: 'mediapipe',
             pendingReaderReloadRevision: revision,
+            pendingDocumentExportAvailable: true,
             ...extras,
         });
         window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
@@ -789,6 +790,16 @@ describe('overlay.js logic', () => {
             expect(select.querySelector('option[value="document"]').textContent)
                 .toMatch(/Entire document/i);
         }, { pendingTtsBackend: undefined });
+    });
+
+    test('PDF reader hides entire-document export until #198', async () => {
+        await withDocumentReaderOverlay(4, async () => {
+            const select = document.getElementById('exportScope');
+            const values = [...select.options].map(o => o.value);
+            expect(values).toEqual(expect.arrayContaining(['sentence', 'chapter']));
+            expect(values).not.toContain('document');
+            expect(select.querySelector('option[value="document"]')).toBeNull();
+        }, { pendingDocumentExportAvailable: false });
     });
 
     test('cancel during entire-document chapter collection notifies the reader', async () => {
