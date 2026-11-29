@@ -93,6 +93,14 @@ function allocateReaderSessionId() {
 
 const readerSessionId = allocateReaderSessionId();
 
+function removeReaderSessionSnapshot() {
+    return browser.storage.local.remove(
+        readerPendingStorageKey(readerSessionId),
+    ).catch(error => {
+        console.warn('Cannot clear reader session snapshot', error);
+    });
+}
+
 (function bindPlayerFrameSession() {
     if (!playerFrame) return;
     // Unit tests mount a bare iframe with no src — skip rebinding.
@@ -183,6 +191,10 @@ const initialPlayerCleanup = browser.storage.local.remove([
     'pendingText', 'pendingContent', 'pendingVoice', 'pendingTitle',
 ]).catch(error => {
     console.warn('Cannot clear previous reader audio data', error);
+});
+void removeReaderSessionSnapshot();
+window.addEventListener('unload', () => {
+    void removeReaderSessionSnapshot();
 });
 
 const dropZone = document.getElementById('dropZone');
@@ -1846,6 +1858,25 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
     const usedIds = new Set();
     let pendingIds = [];
 
+    function descendantSpeakableText(node) {
+        if (!node) return '';
+        if (node.nodeType === Node.TEXT_NODE) {
+            return node.textContent || '';
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) {
+            return '';
+        }
+        const tagName = node.tagName.toLowerCase();
+        if (['script', 'style', 'noscript'].includes(tagName)) {
+            return '';
+        }
+        let text = '';
+        for (const child of node.childNodes) {
+            text += descendantSpeakableText(child);
+        }
+        return text;
+    }
+
     function walk(node) {
         if (node.nodeType === Node.ELEMENT_NODE) {
             const tagName = node.tagName.toLowerCase();
@@ -1879,7 +1910,7 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
                     type: (tagName === 'p' || tagName === 'li' || tagName === 'blockquote') ? 'text' : tagName,
                     ids: [...pendingIds],
                     html: node.innerHTML,
-                    content: node.textContent.trim()
+                    content: descendantSpeakableText(node).trim()
                 });
                 pendingIds = []; // Reset after assigning to a block
             } else if (tagName === 'img') {

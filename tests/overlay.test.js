@@ -898,7 +898,40 @@ describe('overlay.js logic', () => {
     });
 
     test('Entire document Save starts when the open chapter has no sentences', async () => {
-        await withDocumentReaderOverlay(12, async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        const { processContent } = require('../text-processor.js');
+        processContent.mockClear();
+        processContent.mockImplementationOnce(() => ({
+            sentences: [],
+            renderData: [],
+        }));
+        try {
+            window.history.replaceState(
+                {},
+                '',
+                '/overlay.html?waitForData=true&readerSessionId=test-reader-session',
+            );
+            browser.storage.local.get.mockResolvedValueOnce({
+                pendingText: '\u00a0',
+                pendingContent: [{ type: 'text', content: '\u00a0' }],
+                pendingTitle: 'Chapter 1',
+                pendingAutoplay: false,
+                pendingTtsBackend: 'mediapipe',
+                pendingReaderReloadRevision: 12,
+                pendingDocumentExportAvailable: true,
+                pendingReaderSessionId: 'test-reader-session',
+                'kokoroReaderPending:test-reader-session': {
+                    pendingText: '\u00a0',
+                    pendingContent: [{ type: 'text', content: '\u00a0' }],
+                    pendingTitle: 'Chapter 1',
+                    pendingAutoplay: false,
+                    pendingTtsBackend: 'mediapipe',
+                    pendingReaderReloadRevision: 12,
+                    pendingDocumentExportAvailable: true,
+                    pendingReaderSessionId: 'test-reader-session',
+                },
+            });
             let requested = false;
             window.parent.postMessage.mockImplementation((message) => {
                 if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
@@ -918,18 +951,21 @@ describe('overlay.js logic', () => {
                     });
                 }
             });
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await new Promise(resolve => setTimeout(resolve, 20));
             document.getElementById('exportScope').value = 'document';
             document.getElementById('saveAudio').click();
             await new Promise(resolve => setTimeout(resolve, 40));
+            expect(processContent).toHaveBeenCalledWith(
+                [{ type: 'text', content: '\u00a0' }],
+                expect.any(Intl.Segmenter),
+            );
             expect(requested).toBe(true);
             expect(document.getElementById('status').textContent)
                 .not.toMatch(/No selected sentence/i);
-        }, {
-            // Image-only / blank opener: no playback sentences, but document
-            // export capability remains available for later chapters.
-            pendingText: '\u00a0',
-            pendingContent: [{ type: 'text', content: '\u00a0' }],
-        });
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
     });
 
     test('cancel during entire-document chapter collection notifies the reader', async () => {

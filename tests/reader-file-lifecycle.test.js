@@ -2239,6 +2239,20 @@ describe('EPUB file read/parse lifecycle', () => {
         }));
     });
 
+    test('reader unload removes only its own session-scoped pending snapshot', async () => {
+        const book = createMockBook('Book A');
+        books.push(book);
+        selectFile('cleanup.epub').succeed();
+        await expectLoaded('Book A');
+        const sessionId = latestReaderSessionId();
+        browser.storage.local.remove.mockClear();
+
+        window.dispatchEvent(new Event('unload'));
+
+        expect(browser.storage.local.remove.mock.calls.some(([key]) =>
+            key === 'kokoroReaderPending:' + sessionId)).toBe(true);
+    });
+
     test('ACK and document export require this reader session id', async () => {
         const book = createMockBook('Book A');
         books.push(book);
@@ -2278,5 +2292,24 @@ describe('EPUB file read/parse lifecycle', () => {
             ok: false,
             error: expect.stringMatching(/different reader/i),
         }));
+    });
+
+    test('chapter extraction ignores nested script text in paragraph content', async () => {
+        const sections = [{
+            href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p>Hello.<script>UNSPOKEN_CODE</script> World.</p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'One', href: 'c1.xhtml' }]);
+        books.push(book);
+        selectFile('script-filter.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const write = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'One');
+        expect(write.pendingContent[0].content).toBe('Hello. World.');
     });
 });
