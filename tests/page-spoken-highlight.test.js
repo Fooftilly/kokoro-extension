@@ -171,15 +171,111 @@ describe('page-spoken-highlight helpers (#199)', () => {
             document.getElementById('p'), 'Unique spoken sentence here.');
         const set = jest.fn();
         const del = jest.fn();
+        const get = jest.fn();
         const HighlightCtor = jest.fn(function Highlight() {});
         const result = applySpokenHighlight(document, range, {
             Highlight: HighlightCtor,
-            CSS: { highlights: { set, delete: del } },
+            CSS: { highlights: { set, get, delete: del } },
         });
         expect(result.mode).toBe('css-highlight');
         expect(HighlightCtor).toHaveBeenCalled();
-        expect(set).toHaveBeenCalledWith(HIGHLIGHT_NAME, expect.any(Object));
+        expect(set).toHaveBeenCalledWith(
+            expect.stringMatching(new RegExp(`^${HIGHLIGHT_NAME}-\\d+$`)),
+            expect.any(Object));
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBeNull();
+    });
+
+    test('CSS highlight cleanup deletes only the exact object registered by the extension', () => {
+        document.body.innerHTML = '<p id="p">CSS cleanup sentence.</p>';
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'CSS cleanup sentence.');
+        const registry = new Map();
+        const globals = {
+            Highlight: jest.fn(function HighlightCtor(innerRange) {
+                this.range = innerRange;
+            }),
+            CSS: {
+                highlights: {
+                    set: jest.fn((name, value) => registry.set(name, value)),
+                    get: jest.fn((name) => registry.get(name)),
+                    delete: jest.fn((name) => registry.delete(name)),
+                },
+            },
+        };
+
+        applySpokenHighlight(document, range, globals);
+        const [[name, highlight]] = Array.from(registry.entries());
+        expect(name).toMatch(new RegExp(`^${HIGHLIGHT_NAME}-\\d+$`));
+        expect(highlight).toBeTruthy();
+
+        clearSpokenHighlight(document, globals);
+        expect(globals.CSS.highlights.get).toHaveBeenCalledWith(name);
+        expect(globals.CSS.highlights.delete).toHaveBeenCalledWith(name);
+        expect(registry.has(name)).toBe(false);
+    });
+
+    test('CSS highlight cleanup leaves pre-existing and externally replaced registry entries intact', () => {
+        document.body.innerHTML = '<p id="p">Registry collision sentence.</p>';
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Registry collision sentence.');
+        const registry = new Map([
+            [HIGHLIGHT_NAME, { owner: 'page' }],
+        ]);
+        const globals = {
+            Highlight: jest.fn(function HighlightCtor(innerRange) {
+                this.range = innerRange;
+            }),
+            CSS: {
+                highlights: {
+                    set: jest.fn((name, value) => registry.set(name, value)),
+                    get: jest.fn((name) => registry.get(name)),
+                    delete: jest.fn((name) => registry.delete(name)),
+                },
+            },
+        };
+
+        applySpokenHighlight(document, range, globals);
+        expect(registry.get(HIGHLIGHT_NAME)).toEqual({ owner: 'page' });
+        const ownedEntry = Array.from(registry.entries()).find(
+            ([name]) => name !== HIGHLIGHT_NAME);
+        expect(ownedEntry).toBeTruthy();
+
+        const [ownedName] = ownedEntry;
+        const replaced = { owner: 'external-replacement' };
+        registry.set(ownedName, replaced);
+        clearSpokenHighlight(document, globals);
+
+        expect(globals.CSS.highlights.delete).not.toHaveBeenCalled();
+        expect(registry.get(HIGHLIGHT_NAME)).toEqual({ owner: 'page' });
+        expect(registry.get(ownedName)).toBe(replaced);
+    });
+
+    test('repeated CSS highlighting cleans up the previous owned entry and keeps the latest one', () => {
+        document.body.innerHTML = '<p id="p">Repeat CSS sentence.</p>';
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Repeat CSS sentence.');
+        const registry = new Map();
+        const globals = {
+            Highlight: jest.fn(function HighlightCtor(innerRange) {
+                this.range = innerRange;
+            }),
+            CSS: {
+                highlights: {
+                    set: jest.fn((name, value) => registry.set(name, value)),
+                    get: jest.fn((name) => registry.get(name)),
+                    delete: jest.fn((name) => registry.delete(name)),
+                },
+            },
+        };
+
+        applySpokenHighlight(document, range, globals);
+        const [firstName] = Array.from(registry.keys());
+
+        applySpokenHighlight(document, range, globals);
+        const names = Array.from(registry.keys());
+        expect(names).toHaveLength(1);
+        expect(names[0]).not.toBe(firstName);
+        expect(globals.CSS.highlights.delete).toHaveBeenCalledWith(firstName);
     });
 
     test('applySpokenHighlight falls back to extension-owned rect layer', () => {
@@ -212,8 +308,9 @@ describe('page-spoken-highlight helpers (#199)', () => {
         const siteLayer = document.getElementById(HIGHLIGHT_LAYER_ID);
         const removeSpy = jest.spyOn(siteLayer, 'remove');
         const del = jest.fn();
+        const get = jest.fn();
         // Never applied a highlight — must not touch page markup or registry.
-        clearSpokenHighlight(document, { CSS: { highlights: { delete: del } } });
+        clearSpokenHighlight(document, { CSS: { highlights: { get, delete: del } } });
         expect(del).not.toHaveBeenCalled();
         expect(removeSpy).not.toHaveBeenCalled();
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBe(siteLayer);
@@ -238,7 +335,7 @@ describe('page-spoken-highlight helpers (#199)', () => {
         const owned = document.getElementById(HIGHLIGHT_LAYER_ID);
         expect(owned).not.toBeNull();
         expect(owned.getAttribute('data-kokoro-spoken-highlight')).toBe('1');
-        clearSpokenHighlight(document, { CSS: { highlights: { delete: del } } });
+        clearSpokenHighlight(document, { CSS: { highlights: { get, delete: del } } });
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBeNull();
         // CSS delete only when we registered a Highlight entry.
         expect(del).not.toHaveBeenCalled();
