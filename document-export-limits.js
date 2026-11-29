@@ -1,0 +1,78 @@
+/**
+ * Shared entire-document export caps (#197).
+ * Kept separate from audio-export.js so reader collection can enforce budgets
+ * without coupling the document reader to overlay packaging helpers.
+ */
+
+export const DOCUMENT_EXPORT_LIMITS = Object.freeze({
+    MAX_SENTENCES: 500,
+    MAX_CHARS: 120_000,
+    MAX_CHAPTERS: 100,
+});
+
+/**
+ * Per-reader storage key for pending* playback snapshots (#197).
+ * Sibling tabs keep writing shared flat pending* keys; each reader iframe
+ * reads only its own scoped blob so a foreign overwrite cannot strand it.
+ */
+export function readerPendingStorageKey(sessionId) {
+    return 'kokoroReaderPending:' + String(sessionId || '');
+}
+
+/**
+ * Running raw-text budget for reader chapter collection. Throws before the
+ * caller appends `nextChars` when the document would exceed MAX_CHARS.
+ */
+export function assertDocumentCollectionBudget(currentChars, nextChars = 0) {
+    const current = Number.isFinite(currentChars) ? currentChars : 0;
+    const next = Number.isFinite(nextChars) ? nextChars : 0;
+    if (current + next > DOCUMENT_EXPORT_LIMITS.MAX_CHARS) {
+        throw new RangeError(
+            'Export exceeds the ' + DOCUMENT_EXPORT_LIMITS.MAX_CHARS +
+            '-character length limit; choose a smaller scope');
+    }
+    return current + next;
+}
+
+/** Escape plain speakable text so processContent can treat it as HTML safely. */
+export function escapePlainTextAsHtml(text) {
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+/**
+ * Convert extracted blocks into text-only export payloads.
+ * Drops images and non-speakable markup so collection budgets track speakable
+ * text and the overlay never receives huge inline HTML (#197).
+ * Fragment `id` / `ids` are playback/bookmark anchors only — omit them from
+ * export so they cannot bloat the postMessage payload outside MAX_CHARS.
+ */
+export function toTextOnlyExportBlocks(blocks) {
+    const out = [];
+    for (const block of blocks || []) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'image') continue;
+        const content = typeof block.content === 'string'
+            ? block.content.trim()
+            : '';
+        if (!content) continue;
+        out.push({
+            type: block.type || 'text',
+            content,
+            html: escapePlainTextAsHtml(content),
+        });
+    }
+    return out;
+}
+
+/** Speakable character weight for text-only export blocks. */
+export function blocksSpeakableCharCount(blocks) {
+    let chars = 0;
+    for (const block of blocks || []) {
+        if (typeof block?.content === 'string') chars += block.content.length;
+    }
+    return chars;
+}

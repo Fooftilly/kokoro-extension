@@ -205,7 +205,9 @@ describe('EPUB chapter loading and storage ordering', () => {
         await nextTurn();
         await nextTurn();
 
-        expect(browser.storage.local.remove).toHaveBeenCalledTimes(1);
+        expect(browser.storage.local.remove).toHaveBeenCalledWith([
+            'pendingText', 'pendingContent', 'pendingVoice', 'pendingTitle',
+        ]);
         expect(browser.storage.local.set).not.toHaveBeenCalled();
         expect(messages).toEqual([]);
 
