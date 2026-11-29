@@ -28,6 +28,62 @@ describe('page-spoken-highlight helpers (#199)', () => {
         clearSpokenHighlight(document);
     });
 
+    function stubViewport(width = 800, height = 600) {
+        Object.defineProperty(document.defaultView, 'innerWidth', {
+            configurable: true, value: width,
+        });
+        Object.defineProperty(document.defaultView, 'innerHeight', {
+            configurable: true, value: height,
+        });
+    }
+
+    function stubPanelBox(panel, box) {
+        panel.getBoundingClientRect = () => ({ ...box, toJSON() { return this; } });
+    }
+
+    function stubPanelOverflow(panel, overflow) {
+        const view = document.defaultView;
+        const originalGcs = view.getComputedStyle;
+        view.getComputedStyle = (el) => (el === panel
+            ? overflow
+            : originalGcs.call(view, el));
+        return () => { view.getComputedStyle = originalGcs; };
+    }
+
+    function clientRect(top, left, width, height) {
+        return {
+            top, left, width, height,
+            bottom: top + height, right: left + width,
+            toJSON() { return this; },
+        };
+    }
+
+    function withMockRaf(run) {
+        const rafCallbacks = [];
+        const view = document.defaultView;
+        const originalRaf = view.requestAnimationFrame;
+        view.requestAnimationFrame = (cb) => {
+            rafCallbacks.push(cb);
+            return rafCallbacks.length;
+        };
+        try {
+            return run(rafCallbacks, view);
+        } finally {
+            view.requestAnimationFrame = originalRaf;
+            clearSpokenHighlight(document);
+        }
+    }
+
+    function stubMovingRange(element, needle, initialTop) {
+        const range = findSentenceRangeInElement(element, needle);
+        let top = initialTop;
+        range.getClientRects = () => [clientRect(top, 10, 50, 12)];
+        return {
+            range,
+            setTop(next) { top = next; },
+        };
+    }
+
     test('normalizePageText collapses whitespace', () => {
         expect(normalizePageText('  Hello\n  world  ')).toBe('Hello world');
         expect(normalizePageText(null)).toBe('');
@@ -194,37 +250,22 @@ describe('page-spoken-highlight helpers (#199)', () => {
               <p id="p">Clipped spoken sentence.</p>
             </div>`;
         const panel = document.getElementById('panel');
-        const p = document.getElementById('p');
-        panel.getBoundingClientRect = () => ({
-            top: 100, left: 10, bottom: 140, right: 110,
-            width: 100, height: 40, toJSON() { return this; },
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Clipped spoken sentence.');
+        stubViewport();
+        stubPanelBox(panel, {
+            top: 100, left: 10, bottom: 140, right: 110, width: 100, height: 40,
         });
-        const range = findSentenceRangeInElement(p, 'Clipped spoken sentence.');
-        Object.defineProperty(document.defaultView, 'innerWidth', {
-            configurable: true, value: 800,
+        const restore = stubPanelOverflow(panel, {
+            overflow: 'auto', overflowX: 'auto', overflowY: 'auto',
         });
-        Object.defineProperty(document.defaultView, 'innerHeight', {
-            configurable: true, value: 600,
-        });
-        const view = document.defaultView;
-        const originalGcs = view.getComputedStyle;
-        view.getComputedStyle = (el) => {
-            if (el === panel) {
-                return { overflow: 'auto', overflowX: 'auto', overflowY: 'auto' };
-            }
-            return originalGcs.call(view, el);
-        };
         try {
             // Fully outside the overflow panel → suppressed.
-            expect(clipClientRectsToVisible(document, range, [{
-                top: 200, left: 20, bottom: 220, right: 80,
-                width: 60, height: 20, toJSON() { return this; },
-            }])).toEqual([]);
+            expect(clipClientRectsToVisible(
+                document, range, [clientRect(200, 20, 60, 20)])).toEqual([]);
             // Partially visible inside panel → clipped to intersection.
-            const partial = clipClientRectsToVisible(document, range, [{
-                top: 90, left: 20, bottom: 130, right: 80,
-                width: 60, height: 40, toJSON() { return this; },
-            }]);
+            const partial = clipClientRectsToVisible(
+                document, range, [clientRect(90, 20, 60, 40)]);
             expect(partial).toHaveLength(1);
             expect(partial[0]).toEqual(expect.objectContaining({
                 top: 100, left: 20, bottom: 130, right: 80,
@@ -234,7 +275,7 @@ describe('page-spoken-highlight helpers (#199)', () => {
                 { top: 20, left: 20, bottom: 30, right: 30 },
             )).toBeNull();
         } finally {
-            view.getComputedStyle = originalGcs;
+            restore();
         }
     });
 
@@ -244,131 +285,75 @@ describe('page-spoken-highlight helpers (#199)', () => {
               <p id="p">Axis clipped spoken sentence.</p>
             </div>`;
         const panel = document.getElementById('panel');
-        const p = document.getElementById('p');
-        panel.getBoundingClientRect = () => ({
-            top: 50, left: 10, bottom: 90, right: 90,
-            width: 80, height: 40, toJSON() { return this; },
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Axis clipped spoken sentence.');
+        stubViewport();
+        stubPanelBox(panel, {
+            top: 50, left: 10, bottom: 90, right: 90, width: 80, height: 40,
         });
-        const range = findSentenceRangeInElement(p, 'Axis clipped spoken sentence.');
-        Object.defineProperty(document.defaultView, 'innerWidth', {
-            configurable: true, value: 800,
+        const restore = stubPanelOverflow(panel, {
+            overflow: '', overflowX: 'clip', overflowY: 'visible',
         });
-        Object.defineProperty(document.defaultView, 'innerHeight', {
-            configurable: true, value: 600,
-        });
-        const view = document.defaultView;
-        const originalGcs = view.getComputedStyle;
-        view.getComputedStyle = (el) => {
-            if (el === panel) {
-                return { overflow: '', overflowX: 'clip', overflowY: 'visible' };
-            }
-            return originalGcs.call(view, el);
-        };
         try {
             // Below the panel box but inside viewport — overflow-y:visible keeps it.
-            const vertical = clipClientRectsToVisible(document, range, [{
-                top: 120, left: 20, bottom: 140, right: 70,
-                width: 50, height: 20, toJSON() { return this; },
-            }]);
+            const vertical = clipClientRectsToVisible(
+                document, range, [clientRect(120, 20, 50, 20)]);
             expect(vertical).toHaveLength(1);
             expect(vertical[0]).toEqual(expect.objectContaining({
                 top: 120, left: 20, bottom: 140, right: 70,
             }));
             // Outside the panel horizontally — overflow-x:clip suppresses it.
-            expect(clipClientRectsToVisible(document, range, [{
-                top: 60, left: 120, bottom: 80, right: 160,
-                width: 40, height: 20, toJSON() { return this; },
-            }])).toEqual([]);
+            expect(clipClientRectsToVisible(
+                document, range, [clientRect(60, 120, 40, 20)])).toEqual([]);
         } finally {
-            view.getComputedStyle = originalGcs;
+            restore();
         }
     });
 
     test('rect-overlay recomputes fixed positions on scroll', () => {
         document.body.innerHTML = '<p id="p">Scrollable spoken sentence.</p>';
-        const range = findSentenceRangeInElement(
-            document.getElementById('p'), 'Scrollable spoken sentence.');
-        let top = 40;
-        range.getClientRects = () => [{
-            top, left: 10, width: 50, height: 12,
-            bottom: top + 12, right: 60, toJSON() { return this; },
-        }];
-        const rafCallbacks = [];
-        const view = document.defaultView;
-        const originalRaf = view.requestAnimationFrame;
-        view.requestAnimationFrame = (cb) => {
-            rafCallbacks.push(cb);
-            return rafCallbacks.length;
-        };
-        try {
-            applySpokenHighlight(document, range, { Highlight: undefined, CSS: {} });
+        const moving = stubMovingRange(
+            document.getElementById('p'), 'Scrollable spoken sentence.', 40);
+        withMockRaf((rafCallbacks, view) => {
+            applySpokenHighlight(document, moving.range, {
+                Highlight: undefined, CSS: {},
+            });
             const layer = document.getElementById(HIGHLIGHT_LAYER_ID);
             expect(layer.children[0].style.top).toBe('40px');
-            top = 12;
+            moving.setTop(12);
             view.dispatchEvent(new Event('scroll'));
             expect(rafCallbacks.length).toBe(1);
             rafCallbacks[0]();
             expect(layer.children[0].style.top).toBe('12px');
-        } finally {
-            view.requestAnimationFrame = originalRaf;
-            clearSpokenHighlight(document);
-        }
+        });
     });
 
     test('refreshSpokenHighlightGeometry repaints without a new apply call', () => {
         document.body.innerHTML = '<p id="p">Geometry refresh spoken sentence.</p>';
-        const range = findSentenceRangeInElement(
-            document.getElementById('p'), 'Geometry refresh spoken sentence.');
-        let top = 40;
-        range.getClientRects = () => [{
-            top, left: 10, width: 50, height: 12,
-            bottom: top + 12, right: 60, toJSON() { return this; },
-        }];
-        const rafCallbacks = [];
-        const view = document.defaultView;
-        const originalRaf = view.requestAnimationFrame;
-        view.requestAnimationFrame = (cb) => {
-            rafCallbacks.push(cb);
-            return rafCallbacks.length;
-        };
-        try {
-            applySpokenHighlight(document, range, { Highlight: undefined, CSS: {} });
+        const moving = stubMovingRange(
+            document.getElementById('p'), 'Geometry refresh spoken sentence.', 40);
+        withMockRaf((rafCallbacks) => {
+            applySpokenHighlight(document, moving.range, {
+                Highlight: undefined, CSS: {},
+            });
             const layer = document.getElementById(HIGHLIGHT_LAYER_ID);
             expect(layer.children[0].style.top).toBe('40px');
-            top = 18;
+            moving.setTop(18);
             refreshSpokenHighlightGeometry();
             expect(rafCallbacks.length).toBe(1);
             rafCallbacks[0]();
             expect(layer.children[0].style.top).toBe('18px');
-        } finally {
-            view.requestAnimationFrame = originalRaf;
-            clearSpokenHighlight(document);
-        }
+        });
     });
 
     test('initially clipped range keeps listeners and paints after scroll-into-view', () => {
         document.body.innerHTML = '<p id="p">Offscreen spoken sentence.</p>';
+        stubViewport();
         const range = findSentenceRangeInElement(
             document.getElementById('p'), 'Offscreen spoken sentence.');
-        Object.defineProperty(document.defaultView, 'innerWidth', {
-            configurable: true, value: 800,
-        });
-        Object.defineProperty(document.defaultView, 'innerHeight', {
-            configurable: true, value: 600,
-        });
         let top = 900; // fully below the viewport on first paint
-        range.getClientRects = () => [{
-            top, left: 10, width: 80, height: 14,
-            bottom: top + 14, right: 90, toJSON() { return this; },
-        }];
-        const rafCallbacks = [];
-        const view = document.defaultView;
-        const originalRaf = view.requestAnimationFrame;
-        view.requestAnimationFrame = (cb) => {
-            rafCallbacks.push(cb);
-            return rafCallbacks.length;
-        };
-        try {
+        range.getClientRects = () => [clientRect(top, 10, 80, 14)];
+        withMockRaf((rafCallbacks, view) => {
             const first = applySpokenHighlight(document, range, {
                 Highlight: undefined, CSS: {},
             });
@@ -386,9 +371,6 @@ describe('page-spoken-highlight helpers (#199)', () => {
             expect(layer.getAttribute('data-kokoro-spoken-highlight')).toBe('1');
             expect(layer.children).toHaveLength(1);
             expect(layer.children[0].style.top).toBe('120px');
-        } finally {
-            view.requestAnimationFrame = originalRaf;
-            clearSpokenHighlight(document);
-        }
+        });
     });
 });

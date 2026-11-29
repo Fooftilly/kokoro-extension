@@ -240,6 +240,29 @@
     }
 
     /**
+     * Intersect `clip` with an ancestor's overflow box, axis by axis.
+     * overflow-x:clip + overflow-y:visible must not suppress vertical paint.
+     * Returns null when the result has no area.
+     */
+    function intersectClipWithOverflowBox(clip, box, style) {
+        // Fall back to the shorthand when an axis value is unset (some
+        // environments only expose `overflow`).
+        const clipX = overflowClipsAxis(style.overflowX || style.overflow);
+        const clipY = overflowClipsAxis(style.overflowY || style.overflow);
+        if (!clipX && !clipY) return clip;
+        const next = {
+            top: clipY ? Math.max(clip.top, box.top) : clip.top,
+            left: clipX ? Math.max(clip.left, box.left) : clip.left,
+            bottom: clipY ? Math.min(clip.bottom, box.bottom) : clip.bottom,
+            right: clipX ? Math.min(clip.right, box.right) : clip.right,
+        };
+        next.width = next.right - next.left;
+        next.height = next.bottom - next.top;
+        if (!(next.bottom > next.top) || !(next.right > next.left)) return null;
+        return next;
+    }
+
+    /**
      * Visible client area for painting: viewport ∩ overflow-clipping ancestors.
      * Returns null when the range is fully clipped out.
      */
@@ -262,29 +285,10 @@
             if (node.nodeType === Node.ELEMENT_NODE) {
                 const style = view.getComputedStyle?.(node);
                 if (style) {
-                    // Clip each axis independently — overflow-x:clip with
-                    // overflow-y:visible must not suppress vertical paint.
-                    // Fall back to the shorthand when an axis value is unset
-                    // (some environments only expose `overflow`).
-                    const ox = style.overflowX || style.overflow;
-                    const oy = style.overflowY || style.overflow;
-                    const clipX = overflowClipsAxis(ox);
-                    const clipY = overflowClipsAxis(oy);
-                    if (clipX || clipY) {
-                        const box = node.getBoundingClientRect();
-                        const next = {
-                            top: clipY ? Math.max(clip.top, box.top) : clip.top,
-                            left: clipX ? Math.max(clip.left, box.left) : clip.left,
-                            bottom: clipY ? Math.min(clip.bottom, box.bottom) : clip.bottom,
-                            right: clipX ? Math.min(clip.right, box.right) : clip.right,
-                        };
-                        next.width = next.right - next.left;
-                        next.height = next.bottom - next.top;
-                        if (!(next.bottom > next.top) || !(next.right > next.left)) {
-                            return null;
-                        }
-                        clip = next;
-                    }
+                    const next = intersectClipWithOverflowBox(
+                        clip, node.getBoundingClientRect(), style);
+                    if (!next) return null;
+                    clip = next;
                 }
             }
             node = node.parentElement;
