@@ -1766,7 +1766,8 @@ async function resolveDocumentImages(section, bodyElement, sourceBook) {
         const src = img.getAttribute('src');
         if (!src) continue;
         try {
-            const baseUrl = new URL(section.url || section.href, 'http://temp/').href;
+            // Dummy https base — only used to resolve relative EPUB image paths.
+            const baseUrl = new URL(section.url || section.href, 'https://temp/').href;
             const absolutePath = new URL(src, baseUrl).pathname;
             img.src = await sourceBook.archive.createUrl(absolutePath);
         } catch (e) {
