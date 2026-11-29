@@ -2001,9 +2001,78 @@ describe('EPUB file read/parse lifecycle', () => {
         // Export still owns A's deferred section.load — destroy must wait.
         expect(a.destroy).not.toHaveBeenCalled();
         exportLoad.resolve(documentWithText('Held A chapter'));
-        for (let n = 0; n < 40 && a.destroy.mock.calls.length === 0; n++) await tick();
+        for (let n = 0; n < 40 &&
+            (a.destroy.mock.calls.length === 0 ||
+                !responses.some(r => r.requestId === 'hold-1'));
+            n++) await tick();
         expect(a.destroy).toHaveBeenCalledTimes(1);
-        // Cancelled export should not deliver a successful wrong-book payload.
-        expect(responses.every(r => r.ok !== true || r.requestId !== 'hold-1')).toBe(true);
+        // Source invalidation must still deliver a terminal error (not hang Save).
+        const hold = responses.find(r => r.requestId === 'hold-1');
+        expect(hold).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/replaced|wait/i),
+        }));
+    });
+
+    test('deferred export gets a terminal error when replacement chapter fails', async () => {
+        const a = createMockBook('Book A');
+        const b = createMockBook('Book B');
+        books.push(a, b);
+        selectFile('a.epub').succeed();
+        await expectLoaded('Book A');
+        const revision = acknowledgeCurrentChapter();
+
+        const exportLoad = deferred();
+        a.sections[0].load.mockImplementationOnce(() => exportLoad.promise);
+
+        const frame = document.getElementById('playerFrame');
+        const responses = [];
+        frame.contentWindow.postMessage.mockImplementation((message) => {
+            messages.push(message);
+            if (message?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE') {
+                responses.push(message);
+            }
+        });
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId: 'fail-replace-1',
+                revision,
+            },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < 30 && a.sections[0].load.mock.calls.length === 0; i++) {
+            await tick();
+        }
+        expect(a.sections[0].load).toHaveBeenCalled();
+
+        // B commits, but its first chapter never reaches the player.
+        b.sections[0].load.mockRejectedValueOnce(
+            new Error('Unable to read replacement chapter'));
+        messages.length = 0;
+        selectFile('b.epub').succeed();
+        for (let n = 0; n < 40 &&
+            document.querySelector('.chapter-label')?.textContent !== 'Book B 1';
+            n++) {
+            await tick();
+        }
+        expect(document.querySelector('.chapter-label').textContent).toBe('Book B 1');
+        const chapterError = document.getElementById('chapterError');
+        for (let i = 0; i < 40 && chapterError.hidden; i++) await tick();
+        expect(chapterError.hidden).toBe(false);
+        expect(messages).not.toContain('RELOAD_DATA');
+
+        exportLoad.resolve(documentWithText('Held A chapter'));
+        for (let n = 0; n < 40 &&
+            !responses.some(r => r.requestId === 'fail-replace-1');
+            n++) await tick();
+        const failed = responses.find(r => r.requestId === 'fail-replace-1');
+        expect(failed).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/replaced|wait/i),
+        }));
+        // No successful ACK means A stays until a later successful reload.
+        expect(a.destroy).not.toHaveBeenCalled();
     });
 });

@@ -2120,15 +2120,20 @@ function continueAfterChapter(revision) {
 let documentExportRequestId = null;
 let documentExportGeneration = 0;
 
+/** True while this collection still owns the active request slot. */
+function documentExportRequestActive(generation, requestId) {
+    return documentExportGeneration === generation &&
+        documentExportRequestId === requestId;
+}
+
 function documentExportIsCurrent(generation, requestId, {
     exportBook = null,
     exportTextDocument = null,
 } = {}) {
-    if (documentExportGeneration !== generation ||
-        documentExportRequestId !== requestId) {
+    if (!documentExportRequestActive(generation, requestId)) {
         return false;
     }
-    // Must stay on the ACK'd player source. A successor commit cancels the
+    // Must stay on the ACK'd player source. A successor commit invalidates the
     // fence; chapterTasks still keeps the retiring archive until loads settle.
     if (exportBook) {
         return book === exportBook &&
@@ -2143,6 +2148,37 @@ function cancelDocumentExportCollection(requestId = null) {
     if (requestId != null && documentExportRequestId !== requestId) return;
     documentExportRequestId = null;
     documentExportGeneration += 1;
+}
+
+/**
+ * Finish an outstanding export request. Explicit cancel/supersede (request
+ * slot cleared) stays silent — the overlay already aborted. Source invalidation
+ * while the slot is still ours must send a terminal error so Save cannot hang
+ * when a replacement chapter never reaches RELOAD_DATA (#197).
+ */
+function settleDocumentExportResponse(
+    generation, requestId, source, { ok, payload = null, error = null },
+) {
+    if (!documentExportRequestActive(generation, requestId)) return;
+    if (!documentExportIsCurrent(generation, requestId, source)) {
+        respondDocumentExport(requestId, {
+            ok: false,
+            error: 'Document is being replaced; wait for the new chapter to load',
+        });
+        return;
+    }
+    if (ok) {
+        respondDocumentExport(requestId, {
+            ok: true,
+            title: payload.title,
+            chapters: payload.chapters,
+        });
+        return;
+    }
+    respondDocumentExport(requestId, {
+        ok: false,
+        error: String(error?.message || error || 'Document export failed'),
+    });
 }
 
 function blocksRawCharCount(blocks) {
@@ -2363,8 +2399,10 @@ function beginDocumentExportCollection(requestId, revision) {
     documentExportRequestId = requestId;
     const generation = documentExportGeneration;
     const source = { exportBook, exportTextDocument };
+    // Explicit cancel/supersede only — source identity is checked separately so
+    // a committed replacement still yields a terminal error to the overlay.
     const isCancelled = () =>
-        !documentExportIsCurrent(generation, requestId, source);
+        !documentExportRequestActive(generation, requestId);
     const task = collectDocumentExportChapters({
         requestId,
         generation,
@@ -2372,21 +2410,15 @@ function beginDocumentExportCollection(requestId, revision) {
         exportBook,
         exportTextDocument,
     }).then(payload => {
-        if (!documentExportIsCurrent(generation, requestId, source)) return;
-        respondDocumentExport(requestId, {
-            ok: true,
-            title: payload.title,
-            chapters: payload.chapters,
-        });
+        settleDocumentExportResponse(
+            generation, requestId, source, { ok: true, payload });
     }, error => {
-        if (!documentExportIsCurrent(generation, requestId, source) &&
+        if (!documentExportRequestActive(generation, requestId) &&
             error?.name === 'AbortError') {
             return;
         }
-        respondDocumentExport(requestId, {
-            ok: false,
-            error: String(error?.message || error),
-        });
+        settleDocumentExportResponse(
+            generation, requestId, source, { ok: false, error });
     }).finally(() => {
         if (documentExportRequestId === requestId &&
             documentExportGeneration === generation) {
