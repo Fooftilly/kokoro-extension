@@ -207,6 +207,9 @@ describe('page-spoken-highlight helpers (#199)', () => {
         const generatedName = set.mock.calls[0][0];
         expectGeneratedHighlightName(generatedName);
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBeNull();
+        const style = document.getElementById(HIGHLIGHT_STYLE_ID);
+        expect(style.textContent).toContain(`::highlight(${generatedName})`);
+        expect(style.textContent).not.toContain(HIGHLIGHT_LAYER_ID);
     });
 
     test('CSS highlight cleanup deletes only the exact object registered by the extension', () => {
@@ -289,22 +292,51 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(globals.CSS.highlights.delete).toHaveBeenCalledWith(firstName);
     });
 
-    test('applySpokenHighlight does not adopt pre-marked style or layer nodes', () => {
+    test('CSS highlight mode does not adopt a pre-marked style node', () => {
         document.body.innerHTML = `
             <style id="${HIGHLIGHT_STYLE_ID}" ${OWNER_ATTR}="1">site style</style>
-            <p id="p">Pre-marked ownership sentence.</p>
-            <div id="${HIGHLIGHT_LAYER_ID}" ${OWNER_ATTR}="1">site layer</div>`;
+            <p id="p">Pre-marked ownership sentence.</p>`;
         const siteStyle = document.getElementById(HIGHLIGHT_STYLE_ID);
-        const siteLayer = document.getElementById(HIGHLIGHT_LAYER_ID);
         const styleRemoveSpy = jest.spyOn(siteStyle, 'remove');
-        const layerRemoveSpy = jest.spyOn(siteLayer, 'remove');
         const range = findSentenceRangeInElement(
             document.getElementById('p'), 'Pre-marked ownership sentence.');
-        range.getClientRects = () => [clientRect(10, 20, 40, 12)];
 
         const cssBlocked = applySpokenHighlight(document, range, createCssHighlightGlobals(new Map()));
         expect(cssBlocked.mode).toBe('none');
         expect(siteStyle.textContent).toBe('site style');
+
+        clearSpokenHighlight(document);
+        expect(styleRemoveSpy).not.toHaveBeenCalled();
+        expect(document.getElementById(HIGHLIGHT_STYLE_ID)).toBe(siteStyle);
+        styleRemoveSpy.mockRestore();
+    });
+
+    test('CSS highlight mode does not restyle a same-ID page layer', () => {
+        document.body.innerHTML = `
+            <p id="p">Layer collision sentence.</p>
+            <div id="${HIGHLIGHT_LAYER_ID}" ${OWNER_ATTR}="1"><span>site layer</span></div>`;
+        const siteLayer = document.getElementById(HIGHLIGHT_LAYER_ID);
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Layer collision sentence.');
+
+        const result = applySpokenHighlight(document, range, createCssHighlightGlobals(new Map()));
+        expect(result.mode).toBe('css-highlight');
+        expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBe(siteLayer);
+        expect(siteLayer.getAttribute('style')).toBeNull();
+        expect(siteLayer.firstElementChild.getAttribute('style')).toBeNull();
+        const style = document.getElementById(HIGHLIGHT_STYLE_ID);
+        expect(style.textContent).not.toContain(HIGHLIGHT_LAYER_ID);
+    });
+
+    test('rect-overlay mode does not adopt a pre-marked layer node', () => {
+        document.body.innerHTML = `
+            <p id="p">Pre-marked ownership sentence.</p>
+            <div id="${HIGHLIGHT_LAYER_ID}" ${OWNER_ATTR}="1">site layer</div>`;
+        const siteLayer = document.getElementById(HIGHLIGHT_LAYER_ID);
+        const layerRemoveSpy = jest.spyOn(siteLayer, 'remove');
+        const range = findSentenceRangeInElement(
+            document.getElementById('p'), 'Pre-marked ownership sentence.');
+        range.getClientRects = () => [clientRect(10, 20, 40, 12)];
 
         const overlayBlocked = applySpokenHighlight(document, range, {
             Highlight: undefined,
@@ -314,12 +346,8 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(siteLayer.textContent).toBe('site layer');
 
         clearSpokenHighlight(document);
-        expect(styleRemoveSpy).not.toHaveBeenCalled();
         expect(layerRemoveSpy).not.toHaveBeenCalled();
-        expect(document.getElementById(HIGHLIGHT_STYLE_ID)).toBe(siteStyle);
         expect(document.getElementById(HIGHLIGHT_LAYER_ID)).toBe(siteLayer);
-
-        styleRemoveSpy.mockRestore();
         layerRemoveSpy.mockRestore();
     });
 

@@ -126,21 +126,12 @@
     }
 
     function buildOwnedStyleText(highlightName) {
-        return (highlightName
+        return highlightName
             ? `::highlight(${highlightName}) {` +
                 ' background-color: rgba(255, 214, 10, 0.45);' +
                 ' color: inherit;' +
                 '}'
-            : '') +
-            `#${HIGHLIGHT_LAYER_ID}[data-kokoro-spoken-highlight="1"] {` +
-            ' position: fixed; left: 0; top: 0; right: 0; bottom: 0;' +
-            ' pointer-events: none; z-index: 2147483646;' +
-            '}' +
-            `#${HIGHLIGHT_LAYER_ID}[data-kokoro-spoken-highlight="1"] > span {` +
-            ' position: fixed;' +
-            ' background-color: rgba(255, 214, 10, 0.45);' +
-            ' border-radius: 2px;' +
-            '}';
+            : '';
     }
 
     function ensureOwnedStyle(doc, highlightName = '') {
@@ -363,8 +354,6 @@
             return { mode: 'rect-overlay' };
         }
 
-        const style = ensureOwnedStyle(doc);
-        if (!style) return { mode: 'none' };
         let layer = ownedLayer;
         if (!layer || !layer.isConnected) {
             const existing = doc.getElementById(HIGHLIGHT_LAYER_ID);
@@ -380,6 +369,13 @@
             layer.id = HIGHLIGHT_LAYER_ID;
             layer.setAttribute(OWNER_ATTR, '1');
             layer.setAttribute('aria-hidden', 'true');
+            layer.style.position = 'fixed';
+            layer.style.left = '0';
+            layer.style.top = '0';
+            layer.style.right = '0';
+            layer.style.bottom = '0';
+            layer.style.pointerEvents = 'none';
+            layer.style.zIndex = '2147483646';
             (doc.body || doc.documentElement).appendChild(layer);
             ownedLayer = layer;
         }
@@ -388,10 +384,13 @@
         // Fixed + visible client rects: nested scroll / resize handled via listeners.
         for (const rect of usable) {
             const span = doc.createElement('span');
+            span.style.position = 'fixed';
             span.style.top = rect.top + 'px';
             span.style.left = rect.left + 'px';
             span.style.width = rect.width + 'px';
             span.style.height = rect.height + 'px';
+            span.style.backgroundColor = 'rgba(255, 214, 10, 0.45)';
+            span.style.borderRadius = '2px';
             layer.appendChild(span);
         }
         activeRange = range;
