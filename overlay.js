@@ -37,6 +37,7 @@ let navigationRequestId = 0; // ignores obsolete results even when an index is r
 let initializationRequestId = 0; // ignores stale asynchronous EPUB reloads
 let readerPauseRequested = false; // Close persists across asynchronous reader reloads
 let autoScrollChangeRevision = 0; // a late reload must not undo a live toggle
+let highlightOnPageChangeRevision = 0; // independent of auto-scroll (#199)
 let continuousReaderEnabled = false; // only true for an opted-in EPUB iframe
 let activeReaderRevision = null; // which acknowledged chapter is playing
 /** Reader-tab session from the iframe URL; null for ordinary webpage overlays. */
@@ -106,6 +107,36 @@ function hostPageTargetOrigin() {
 
 function postToHostPage(data) {
     window.parent.postMessage(data, hostPageTargetOrigin());
+}
+
+/** Origin-page spoken highlight (#199); independent of auto-scroll. */
+function onOriginWebpage() {
+    return new URLSearchParams(window.location.search).get('waitForData') !== 'true';
+}
+
+function clearOriginPageHighlight() {
+    if (!onOriginWebpage()) return;
+    postToHostPage({ action: 'KOKORO_CLEAR_PAGE_HIGHLIGHT' });
+}
+
+function syncOriginPageHighlight() {
+    if (!onOriginWebpage()) return;
+    // Gate on actual media playback, not only isPaused: enabling the setting
+    // during in-flight getAudio must not paint before audio starts (#199).
+    if (!window.kokoroHighlightOnPage || isPaused || audioEl.paused) {
+        clearOriginPageHighlight();
+        return;
+    }
+    const currentSentence = sentences[currentIndex];
+    if (!currentSentence?.sourceText) {
+        clearOriginPageHighlight();
+        return;
+    }
+    postToHostPage({
+        action: 'KOKORO_HIGHLIGHT_ON_PAGE',
+        text: currentSentence.sourceText,
+        blockText: currentSentence.sourceBlockText,
+    });
 }
 
 function applyOverlayChromeState({ mode, collapsed, draggable } = {}) {
@@ -1101,6 +1132,7 @@ audioEl.addEventListener('play', () => {
     isPaused = false;
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
+    syncOriginPageHighlight();
 });
 
 audioEl.addEventListener('pause', () => {
@@ -1118,6 +1150,7 @@ audioEl.addEventListener('pause', () => {
     isPaused = true;
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
+    clearOriginPageHighlight();
 });
 
 // --- Logic ---
@@ -1136,7 +1169,7 @@ window.addEventListener('message', (event) => {
 async function readPendingPlaybackData(sessionId) {
     const sharedKeys = [
         'pendingText', 'pendingContent', 'pendingTitle',
-        'defaultSpeed', 'defaultVolume', 'autoScroll',
+        'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
         'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
         'pendingAutoplay', 'pendingContinuousReader',
         'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
@@ -1163,6 +1196,8 @@ async function readPendingPlaybackData(sessionId) {
 async function initialize() {
     const loadId = ++initializationRequestId;
     const scrollRevisionAtStart = autoScrollChangeRevision;
+    const highlightRevisionAtStart = highlightOnPageChangeRevision;
+    clearOriginPageHighlight();
     window.focus();
     retryBtn.style.display = 'none';
     statusEl.textContent = "Initializing...";
@@ -1214,6 +1249,9 @@ async function initialize() {
 
     if (autoScrollChangeRevision === scrollRevisionAtStart) {
         window.kokoroAutoScroll = data.autoScroll === true;
+    }
+    if (highlightOnPageChangeRevision === highlightRevisionAtStart) {
+        window.kokoroHighlightOnPage = data.highlightOnPage === true;
     }
     // Only the extension's own EPUB reader iframe may request another TOC
     // entry; ordinary webpage overlays never emit chapter-advance messages.
@@ -1554,6 +1592,7 @@ function showBlockedPlayback() {
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
     statusEl.textContent = "Browser blocked autoplay. Click Play to start.";
+    clearOriginPageHighlight();
 }
 
 function pause() {
@@ -1561,6 +1600,7 @@ function pause() {
     audioEl.pause();
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
+    clearOriginPageHighlight();
 }
 
 function resume() {
@@ -1571,14 +1611,17 @@ function resume() {
         // without changing status from a newer chapter/navigation request.
         if (requestId === navigationRequestId && !isPaused) {
             statusEl.textContent = `Playing sentence ${currentIndex + 1}/${sentences.length}`;
+            syncOriginPageHighlight();
         }
     }).catch(e => {
         if (requestId !== navigationRequestId || isPaused) return;
         if (e.name === 'NotAllowedError') {
             showBlockedPlayback();
+            clearOriginPageHighlight();
             return;
         }
         console.warn("Resume failed", e);
+        clearOriginPageHighlight();
     });
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
@@ -1588,6 +1631,7 @@ async function navigate(index, forcePlay = null) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
         statusEl.textContent = "Done";
+        clearOriginPageHighlight();
         return;
     }
     const requestId = ++navigationRequestId;
@@ -1621,18 +1665,21 @@ async function navigate(index, forcePlay = null) {
     // Scroll overlay into view
     currentSentence.element.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
-    // Scroll origin page if enabled
+    // Scroll / highlight origin page if enabled (independent toggles).
     // EPUB/other document readers have no matching origin-page DOM.
     // Preserve source spelling and block context across the iframe boundary;
     // normalized TTS text is not necessarily present on the source page.
-    if (window.kokoroAutoScroll && currentSentence.sourceText &&
-        new URLSearchParams(window.location.search).get('waitForData') !== 'true') {
+    if (window.kokoroAutoScroll && currentSentence.sourceText && onOriginWebpage()) {
         postToHostPage({
             action: 'KOKORO_SCROLL_TO_BLOCK',
             text: currentSentence.sourceText,
             blockText: currentSentence.sourceBlockText,
         });
     }
+    // Clear on navigation start — restore only after audio actually plays
+    // (play/resume handlers). Avoids painting while getAudio is in flight or
+    // after a non-autoplay play() rejection that never fires 'play'.
+    clearOriginPageHighlight();
 
     // Emit progress event for parent (reader.js), tagged with the chapter
     // revision so late events from a previous reload cannot fence bookmarks.
@@ -1725,6 +1772,7 @@ async function navigate(index, forcePlay = null) {
         syncPlayPauseLabel();
         statusEl.textContent = playbackErrorStatus();
         retryBtn.style.display = 'inline-flex';
+        clearOriginPageHighlight();
     }
 }
 
@@ -1733,6 +1781,11 @@ browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.autoScroll) {
         autoScrollChangeRevision++;
         window.kokoroAutoScroll = changes.autoScroll.newValue === true;
+    }
+    if (areaName === 'local' && changes.highlightOnPage) {
+        highlightOnPageChangeRevision++;
+        window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
+        syncOriginPageHighlight();
     }
     if (areaName === 'local' && changes.theme) {
         if (changes.theme.newValue === 'dark') {

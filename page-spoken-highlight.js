@@ -1,0 +1,449 @@
+/**
+ * Origin-page spoken-sentence highlight helpers (#199).
+ * Prefer the non-mutating CSS Highlight API; fall back to an extension-owned
+ * absolute rect overlay that does not wrap page nodes or touch selection.
+ */
+(function (root) {
+    'use strict';
+
+    const HIGHLIGHT_NAME = 'kokoro-spoken-sentence';
+    const HIGHLIGHT_LAYER_ID = 'kokoro-spoken-highlight-layer';
+    const HIGHLIGHT_STYLE_ID = 'kokoro-spoken-highlight-style';
+    const OWNER_ATTR = 'data-kokoro-spoken-highlight';
+
+    /** Extension-owned DOM / registry identities for the active document. */
+    let ownedLayer = null;
+    let ownedStyle = null;
+    let ownedCssHighlight = null;
+    let ownedHighlightName = '';
+    let activeRange = null;
+    let activeDoc = null;
+    let activeGlobals = null;
+    let activeMode = 'none';
+    let layoutListenersBound = false;
+    let layoutRaf = 0;
+    let layoutResizeObserver = null;
+    let highlightNameCounter = 0;
+
+    function normalizePageText(value) {
+        return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+    }
+
+    /**
+     * Unique-match policy shared with auto-scroll by default: prefer a unique
+     * blockText hit, otherwise an exact/substring hit on sourceText. Never
+     * guess among duplicates or tiny ambiguous needles.
+     *
+     * For origin-page highlighting (`requireBlockContext: true`), when the
+     * caller supplied block context that no longer uniquely identifies a
+     * location, refuse the sentence-only fallback so a repeated sentence in a
+     * different paragraph is not painted (#199).
+     */
+    function findUniqueTextEntry(entries, sourceText, blockText, options = {}) {
+        const source = normalizePageText(sourceText);
+        const block = normalizePageText(blockText);
+        if (!source || !Array.isArray(entries)) return null;
+        const matches = (needle, exact = false) => entries.filter(({ text }) =>
+            exact ? text === needle : text.includes(needle));
+        const requireBlock = options.requireBlockContext === true;
+        if (block) {
+            const blockHits = matches(block);
+            if (blockHits.length === 1) return blockHits[0];
+            if (requireBlock) return null;
+        }
+        const sentenceHits = matches(source, source.length < 20);
+        return sentenceHits.length === 1 ? sentenceHits[0] : null;
+    }
+
+    function collectTextNodes(root) {
+        const nodes = [];
+        if (!root) return nodes;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        let node = walker.nextNode();
+        while (node) {
+            nodes.push(node);
+            node = walker.nextNode();
+        }
+        return nodes;
+    }
+
+    /**
+     * Build a Range for `needle` inside `element` using whitespace-normalized
+     * search while preserving original DOM spelling/offsets. Refuses ambiguous
+     * duplicates inside the element.
+     */
+    function findSentenceRangeInElement(element, needle) {
+        const target = normalizePageText(needle);
+        if (!element || !target) return null;
+
+        const textNodes = collectTextNodes(element);
+        if (!textNodes.length) return null;
+
+        let normalized = '';
+        const map = [];
+        let lastWasSpace = true;
+        for (const node of textNodes) {
+            const value = node.nodeValue || '';
+            for (let i = 0; i < value.length; i++) {
+                const ch = value[i];
+                if (/\s/.test(ch)) {
+                    if (!lastWasSpace && normalized.length) {
+                        normalized += ' ';
+                        map.push({ node, offset: i });
+                        lastWasSpace = true;
+                    }
+                } else {
+                    normalized += ch;
+                    map.push({ node, offset: i });
+                    lastWasSpace = false;
+                }
+            }
+        }
+        normalized = normalized.trimEnd();
+        while (map.length > normalized.length) map.pop();
+
+        const first = normalized.indexOf(target);
+        if (first < 0) return null;
+        const second = normalized.indexOf(target, first + 1);
+        if (second >= 0) return null;
+
+        const start = map[first];
+        const end = map[first + target.length - 1];
+        if (!start || !end) return null;
+
+        const range = element.ownerDocument.createRange();
+        range.setStart(start.node, start.offset);
+        range.setEnd(end.node, end.offset + 1);
+        return range;
+    }
+
+    function cssHighlightApiAvailable(globalObj = globalThis) {
+        return typeof globalObj?.Highlight === 'function' &&
+            !!globalObj.CSS?.highlights &&
+            typeof globalObj.CSS.highlights.set === 'function' &&
+            typeof globalObj.CSS.highlights.get === 'function' &&
+            typeof globalObj.CSS.highlights.delete === 'function';
+    }
+
+    function buildOwnedStyleText(highlightName) {
+        return highlightName
+            ? `::highlight(${highlightName}) {` +
+                ' background-color: rgba(255, 214, 10, 0.45);' +
+                ' color: inherit;' +
+                '}'
+            : '';
+    }
+
+    function ensureOwnedStyle(doc, highlightName = '') {
+        if (ownedStyle && ownedStyle.isConnected) {
+            ownedStyle.textContent = buildOwnedStyleText(highlightName);
+            return ownedStyle;
+        }
+        const existing = doc.getElementById(HIGHLIGHT_STYLE_ID);
+        // Never adopt a pre-existing page node as ours, even if it carries our
+        // marker attribute.
+        if (existing) {
+            ownedStyle = null;
+            return null;
+        }
+        const style = doc.createElement('style');
+        style.id = HIGHLIGHT_STYLE_ID;
+        style.setAttribute(OWNER_ATTR, '1');
+        style.textContent = buildOwnedStyleText(highlightName);
+        (doc.head || doc.documentElement).appendChild(style);
+        ownedStyle = style;
+        return ownedStyle;
+    }
+
+    function nextOwnedHighlightName(globals = globalThis) {
+        const registry = globals?.CSS?.highlights;
+        do {
+            highlightNameCounter += 1;
+            const candidate = `${HIGHLIGHT_NAME}-${highlightNameCounter}`;
+            if (registry?.get?.(candidate) == null) return candidate;
+        } while (true);
+    }
+
+    function unbindLayoutListeners() {
+        if (layoutResizeObserver) {
+            try { layoutResizeObserver.disconnect(); } catch { /* ignore */ }
+            layoutResizeObserver = null;
+        }
+        if (!layoutListenersBound || !activeDoc?.defaultView) {
+            layoutListenersBound = false;
+            return;
+        }
+        const view = activeDoc.defaultView;
+        view.removeEventListener('scroll', scheduleRectRepaint, true);
+        view.removeEventListener('resize', scheduleRectRepaint, true);
+        layoutListenersBound = false;
+        if (layoutRaf) {
+            view.cancelAnimationFrame?.(layoutRaf);
+            layoutRaf = 0;
+        }
+    }
+
+    function bindLayoutListeners(doc) {
+        if (layoutListenersBound || !doc?.defaultView) return;
+        const view = doc.defaultView;
+        // Capture phase catches nested scroll containers.
+        view.addEventListener('scroll', scheduleRectRepaint, true);
+        view.addEventListener('resize', scheduleRectRepaint, true);
+        // Late image/font loads shift layout without scroll/resize/DOM text churn.
+        if (typeof view.ResizeObserver === 'function') {
+            try {
+                layoutResizeObserver = new view.ResizeObserver(() => {
+                    scheduleRectRepaint();
+                });
+                layoutResizeObserver.observe(doc.documentElement);
+            } catch {
+                layoutResizeObserver = null;
+            }
+        }
+        layoutListenersBound = true;
+    }
+
+    function scheduleRectRepaint() {
+        if (activeMode !== 'rect-overlay' || !activeDoc?.defaultView) return;
+        if (layoutRaf) return;
+        const view = activeDoc.defaultView;
+        layoutRaf = view.requestAnimationFrame(() => {
+            layoutRaf = 0;
+            if (activeMode === 'rect-overlay' && activeRange && activeDoc) {
+                paintRectOverlay(activeDoc, activeRange, { reuseOwned: true });
+            }
+        });
+    }
+
+    /** Geometry-only refresh for fixed rect overlays after layout-shifting DOM. */
+    function refreshSpokenHighlightGeometry() {
+        scheduleRectRepaint();
+    }
+
+    function clearSpokenHighlight(doc, globals = globalThis) {
+        unbindLayoutListeners();
+        activeRange = null;
+        activeDoc = null;
+        activeGlobals = null;
+        activeMode = 'none';
+
+        if (ownedCssHighlight && ownedHighlightName) {
+            try {
+                const registry = globals?.CSS?.highlights;
+                if (typeof registry?.get === 'function' &&
+                    registry.get(ownedHighlightName) === ownedCssHighlight) {
+                    registry.delete?.(ownedHighlightName);
+                }
+            } catch {
+                /* ignore */
+            }
+            ownedCssHighlight = null;
+            ownedHighlightName = '';
+        }
+
+        if (ownedLayer) {
+            if (ownedLayer.isConnected) ownedLayer.remove();
+            ownedLayer = null;
+        }
+        if (ownedStyle) {
+            if (ownedStyle.isConnected) ownedStyle.remove();
+            ownedStyle = null;
+        }
+        void doc;
+    }
+
+    function intersectClientRects(a, b) {
+        if (!a || !b) return null;
+        const top = Math.max(a.top, b.top);
+        const left = Math.max(a.left, b.left);
+        const bottom = Math.min(a.bottom, b.bottom);
+        const right = Math.min(a.right, b.right);
+        if (!(bottom > top) || !(right > left)) return null;
+        return {
+            top, left, bottom, right,
+            width: right - left,
+            height: bottom - top,
+        };
+    }
+
+    function overflowClipsAxis(value) {
+        return /^(auto|scroll|hidden|clip)$/.test(String(value || ''));
+    }
+
+    /**
+     * Intersect `clip` with an ancestor's overflow box, axis by axis.
+     * overflow-x:clip + overflow-y:visible must not suppress vertical paint.
+     * Returns null when the result has no area.
+     */
+    function intersectClipWithOverflowBox(clip, box, style) {
+        // Fall back to the shorthand when an axis value is unset (some
+        // environments only expose `overflow`).
+        const clipX = overflowClipsAxis(style.overflowX || style.overflow);
+        const clipY = overflowClipsAxis(style.overflowY || style.overflow);
+        if (!clipX && !clipY) return clip;
+        const next = {
+            top: clipY ? Math.max(clip.top, box.top) : clip.top,
+            left: clipX ? Math.max(clip.left, box.left) : clip.left,
+            bottom: clipY ? Math.min(clip.bottom, box.bottom) : clip.bottom,
+            right: clipX ? Math.min(clip.right, box.right) : clip.right,
+        };
+        next.width = next.right - next.left;
+        next.height = next.bottom - next.top;
+        if (!(next.bottom > next.top) || !(next.right > next.left)) return null;
+        return next;
+    }
+
+    /**
+     * Visible client area for painting: viewport ∩ overflow-clipping ancestors.
+     * Returns null when the range is fully clipped out.
+     */
+    function visibleClipForRange(doc, range) {
+        const view = doc?.defaultView;
+        if (!view) return null;
+        let clip = {
+            top: 0,
+            left: 0,
+            right: view.innerWidth || 0,
+            bottom: view.innerHeight || 0,
+            width: view.innerWidth || 0,
+            height: view.innerHeight || 0,
+        };
+        let node = range.commonAncestorContainer;
+        if (node && node.nodeType !== Node.ELEMENT_NODE) {
+            node = node.parentElement;
+        }
+        while (node && node !== doc.documentElement) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                const style = view.getComputedStyle?.(node);
+                if (style) {
+                    const next = intersectClipWithOverflowBox(
+                        clip, node.getBoundingClientRect(), style);
+                    if (!next) return null;
+                    clip = next;
+                }
+            }
+            node = node.parentElement;
+        }
+        return clip;
+    }
+
+    function clipClientRectsToVisible(doc, range, rects) {
+        const clip = visibleClipForRange(doc, range);
+        if (!clip) return [];
+        return (rects || [])
+            .map((rect) => intersectClientRects(rect, clip))
+            .filter((rect) => rect && rect.width > 0 && rect.height > 0);
+    }
+
+    function paintRectOverlay(doc, range, options = {}) {
+        const rects = typeof range.getClientRects === 'function'
+            ? Array.from(range.getClientRects())
+            : [];
+        const usable = clipClientRectsToVisible(
+            doc, range, rects.filter((r) => r && r.width > 0 && r.height > 0));
+
+        // Keep a valid range + layout listeners even while fully clipped so a
+        // later scroll/resize can reveal the highlight without another paint
+        // message from the overlay (#199).
+        if (!usable.length) {
+            activeRange = range;
+            activeDoc = doc;
+            activeMode = 'rect-overlay';
+            bindLayoutListeners(doc);
+            if (ownedLayer) ownedLayer.textContent = '';
+            return { mode: 'rect-overlay' };
+        }
+
+        let layer = ownedLayer;
+        if (!layer || !layer.isConnected) {
+            const existing = doc.getElementById(HIGHLIGHT_LAYER_ID);
+            if (existing) {
+                // Collision with page markup — do not hijack or remove it even
+                // when it carries our ownership marker.
+                if (!options.reuseOwned) {
+                    clearSpokenHighlight(doc, activeGlobals || globalThis);
+                }
+                return { mode: 'none' };
+            }
+            layer = doc.createElement('div');
+            layer.id = HIGHLIGHT_LAYER_ID;
+            layer.setAttribute(OWNER_ATTR, '1');
+            layer.setAttribute('aria-hidden', 'true');
+            layer.style.position = 'fixed';
+            layer.style.left = '0';
+            layer.style.top = '0';
+            layer.style.right = '0';
+            layer.style.bottom = '0';
+            layer.style.pointerEvents = 'none';
+            layer.style.zIndex = '2147483646';
+            (doc.body || doc.documentElement).appendChild(layer);
+            ownedLayer = layer;
+        }
+        layer.textContent = '';
+
+        // Fixed + visible client rects: nested scroll / resize handled via listeners.
+        for (const rect of usable) {
+            const span = doc.createElement('span');
+            span.style.position = 'fixed';
+            span.style.top = rect.top + 'px';
+            span.style.left = rect.left + 'px';
+            span.style.width = rect.width + 'px';
+            span.style.height = rect.height + 'px';
+            span.style.backgroundColor = 'rgba(255, 214, 10, 0.45)';
+            span.style.borderRadius = '2px';
+            layer.appendChild(span);
+        }
+        activeRange = range;
+        activeDoc = doc;
+        activeMode = 'rect-overlay';
+        bindLayoutListeners(doc);
+        return { mode: 'rect-overlay' };
+    }
+
+    function applySpokenHighlight(doc, range, globals = globalThis) {
+        clearSpokenHighlight(doc, globals);
+        if (!doc || !range) return { mode: 'none' };
+        activeGlobals = globals;
+
+        if (cssHighlightApiAvailable(globals)) {
+            try {
+                const highlightName = nextOwnedHighlightName(globals);
+                const style = ensureOwnedStyle(doc, highlightName);
+                if (!style) return { mode: 'none' };
+                const highlight = new globals.Highlight(range);
+                globals.CSS.highlights.set(highlightName, highlight);
+                ownedCssHighlight = highlight;
+                ownedHighlightName = highlightName;
+                activeRange = range;
+                activeDoc = doc;
+                activeMode = 'css-highlight';
+                return { mode: 'css-highlight' };
+            } catch {
+                // Fall through to rect overlay.
+            }
+        }
+        return paintRectOverlay(doc, range);
+    }
+
+    const api = {
+        HIGHLIGHT_NAME,
+        HIGHLIGHT_LAYER_ID,
+        HIGHLIGHT_STYLE_ID,
+        OWNER_ATTR,
+        normalizePageText,
+        findUniqueTextEntry,
+        findSentenceRangeInElement,
+        cssHighlightApiAvailable,
+        intersectClientRects,
+        visibleClipForRange,
+        clipClientRectsToVisible,
+        applySpokenHighlight,
+        clearSpokenHighlight,
+        refreshSpokenHighlightGeometry,
+    };
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = api;
+    }
+    root.KokoroPageSpokenHighlight = api;
+})(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -328,7 +328,7 @@ async function ensureContentScript(tabId) {
             await browser.scripting.executeScript({
                 target: { tabId: tabId },
                 // Match manifest content_scripts order: position helpers before content.js
-                files: ['browser-polyfill.min.js', 'readability.js', 'overlay-position.js', 'floating-mic-position.js', 'content.js']
+                files: ['browser-polyfill.min.js', 'readability.js', 'overlay-position.js', 'floating-mic-position.js', 'page-spoken-highlight.js', 'content.js']
             });
             // Brief wait for script to populate listener
             await new Promise(r => setTimeout(r, 100));
@@ -391,6 +391,7 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
         voice: 'af_sarah(5)+af_nicole(3)+af_sky(2)',
         mode: 'stream',
         autoScroll: false,
+        highlightOnPage: false,
         normalizationOptions: {
             normalize: true,
             unit_normalization: false,
