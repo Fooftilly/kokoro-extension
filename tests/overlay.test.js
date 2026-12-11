@@ -986,6 +986,29 @@ describe('overlay.js logic', () => {
         }
     });
 
+    test('reader image rendering keeps EPUB blob URLs and rejects script URLs', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const { processContent } = require('../text-processor.js');
+        const src = 'blob:https://example.test/epub-image';
+        processContent.mockReturnValueOnce({
+            sentences: [],
+            renderData: [
+                { type: 'image', src },
+                { type: 'image', src: 'javascript:invalid()' },
+            ],
+        });
+        const originalSanitizer = window.DOMPurify;
+        try {
+            window.DOMPurify = require('dompurify')(window);
+            await withDocumentReaderOverlay(8, async () => {
+                const images = [...document.querySelectorAll('#text-display img')];
+                expect(images.map(image => image.getAttribute('src'))).toEqual([src]);
+            });
+        } finally {
+            window.DOMPurify = originalSanitizer;
+        }
+    });
+
     test('reader hides entire-document export when the source cannot export', async () => {
         await withDocumentReaderOverlay(4, async () => {
             const select = document.getElementById('exportScope');
