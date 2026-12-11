@@ -157,6 +157,45 @@ function installDownloadChangeListeners() {
     return listeners;
 }
 
+function postReaderSnapshot(snapshot, origin = window.location.origin) {
+    window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'KOKORO_READER_RELOAD', snapshot },
+        source: window.parent,
+        origin,
+    }));
+}
+
+/** Load overlay as a document-reader iframe with a chapter pending* snapshot. */
+async function withDocumentReaderOverlay(revision, run, extras = {}) {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const previousUrl = window.location.pathname + window.location.search;
+    const readerSessionId = extras.pendingReaderSessionId || 'test-reader-session';
+    try {
+        window.history.replaceState(
+            {},
+            '',
+            '/overlay.html?waitForData=true&readerSessionId=' +
+                encodeURIComponent(readerSessionId),
+        );
+        const snapshot = {
+            pendingText: 'Chapter one sentence.',
+            pendingContent: [{ type: 'text', content: 'Chapter one sentence.' }],
+            pendingTitle: 'Chapter 1',
+            pendingAutoplay: false,
+            pendingTtsBackend: 'mediapipe',
+            pendingReaderReloadRevision: revision,
+            pendingDocumentExportAvailable: true,
+            pendingReaderSessionId: readerSessionId,
+            ...extras,
+        };
+        postReaderSnapshot(snapshot);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await run(readerSessionId);
+    } finally {
+        window.history.replaceState({}, '', previousUrl);
+    }
+}
+
 function setupDOM() {
     document.body.className = '';
     document.body.innerHTML = `
@@ -849,6 +888,383 @@ describe('overlay.js logic', () => {
         expect(values).toContain('sentence');
         expect(values).toContain('article');
         expect(values).not.toContain('document');
+    });
+
+    test('document reader offers entire-document export scope', async () => {
+        await withDocumentReaderOverlay(3, async () => {
+            const select = document.getElementById('exportScope');
+            const values = [...select.options].map(o => o.value);
+            expect(values).toEqual(expect.arrayContaining([
+                'sentence', 'chapter', 'document',
+            ]));
+            expect(select.querySelector('option[value="document"]').textContent)
+                .toMatch(/Entire document/i);
+        }, { pendingTtsBackend: undefined });
+    });
+
+    test('reader iframe ignores foreign origins and sessions', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        try {
+            window.history.replaceState(
+                {},
+                '',
+                '/overlay.html?waitForData=true&readerSessionId=own-session',
+            );
+            window.parent.postMessage.mockClear();
+            const foreign = {
+                pendingText: 'Foreign tab chapter',
+                pendingTitle: 'Other book',
+                pendingReaderReloadRevision: 7,
+                pendingReaderSessionId: 'other-session',
+            };
+            document.getElementById('retry').click();
+            postReaderSnapshot(foreign);
+            postReaderSnapshot({
+                ...foreign, pendingReaderSessionId: 'own-session',
+            }, 'https://example.com');
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(document.getElementById('status').textContent)
+                .toMatch(/Waiting for document/i);
+            expect(document.getElementById('pageTitle').textContent)
+                .not.toBe('Other book');
+            expect(window.parent.postMessage.mock.calls.some(([message]) =>
+                message?.type === 'KOKORO_READER_RELOAD_READY')).toBe(false);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
+    test('reader iframe loads its own snapshot despite foreign flat storage', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        try {
+            window.history.replaceState(
+                {},
+                '',
+                '/overlay.html?waitForData=true&readerSessionId=own-session',
+            );
+            window.parent.postMessage.mockClear();
+            const ownSnapshot = {
+                pendingText: 'Own chapter text.',
+                pendingContent: [{ type: 'text', content: 'Own chapter text.' }],
+                pendingTitle: 'My book',
+                pendingAutoplay: false,
+                pendingTtsBackend: 'mediapipe',
+                pendingReaderReloadRevision: 3,
+                pendingReaderSessionId: 'own-session',
+                pendingDocumentExportAvailable: true,
+            };
+            browser.storage.local.get.mockResolvedValueOnce({
+                // Sibling tab already overwrote the shared flat keys.
+                pendingText: 'Foreign tab chapter',
+                pendingContent: [{ type: 'text', content: 'Foreign tab chapter' }],
+                pendingTitle: 'Other book',
+                pendingAutoplay: false,
+                pendingReaderReloadRevision: 7,
+                pendingReaderSessionId: 'other-session',
+                pendingDocumentExportAvailable: true,
+            });
+            const { processContent } = require('../text-processor.js');
+            processContent.mockClear();
+            postReaderSnapshot(ownSnapshot);
+            postReaderSnapshot({ ...ownSnapshot, pendingReaderReloadRevision: 2 });
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(document.getElementById('pageTitle').textContent).toBe('My book');
+            // processContent is mocked globally; assert the scoped snapshot was
+            // selected over the foreign flat pending* overwrite.
+            expect(processContent).toHaveBeenCalledWith(
+                ownSnapshot.pendingContent,
+                expect.any(Intl.Segmenter),
+            );
+            expect(window.parent.postMessage.mock.calls.some(([message]) =>
+                message?.type === 'KOKORO_READER_RELOAD_READY' &&
+                message.revision === 3 &&
+                message.readerSessionId === 'own-session')).toBe(true);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
+    test('reader image rendering keeps EPUB blob URLs and rejects script URLs', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const { processContent } = require('../text-processor.js');
+        const src = 'blob:https://example.test/epub-image';
+        processContent.mockReturnValueOnce({
+            sentences: [],
+            renderData: [
+                { type: 'image', src },
+                { type: 'image', src: 'javascript:invalid()' },
+            ],
+        });
+        const originalSanitizer = window.DOMPurify;
+        try {
+            window.DOMPurify = require('dompurify')(window);
+            await withDocumentReaderOverlay(8, async () => {
+                const images = [...document.querySelectorAll('#text-display img')];
+                expect(images.map(image => image.getAttribute('src'))).toEqual([src]);
+            });
+        } finally {
+            window.DOMPurify = originalSanitizer;
+        }
+    });
+
+    test('PDF reader hides entire-document export until #198', async () => {
+        await withDocumentReaderOverlay(4, async () => {
+            const select = document.getElementById('exportScope');
+            const values = [...select.options].map(o => o.value);
+            expect(values).toEqual(expect.arrayContaining(['sentence', 'chapter']));
+            expect(values).not.toContain('document');
+            expect(select.querySelector('option[value="document"]')).toBeNull();
+        }, { pendingDocumentExportAvailable: false });
+    });
+
+    test('Entire document Save starts when the open chapter has no sentences', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const previousUrl = window.location.pathname + window.location.search;
+        const { processContent } = require('../text-processor.js');
+        processContent.mockClear();
+        processContent.mockImplementationOnce(() => ({
+            sentences: [],
+            renderData: [],
+        }));
+        try {
+            window.history.replaceState(
+                {},
+                '',
+                '/overlay.html?waitForData=true&readerSessionId=test-reader-session',
+            );
+            const snapshot = {
+                pendingText: '\u00a0',
+                pendingContent: [{ type: 'text', content: '\u00a0' }],
+                pendingTitle: 'Chapter 1',
+                pendingAutoplay: false,
+                pendingTtsBackend: 'mediapipe',
+                pendingReaderReloadRevision: 12,
+                pendingDocumentExportAvailable: true,
+                pendingReaderSessionId: 'test-reader-session',
+            };
+            let requested = false;
+            window.parent.postMessage.mockImplementation((message) => {
+                if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
+                    requested = true;
+                    expect(message.revision).toBe(12);
+                    queueMicrotask(() => {
+                        window.dispatchEvent(new MessageEvent('message', {
+                            data: {
+                                type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                                requestId: message.requestId,
+                                ok: false,
+                                error: 'Document export found no readable chapter text',
+                            },
+                            source: window.parent,
+                            origin: window.location.origin,
+                        }));
+                    });
+                }
+            });
+            postReaderSnapshot(snapshot);
+            await new Promise(resolve => setTimeout(resolve, 20));
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 40));
+            expect(processContent).toHaveBeenCalledWith(
+                [{ type: 'text', content: '\u00a0' }],
+                expect.any(Intl.Segmenter),
+            );
+            expect(requested).toBe(true);
+            expect(document.getElementById('status').textContent)
+                .not.toMatch(/No selected sentence/i);
+        } finally {
+            window.history.replaceState({}, '', previousUrl);
+        }
+    });
+
+    test('cancel during entire-document chapter collection notifies the reader', async () => {
+        await withDocumentReaderOverlay(9, async () => {
+            let requestId = null;
+            window.parent.postMessage.mockImplementation((message) => {
+                if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
+                    requestId = message.requestId;
+                    expect(message.revision).toBe(9);
+                }
+            });
+
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(requestId).toEqual(expect.any(String));
+            document.getElementById('cancelExport').click();
+            await new Promise(resolve => setTimeout(resolve, 30));
+            expect(window.parent.postMessage).toHaveBeenCalledWith({
+                type: 'KOKORO_EXPORT_DOCUMENT_CANCEL',
+                requestId,
+                readerSessionId: 'test-reader-session',
+            }, window.location.origin);
+            expect(document.getElementById('status').textContent)
+                .toMatch(/cancel/i);
+        });
+    });
+
+    test('entire-document export requests chapters then downloads merged audio', async () => {
+        await withDocumentReaderOverlay(8, async () => {
+            const { AudioManager } = require('../audio-manager.js');
+            const { processContent } = require('../text-processor.js');
+            const manager = AudioManager.mock.results[0].value;
+            manager.generation = 1;
+            const playbackSentences = manager.sentences?.slice?.() ||
+                [{ text: 'Chapter one sentence.' }];
+            manager.sentences = playbackSentences.slice();
+            const setSentences = jest.fn((next) => { manager.sentences = next; });
+            manager.setSentences = setSentences;
+            processContent.mockImplementation((blocks) => ({
+                sentences: (blocks || []).map((block, index) => ({
+                    index,
+                    text: block.content,
+                    html: block.html || block.content,
+                    blockIndex: index,
+                })),
+                renderData: [{
+                    type: 'paragraph',
+                    sentences: (blocks || []).map((block, index) => ({
+                        index,
+                        text: block.content,
+                        html: block.html || block.content,
+                        blockIndex: index,
+                    })),
+                }],
+            }));
+            manager.exportAudioForText = jest.fn(async (text) => {
+                const url = 'blob:doc-export-' + encodeURIComponent(text.slice(0, 12));
+                return {
+                    url,
+                    entry: { pending: false, url, executing: true },
+                    release: jest.fn(),
+                };
+            });
+            installExportAudioFetchMock();
+            const listeners = installDownloadChangeListeners();
+            browser.downloads.download.mockReset();
+            browser.downloads.download.mockImplementation(async () => 91);
+
+            window.parent.postMessage.mockImplementation((message, targetOrigin) => {
+                if (message?.type !== 'KOKORO_EXPORT_DOCUMENT_REQUEST') return;
+                expect(targetOrigin).toBe(window.location.origin);
+                queueMicrotask(() => {
+                    window.dispatchEvent(new MessageEvent('message', {
+                        data: {
+                            type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                            requestId: message.requestId,
+                            ok: true,
+                            title: 'Sample Book.epub',
+                            chapters: [
+                                {
+                                    href: 'c1.xhtml',
+                                    label: 'One',
+                                    blocks: [{
+                                        type: 'text',
+                                        content: 'First chapter.',
+                                        html: 'First chapter.',
+                                    }],
+                                },
+                                {
+                                    href: 'c2.xhtml',
+                                    label: 'Two',
+                                    blocks: [{
+                                        type: 'text',
+                                        content: 'Second chapter.',
+                                        html: 'Second chapter.',
+                                    }],
+                                },
+                            ],
+                        },
+                        source: window.parent,
+                        origin: window.location.origin,
+                    }));
+                });
+            });
+
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await waitForDownloadCalls(1, 1500);
+            expect(window.parent.postMessage).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                    revision: 8,
+                    readerSessionId: 'test-reader-session',
+                }),
+                window.location.origin,
+            );
+            expect(manager.exportAudioForText.mock.calls.map(([text]) => text)).toEqual([
+                'First chapter.',
+                'Second chapter.',
+            ]);
+            expect(setSentences).not.toHaveBeenCalled();
+            expect(browser.downloads.download).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    filename: expect.stringMatching(/Sample Book_epub-document\.wav$/i),
+                }),
+            );
+            for (const fn of [...listeners]) {
+                fn({ id: 91, state: { current: 'complete' } });
+            }
+            await new Promise(resolve => setTimeout(resolve, 30));
+            expect(document.getElementById('status').textContent)
+                .toBe('Download started');
+            // Playback sentence identity stays on the loaded chapter.
+            expect(manager.sentences).toEqual(playbackSentences);
+        });
+    });
+
+    test('document export releases Blob lease when byte read fails', async () => {
+        await withDocumentReaderOverlay(11, async () => {
+            const { AudioManager } = require('../audio-manager.js');
+            const manager = AudioManager.mock.results[0].value;
+            manager.generation = 1;
+            const release = jest.fn();
+            manager.exportAudioForText = jest.fn(async () => ({
+                url: 'blob:doc-export-fail',
+                entry: { pending: false, url: 'blob:doc-export-fail' },
+                release,
+            }));
+            global.fetch = jest.fn(async () => {
+                throw new TypeError('Failed to fetch export audio');
+            });
+            window.parent.postMessage.mockImplementation((message, targetOrigin) => {
+                if (message?.type !== 'KOKORO_EXPORT_DOCUMENT_REQUEST') return;
+                expect(targetOrigin).toBe(window.location.origin);
+                queueMicrotask(() => {
+                    window.dispatchEvent(new MessageEvent('message', {
+                        data: {
+                            type: 'KOKORO_EXPORT_DOCUMENT_RESPONSE',
+                            requestId: message.requestId,
+                            ok: true,
+                            title: 'Fail Book.epub',
+                            chapters: [{
+                                href: 'c1.xhtml',
+                                label: 'One',
+                                blocks: [{
+                                    type: 'text',
+                                    content: 'Only chapter.',
+                                    html: 'Only chapter.',
+                                }],
+                            }],
+                        },
+                        source: window.parent,
+                        origin: window.location.origin,
+                    }));
+                });
+            });
+
+            document.getElementById('exportScope').value = 'document';
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 80));
+            expect(manager.exportAudioForText).toHaveBeenCalled();
+            expect(release).toHaveBeenCalled();
+            expect(browser.downloads.download).not.toHaveBeenCalled();
+            expect(document.getElementById('status').textContent)
+                .toMatch(/fail|error|fetch/i);
+        });
     });
 
     test('cancel export aborts an in-flight multi-sentence save', async () => {

@@ -3,6 +3,8 @@ import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
     EXPORT_LIMITS,
     EXPORT_SCOPE,
+    flattenDocumentExportSentences,
+    assertExportBounds,
     listAvailableScopes,
     runScopedAudioExport,
 } from './audio-export.js';
@@ -37,6 +39,13 @@ let autoScrollChangeRevision = 0; // a late reload must not undo a live toggle
 let highlightOnPageChangeRevision = 0; // independent of auto-scroll (#199)
 let continuousReaderEnabled = false; // only true for an opted-in EPUB iframe
 let activeReaderRevision = null; // which acknowledged chapter is playing
+let readerSnapshot = null;
+/** Reader-tab session from the iframe URL; null for ordinary webpage overlays. */
+function boundReaderSessionId() {
+    return new URLSearchParams(window.location.search).get('readerSessionId');
+}
+// EPUB/text publish true; PDF stays false until #198 entire-document support.
+let documentExportAvailable = false;
 let isPaused = false;
 let ignoreNextPause = false;
 let overlayCollapsed = false;
@@ -412,9 +421,17 @@ function exportSourceKind() {
 function refreshExportScopeOptions() {
     if (!exportScopeSelect) return;
     const previous = exportScopeSelect.value || EXPORT_SCOPE.SENTENCE;
-    const scopes = listAvailableScopes({ sourceKind: exportSourceKind() });
+    const scopes = listAvailableScopes({
+        sourceKind: exportSourceKind(),
+        documentExportAvailable,
+    });
     exportScopeSelect.textContent = '';
     for (const scope of scopes) {
+        // Hide unavailable Entire-document for PDF rather than leaving a
+        // disabled dead option in the Save Audio menu.
+        if (scope.id === EXPORT_SCOPE.DOCUMENT && scope.available !== true) {
+            continue;
+        }
         const option = document.createElement('option');
         option.value = scope.id;
         option.disabled = scope.available !== true;
@@ -425,7 +442,7 @@ function refreshExportScopeOptions() {
         } else if (scope.id === EXPORT_SCOPE.ARTICLE) {
             option.textContent = 'Full article';
         } else if (scope.id === EXPORT_SCOPE.DOCUMENT) {
-            option.textContent = 'Entire document (later)';
+            option.textContent = 'Entire document';
             option.title = scope.reason || '';
         } else {
             option.textContent = scope.id;
@@ -584,22 +601,30 @@ function cancelInFlightExportSynthesis(index, {
     generation = exportFenceGeneration,
     entry = exportOwnedEntry,
 } = {}) {
+    // Require a known export-owned entry. Document export indices are not
+    // playback cache keys — cancelling by index alone can evict a prefetch.
+    if (entry == null) return;
+    const cached = Number.isInteger(index)
+        ? audioManager.audioCache?.get?.(index)
+        : null;
+    if (cached !== entry) {
+        // Standalone exportAudioForText entry (Entire document) — cancel it
+        // without touching the playback index cache.
+        if (entry.pending) audioManager.cancelPendingSynthesis?.(entry);
+        return;
+    }
     if (!Number.isInteger(index) || index === currentIndex) return;
     // Obsolete cleanup must not mutate a replacement document's cache.
     if (generation != null && audioManager.generation !== generation) return;
-    const current = audioManager.audioCache.get(index);
-    if (!current?.pending) return;
-    if (entry != null && current !== entry) return;
-    audioManager.cancelPendingSynthesis(current);
-    audioManager.evictAudio(index, current);
+    if (!cached?.pending) return;
+    audioManager.cancelPendingSynthesis?.(cached);
+    audioManager.evictAudio(index, cached);
 }
 
 function abortActiveExport(reason = 'session') {
     if (!exportAbortController) return;
     exportAbortController.abort();
-    if (exportActiveIndex !== null) {
-        cancelInFlightExportSynthesis(exportActiveIndex);
-    }
+    cancelInFlightExportSynthesis(exportActiveIndex);
     if (reason === 'session' && exportProgressLabel) {
         exportProgressLabel.textContent = 'Export cancelled (document changed)';
     }
@@ -698,7 +723,11 @@ function canStartSaveAudioExport() {
         setExportUiBusy(false);
         return false;
     }
-    if (!sentences.length) {
+    const scope = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    // Entire-document collection decides readability; an image-only opening
+    // chapter must not block Save when later chapters have speakable text.
+    if (!sentences.length &&
+        !(scope === EXPORT_SCOPE.DOCUMENT && documentExportAvailable)) {
         statusEl.textContent = 'Could not save audio: No selected sentence';
         return false;
     }
@@ -737,6 +766,71 @@ function clearSaveAudioExportSession(controller) {
     setExportUiBusy(false);
 }
 
+function allocateDocumentExportRequestId() {
+    return 'doc-export-' + Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2, 10);
+}
+
+/**
+ * Ask the document reader for ordered chapter plain text without navigating.
+ * @param {AbortSignal|null} signal
+ * @returns {Promise<{ title: string, chapters: Array<{ href: string, label: string, text: string }> }>}
+ */
+function requestDocumentExportChapters(signal) {
+    if (window.parent === window) {
+        return Promise.reject(new Error(
+            'Entire-document export is only available in the document reader'));
+    }
+    if (signal?.aborted) {
+        return Promise.reject(
+            new DOMException('Audio export cancelled', 'AbortError'));
+    }
+    const requestId = allocateDocumentExportRequestId();
+    return new Promise((resolve, reject) => {
+        const onMessage = (event) => {
+            if (event.source !== window.parent ||
+                event.origin !== window.location.origin ||
+                event.data?.type !== 'KOKORO_EXPORT_DOCUMENT_RESPONSE' ||
+                event.data.requestId !== requestId) {
+                return;
+            }
+            cleanup();
+            if (event.data.ok) {
+                resolve({
+                    title: event.data.title,
+                    chapters: event.data.chapters,
+                });
+                return;
+            }
+            reject(new Error(event.data.error || 'Document export failed'));
+        };
+        const onAbort = () => {
+            cleanup();
+            window.parent.postMessage({
+                type: 'KOKORO_EXPORT_DOCUMENT_CANCEL',
+                requestId,
+                readerSessionId: boundReaderSessionId(),
+            }, window.location.origin);
+            reject(new DOMException('Audio export cancelled', 'AbortError'));
+        };
+        const cleanup = () => {
+            window.removeEventListener('message', onMessage);
+            signal?.removeEventListener('abort', onAbort);
+        };
+        window.addEventListener('message', onMessage);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        window.parent.postMessage({
+            type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+            requestId,
+            // Bind collection to the ACK'd player chapter, not a successor
+            // document that may already be committed in the reader.
+            revision: activeReaderRevision,
+            // Scope the request to the reader tab that owns this iframe.
+            readerSessionId: boundReaderSessionId(),
+        }, window.location.origin);
+    });
+}
+
 /** Run synthesis + download for one Save click after UI fences are set. */
 async function executeScopedSaveAudioExport({
     controller,
@@ -755,22 +849,112 @@ async function executeScopedSaveAudioExport({
     if (!settingsSnapshot) {
         throw new Error('No loaded document settings for export');
     }
+
+    let sentencesForExport = exportSentences;
+    let indexForExport = exportCurrentIndex;
+    let titleForExport = titleEl?.textContent || 'kokoro';
+
+    if (scope === EXPORT_SCOPE.DOCUMENT) {
+        // Keep the playback sentence list / index cache intact. Document
+        // synthesis uses exportAudioForText on a separate entry.
+        pause();
+        updateExportProgress({
+            phase: 'prepare',
+            completed: 0,
+            total: 1,
+            message: 'Collecting chapters…',
+        });
+        const documentParts = await requestDocumentExportChapters(
+            controller.signal);
+        if (audioManager.generation !== exportGeneration ||
+            controller.signal.aborted) {
+            throwIfExportCancelled();
+        }
+        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+        sentencesForExport = flattenDocumentExportSentences({
+            chapters: documentParts.chapters,
+            processContent,
+            segmenter,
+        });
+        assertExportBounds({
+            indices: sentencesForExport.map((_, i) => i),
+            sentences: sentencesForExport,
+        });
+        indexForExport = 0;
+        if (typeof documentParts.title === 'string' &&
+            documentParts.title.trim()) {
+            titleForExport = documentParts.title.trim();
+        }
+    }
+
+    const fetchAudioBytes = scope === EXPORT_SCOPE.DOCUMENT
+        ? async (index) => {
+            if (!isExportSessionLive(
+                controller, exportGeneration, settingsSnapshot)) {
+                throwIfExportCancelled();
+            }
+            const text = sentencesForExport[index]?.text;
+            if (typeof text !== 'string') {
+                throw new TypeError('Export sentence text missing at index ' +
+                    index);
+            }
+            exportActiveIndex = index;
+            let synthesized = null;
+            try {
+                synthesized = await awaitAbortable(
+                    audioManager.exportAudioForText(text, {
+                        settings: settingsSnapshot,
+                        signal: controller.signal,
+                        onSynthesisStart: (entry) => {
+                            exportOwnedEntry = entry;
+                        },
+                    }),
+                    controller.signal,
+                );
+                if (!isExportSessionLive(
+                    controller, exportGeneration, settingsSnapshot)) {
+                    throwIfExportCancelled();
+                }
+                const fetched = await bytesFromAudioUrl(synthesized.url);
+                if (!isExportSessionLive(
+                    controller, exportGeneration, settingsSnapshot)) {
+                    throwIfExportCancelled();
+                }
+                const release = synthesized.release;
+                synthesized = null; // ownership transferred to the orchestrator
+                return {
+                    bytes: fetched.bytes,
+                    contentType: fetched.contentType,
+                    release,
+                };
+            } catch (error) {
+                synthesized?.release?.();
+                throw error;
+            } finally {
+                if (exportActiveIndex === index) {
+                    exportActiveIndex = null;
+                    exportOwnedEntry = null;
+                }
+            }
+        }
+        : (index) => fetchPinnedExportAudioBytes(index, {
+            controller,
+            exportGeneration,
+            settingsSnapshot,
+        });
+
     await runScopedAudioExport({
         scope,
-        currentIndex: exportCurrentIndex,
-        sentences: exportSentences,
+        currentIndex: indexForExport,
+        sentences: sentencesForExport,
         backend: resolveExportBackend(settingsSnapshot),
-        title: titleEl?.textContent || 'kokoro',
+        title: titleForExport,
         signal: controller.signal,
         isSessionValid: () =>
             isExportSessionLive(
                 controller, exportGeneration, settingsSnapshot),
         onProgress: updateExportProgress,
-        fetchAudioBytes: (index) => fetchPinnedExportAudioBytes(index, {
-            controller,
-            exportGeneration,
-            settingsSnapshot,
-        }),
+        fetchAudioBytes,
         downloadFile: makeExportDownloadFile(controller, exportGeneration),
     });
     // A cancel that raced the final download must not report success.
@@ -880,12 +1064,32 @@ window.addEventListener('message', (event) => {
         event.data?.type === 'KOKORO_READER_LAST_CHAPTER' &&
         event.data.revision === activeReaderRevision) {
         statusEl.textContent = 'Done';
-    } else if (event.data === 'RELOAD_DATA') {
-        window.hasReceivedData = true;
-        initialize();
     } else if (event.data && event.data.action === 'KOKORO_OVERLAY_STATE') {
         applyOverlayChromeState(event.data);
     }
+});
+
+window.addEventListener('message', (event) => {
+    const sessionId = boundReaderSessionId();
+    if (!sessionId) {
+        if (event.data === 'RELOAD_DATA') {
+            window.hasReceivedData = true;
+            void initialize();
+        }
+        return;
+    }
+    if (event.data?.type !== 'KOKORO_READER_RELOAD' ||
+        event.source !== window.parent || event.origin !== window.location.origin) return;
+
+    const snapshot = event.data.snapshot;
+    const revision = snapshot?.pendingReaderReloadRevision;
+    if (snapshot?.pendingReaderSessionId !== sessionId ||
+        !Number.isSafeInteger(revision) || revision <= 0) return;
+    if (readerSnapshot?.pendingReaderSessionId === sessionId &&
+        revision <= readerSnapshot.pendingReaderReloadRevision) return;
+
+    readerSnapshot = snapshot;
+    void initialize();
 });
 
 playPauseBtn.addEventListener('click', () => {
@@ -981,6 +1185,25 @@ window.addEventListener('message', (event) => {
     }
 });
 
+function readPendingPlaybackData(sessionId) {
+    if (sessionId) {
+        return browser.storage.local.get([
+            'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
+            'theme', 'pendingAcceptanceProbe',
+        ]);
+    }
+    const sharedKeys = [
+        'pendingText', 'pendingContent', 'pendingTitle',
+        'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
+        'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
+        'pendingAutoplay', 'pendingContinuousReader',
+        'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
+        'pendingDocumentExportAvailable', 'pendingReaderSessionId',
+        ...AUDIO_SETTINGS_KEYS,
+    ];
+    return browser.storage.local.get(sharedKeys);
+}
+
 async function initialize() {
     const loadId = ++initializationRequestId;
     const scrollRevisionAtStart = autoScrollChangeRevision;
@@ -1000,21 +1223,27 @@ async function initialize() {
     currentIndex = 0;
     continuousReaderEnabled = false;
     activeReaderRevision = null;
+    documentExportAvailable = false;
     sessionAudioSettings = null;
     audioManager.clear();
     textDisplay.textContent = '';
 
-    const data = await browser.storage.local.get([
-        'pendingText', 'pendingContent', 'pendingTitle',
-        'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
-        'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
-        'pendingAutoplay', 'pendingContinuousReader',
-        'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
-        ...AUDIO_SETTINGS_KEYS,
-    ]);
+    const urlParams = new URLSearchParams(window.location.search);
+    const waitsForData = urlParams.get('waitForData') === 'true';
+    const sessionId = waitsForData ? boundReaderSessionId() : null;
+    const snapshot = readerSnapshot;
+    const stored = await readPendingPlaybackData(sessionId);
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
     if (loadId !== initializationRequestId) return;
+
+    if (waitsForData && (sessionId
+        ? snapshot?.pendingReaderSessionId !== sessionId
+        : !window.hasReceivedData)) {
+        statusEl.textContent = "Waiting for document...";
+        return;
+    }
+    const data = sessionId ? { ...stored, ...snapshot } : stored;
 
     // Bind this player generation to the provider context loaded with the
     // document — later popup/tab pending* writes must not redirect synthesis.
@@ -1031,13 +1260,6 @@ async function initialize() {
     if (highlightOnPageChangeRevision === highlightRevisionAtStart) {
         window.kokoroHighlightOnPage = data.highlightOnPage === true;
     }
-
-    // Check for URL params
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('waitForData') === 'true' && !window.hasReceivedData) {
-        statusEl.textContent = "Waiting for document...";
-        return;
-    }
     // Only the extension's own EPUB reader iframe may request another TOC
     // entry; ordinary webpage overlays never emit chapter-advance messages.
     continuousReaderEnabled = urlParams.get('waitForData') === 'true' &&
@@ -1048,6 +1270,8 @@ async function initialize() {
         Number.isSafeInteger(data.pendingReaderReloadRevision) &&
         data.pendingReaderReloadRevision > 0
         ? data.pendingReaderReloadRevision : null;
+    documentExportAvailable = urlParams.get('waitForData') === 'true' &&
+        data.pendingDocumentExportAvailable === true;
 
     if (!data.pendingText) {
         statusEl.textContent = "Extracting article...";
@@ -1103,8 +1327,7 @@ async function initialize() {
     renderText();
 
     postToHostPage('KOKORO_PLAYER_READY');
-    // Reader owns previous-book archive URLs. A RELOAD_DATA post is not a
-    // render-completion signal; acknowledge the specific chapter revision
+    // Reader owns previous-book archive URLs. Acknowledge the chapter revision
     // only after its content has replaced the previous reader DOM — and
     // *before* the initial navigate() progress event so the reader can accept it.
     if (urlParams.get('waitForData') === 'true' &&
@@ -1113,6 +1336,7 @@ async function initialize() {
         postToHostPage({
             type: 'KOKORO_READER_RELOAD_READY',
             revision: data.pendingReaderReloadRevision,
+            readerSessionId: sessionId || data.pendingReaderSessionId,
         });
     }
 
@@ -1126,8 +1350,18 @@ async function initialize() {
 }
 
 function appendOverlayImageBlock(block) {
-    const img = document.createElement('img');
-    img.src = block.src;
+    const imageUrl = /^(?:https?:|blob:|file:|data:image\/)/i;
+    if (typeof block.src !== 'string' || !imageUrl.test(block.src)) return;
+    const src = block.src.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+        .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    const fragment = window.DOMPurify.sanitize('<img src="' + src + '">', {
+        ALLOWED_TAGS: ['img'],
+        ALLOWED_ATTR: ['src'],
+        ALLOWED_URI_REGEXP: imageUrl,
+        RETURN_DOM_FRAGMENT: true,
+    });
+    const img = fragment.firstElementChild;
+    if (!img?.hasAttribute('src')) return;
     img.style.maxWidth = '100%';
     img.style.height = 'auto';
     img.style.display = 'block';
