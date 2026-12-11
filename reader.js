@@ -132,6 +132,8 @@ let renderedChapterContinuous = false;
 let renderedChapterSourceBook = null;
 /** Text document that owns the ACK'd player revision (null for EPUB). */
 let renderedTextDocument = null;
+/** PDF document session that owns the ACK'd player revision (null otherwise). */
+let renderedPdfDocument = null;
 let lastContinuedRevision = null; // an ended chapter may advance only once
 let deferredChapterEndRevision = null; // do not advance behind the open file picker
 let readerPausedForPicker = false; // Close must suppress pending chapter autoplay
@@ -2142,8 +2144,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
             ? false
             : (continuePlaying || settings.autoplayReader === true),
         pendingContinuousReader: Boolean(requestedBook && settings.continuousReader === true),
-        // Entire-document export is EPUB/text only until #198 PDF orchestration.
-        pendingDocumentExportAvailable: Boolean(book || textDocument),
+        // Entire-document export is available for EPUB, text, and local-text PDFs.
+        pendingDocumentExportAvailable: Boolean(book || textDocument || pdfDocument),
     };
 
     function shouldDuplicateFlatPendingContent(blocks) {
@@ -2244,6 +2246,7 @@ function documentExportRequestActive(generation, requestId) {
 function documentExportIsCurrent(generation, requestId, {
     exportBook = null,
     exportTextDocument = null,
+    exportPdfDocument = null,
 } = {}) {
     if (!documentExportRequestActive(generation, requestId)) {
         return false;
@@ -2253,6 +2256,10 @@ function documentExportIsCurrent(generation, requestId, {
     if (exportBook) {
         return book === exportBook &&
             renderedChapterSourceBook === exportBook;
+    }
+    if (exportPdfDocument) {
+        return pdfDocument === exportPdfDocument &&
+            renderedPdfDocument === exportPdfDocument;
     }
     return exportTextDocument != null &&
         textDocument === exportTextDocument &&
@@ -2490,16 +2497,65 @@ async function collectDocumentExportChapters({
     isCancelled = () => false,
     exportBook = null,
     exportTextDocument = null,
+    exportPdfDocument = null,
 } = {}) {
-    const source = { exportBook, exportTextDocument };
+    const source = { exportBook, exportTextDocument, exportPdfDocument };
     if (exportTextDocument) {
         throwIfDocumentExportCancelled(
             isCancelled, generation, requestId, source);
         return textDocumentExportPayload(exportTextDocument);
     }
+    if (exportPdfDocument?.pdf) {
+        throwIfDocumentExportCancelled(
+            isCancelled, generation, requestId, source);
+        const chapters = [];
+        const budget = createPdfDocumentCharBudget();
+        let rawChars = 0;
+        for (let pageNumber = 1; pageNumber <= exportPdfDocument.pageCount; pageNumber++) {
+            throwIfDocumentExportCancelled(
+                isCancelled, generation, requestId, source);
+            let blocks;
+            try {
+                blocks = await extractPdfPageBlocks(exportPdfDocument.pdf, pageNumber, {
+                    isCurrent: () => documentExportIsCurrent(generation, requestId, source) &&
+                        !isCancelled() && !exportPdfDocument._destroyed,
+                    attachStreamReader: (reader) => {
+                        if (typeof exportPdfDocument.attachStreamReader === 'function') {
+                            exportPdfDocument.attachStreamReader(reader);
+                        } else {
+                            exportPdfDocument.streamReader = reader || null;
+                        }
+                    },
+                });
+            } catch (error) {
+                if (error?.name === 'AbortError') throw error;
+                if (/no extractable text/i.test(String(error?.message || error))) {
+                    continue;
+                }
+                throw error;
+            }
+            throwIfDocumentExportCancelled(
+                isCancelled, generation, requestId, source);
+            accountPdfPageChars(budget, pageNumber, blocks);
+            rawChars = assertDocumentCollectionBudget(
+                rawChars, blocksSpeakableCharCount(blocks));
+            pushDocumentExportChapter(chapters, {
+                href: pdfPageHref(pageNumber),
+                label: flatToc[pageNumber - 1]?.label || ('Page ' + pageNumber),
+                blocks,
+            });
+        }
+        if (chapters.length === 0) {
+            throw new RangeError('Document export found no readable chapter text');
+        }
+        return {
+            title: exportPdfDocument.title || currentDocumentMeta?.name || 'Document',
+            chapters,
+        };
+    }
     if (!exportBook) {
         throw new Error(
-            'Entire-document export requires an open EPUB or text document');
+            'Entire-document export requires an open EPUB, text document, or PDF');
     }
     if (!Array.isArray(flatToc) || flatToc.length === 0) {
         throw new Error('Document has no exportable chapters');
@@ -2543,6 +2599,7 @@ function beginDocumentExportCollection(requestId, revision, sessionId) {
     }
     const exportBook = renderedChapterSourceBook;
     const exportTextDocument = renderedTextDocument;
+    const exportPdfDocument = renderedPdfDocument;
     if (exportBook) {
         if (book !== exportBook) {
             respondDocumentExport(requestId, {
@@ -2553,6 +2610,14 @@ function beginDocumentExportCollection(requestId, revision, sessionId) {
         }
     } else if (exportTextDocument) {
         if (textDocument !== exportTextDocument) {
+            respondDocumentExport(requestId, {
+                ok: false,
+                error: 'Document is being replaced; wait for the new chapter to load',
+            });
+            return;
+        }
+    } else if (exportPdfDocument) {
+        if (pdfDocument !== exportPdfDocument || exportPdfDocument._destroyed) {
             respondDocumentExport(requestId, {
                 ok: false,
                 error: 'Document is being replaced; wait for the new chapter to load',
@@ -2570,7 +2635,7 @@ function beginDocumentExportCollection(requestId, revision, sessionId) {
     cancelDocumentExportCollection();
     documentExportRequestId = requestId;
     const generation = documentExportGeneration;
-    const source = { exportBook, exportTextDocument };
+    const source = { exportBook, exportTextDocument, exportPdfDocument };
     // Explicit cancel/supersede only — source identity is checked separately so
     // a committed replacement still yields a terminal error to the overlay.
     const isCancelled = () =>
@@ -2585,6 +2650,7 @@ function beginDocumentExportCollection(requestId, revision, sessionId) {
                 isCancelled,
                 exportBook,
                 exportTextDocument,
+                exportPdfDocument,
             });
             settleDocumentExportResponse(
                 generation, requestId, source, { ok: true, payload });
@@ -2643,6 +2709,9 @@ window.addEventListener('message', (event) => {
             renderedTextDocument = lastPublishedReload.sourceBook
                 ? null
                 : textDocument;
+            renderedPdfDocument = lastPublishedReload.sourceBook
+                ? null
+                : (textDocument ? null : pdfDocument);
         }
         lastPublishedReload = null;
         releaseRetiredBooks();

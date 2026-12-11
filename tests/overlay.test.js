@@ -1009,7 +1009,7 @@ describe('overlay.js logic', () => {
         }
     });
 
-    test('PDF reader hides entire-document export until #198', async () => {
+    test('reader hides entire-document export when the source cannot export', async () => {
         await withDocumentReaderOverlay(4, async () => {
             const select = document.getElementById('exportScope');
             const values = [...select.options].map(o => o.value);
