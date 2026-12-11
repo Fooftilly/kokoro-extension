@@ -1064,24 +1064,32 @@ window.addEventListener('message', (event) => {
         event.data?.type === 'KOKORO_READER_LAST_CHAPTER' &&
         event.data.revision === activeReaderRevision) {
         statusEl.textContent = 'Done';
-    } else if (event.data?.type === 'KOKORO_READER_RELOAD' &&
-        event.source === window.parent && event.origin === window.location.origin) {
-        const sessionId = boundReaderSessionId();
-        const snapshot = event.data.snapshot;
-        const revision = snapshot?.pendingReaderReloadRevision;
-        if (!sessionId || snapshot?.pendingReaderSessionId !== sessionId ||
-            !Number.isSafeInteger(revision) || revision <= 0 ||
-            (readerSnapshot?.pendingReaderSessionId === sessionId &&
-                revision <= readerSnapshot.pendingReaderReloadRevision)) return;
-        readerSnapshot = snapshot;
-        window.hasReceivedData = true;
-        initialize();
-    } else if (event.data === 'RELOAD_DATA' && !boundReaderSessionId()) {
-        window.hasReceivedData = true;
-        initialize();
     } else if (event.data && event.data.action === 'KOKORO_OVERLAY_STATE') {
         applyOverlayChromeState(event.data);
     }
+});
+
+window.addEventListener('message', (event) => {
+    const sessionId = boundReaderSessionId();
+    if (!sessionId) {
+        if (event.data === 'RELOAD_DATA') {
+            window.hasReceivedData = true;
+            void initialize();
+        }
+        return;
+    }
+    if (event.data?.type !== 'KOKORO_READER_RELOAD' ||
+        event.source !== window.parent || event.origin !== window.location.origin) return;
+
+    const snapshot = event.data.snapshot;
+    const revision = snapshot?.pendingReaderReloadRevision;
+    if (snapshot?.pendingReaderSessionId !== sessionId ||
+        !Number.isSafeInteger(revision) || revision <= 0) return;
+    if (readerSnapshot?.pendingReaderSessionId === sessionId &&
+        revision <= readerSnapshot.pendingReaderReloadRevision) return;
+
+    readerSnapshot = snapshot;
+    void initialize();
 });
 
 playPauseBtn.addEventListener('click', () => {
@@ -1342,8 +1350,18 @@ async function initialize() {
 }
 
 function appendOverlayImageBlock(block) {
-    const img = document.createElement('img');
-    img.src = block.src;
+    const imageUrl = /^(?:https?:|blob:|file:|data:image\/)/i;
+    if (typeof block.src !== 'string' || !imageUrl.test(block.src)) return;
+    const src = block.src.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+        .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    const fragment = window.DOMPurify.sanitize('<img src="' + src + '">', {
+        ALLOWED_TAGS: ['img'],
+        ALLOWED_ATTR: ['src'],
+        ALLOWED_URI_REGEXP: imageUrl,
+        RETURN_DOM_FRAGMENT: true,
+    });
+    const img = fragment.firstElementChild;
+    if (!img?.hasAttribute('src')) return;
     img.style.maxWidth = '100%';
     img.style.height = 'auto';
     img.style.display = 'block';
