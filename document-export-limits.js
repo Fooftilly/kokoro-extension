@@ -40,12 +40,16 @@ export function escapePlainTextAsHtml(text) {
  * text and the overlay never receives huge inline HTML (#197).
  * Fragment `id` / `ids` are playback/bookmark anchors only — omit them from
  * export so they cannot bloat the postMessage payload outside MAX_CHARS.
+ * EPUB collection can keep image markers until adjacent text has been merged.
  */
-export function toTextOnlyExportBlocks(blocks) {
+export function toTextOnlyExportBlocks(blocks, { preserveImageBoundaries = false } = {}) {
     const out = [];
     for (const block of blocks || []) {
         if (!block || typeof block !== 'object') continue;
-        if (block.type === 'image') continue;
+        if (block.type === 'image') {
+            if (preserveImageBoundaries) out.push({ type: 'image' });
+            continue;
+        }
         const content = typeof block.content === 'string'
             ? block.content.trim()
             : '';

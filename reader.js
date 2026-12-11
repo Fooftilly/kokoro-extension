@@ -1681,10 +1681,10 @@ function spineSectionsUntilNextToc(startSection, spine, tocHrefs) {
     return sectionsToLoad;
 }
 
-/** Join mid-sentence text blocks that split across spine section boundaries. */
-function mergeAdjacentTextBlocks(allBlocks) {
-    const mergedBlocks = [];
-    for (const b of allBlocks) {
+/** Append blocks with the same continuation rules for playback and export. */
+function appendMergedTextBlocks(mergedBlocks, blocks) {
+    let separators = 0;
+    for (const b of blocks) {
         if (b.type === 'text' && mergedBlocks.length > 0 &&
             mergedBlocks[mergedBlocks.length - 1].type === 'text') {
             const last = mergedBlocks[mergedBlocks.length - 1];
@@ -1696,6 +1696,7 @@ function mergeAdjacentTextBlocks(allBlocks) {
                 if (endsInNoPunct || startsLower) {
                     last.content += ' ' + b.content;
                     last.html += ' ' + b.html;
+                    separators++;
                     if (b.ids && b.ids.length > 0) {
                         last.ids = [...new Set([...(last.ids || []), ...b.ids])];
                     }
@@ -1705,12 +1706,12 @@ function mergeAdjacentTextBlocks(allBlocks) {
         }
         mergedBlocks.push(b);
     }
-    return mergedBlocks;
+    return separators;
 }
 
 /**
  * Load EPUB spine sections for one TOC chapter and merge text continuations.
- * Playback uses this so chapter navigation and export share one section loader.
+ * Playback retains rendered section and image state for chapter navigation.
  * @returns {Promise<Array|null>} null when superseded or href missing
  */
 async function loadEpubChapterMergedBlocks(href, {
@@ -1743,7 +1744,8 @@ async function loadEpubChapterMergedBlocks(href, {
         allBlocks.push(...blocks);
     }
 
-    const mergedBlocks = mergeAdjacentTextBlocks(allBlocks);
+    const mergedBlocks = [];
+    appendMergedTextBlocks(mergedBlocks, allBlocks);
     if (!isCurrent()) return null;
     return mergedBlocks;
 }
@@ -1919,6 +1921,8 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
             } else if (tagName === 'img') {
                 if (resolveImages) {
                     blocks.push({ type: 'image', src: node.src, ids: [...pendingIds] });
+                } else {
+                    blocks.push({ type: 'image' });
                 }
                 pendingIds = [];
             } else {
@@ -2220,9 +2224,6 @@ let documentExportGeneration = 0;
 /** Serialize collectors so cancel+restart cannot overlap section loads. */
 let documentExportTaskTail = Promise.resolve();
 const DOCUMENT_EXPORT_SECTION_TIMEOUT_MS = 1000;
-// A timed-out EPUB.js read cannot be aborted. Keep at most one export
-// section read per book until it settles, even after its collector returns.
-const documentExportSectionReads = new WeakMap();
 
 /** True while this collection still owns the active request slot. */
 function documentExportRequestActive(generation, requestId) {
@@ -2318,13 +2319,14 @@ function tocBaseLabelMapFromFlatToc(toc) {
 }
 
 function pushDocumentExportChapter(chapters, chapter) {
-    if (!chapter?.blocks?.length) return;
+    const blocks = chapter?.blocks?.filter(block => block.type !== 'image');
+    if (!blocks?.length) return;
     if (chapters.length >= DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS) {
         throw new RangeError(
             'Export exceeds the ' + DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS +
             '-chapter limit; export chapters individually');
     }
-    chapters.push(chapter);
+    chapters.push({ ...chapter, blocks });
 }
 
 function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel) {
@@ -2336,42 +2338,51 @@ function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel)
     };
 }
 
+function readExportSectionMarkup(entry, href) {
+    // EPUB.js 0.3.93 can leave Archive.request() pending on a ZIP read error.
+    // Read the same JSZip entry through a stream we can stop and discard.
+    const stream = entry.internalStream('string');
+    return new Promise((resolve, reject) => {
+        let chunks = [];
+        const timer = setTimeout(() => {
+            chunks = null;
+            stream.pause();
+            reject(new Error('Document export timed out while reading section ' + href));
+        }, DOCUMENT_EXPORT_SECTION_TIMEOUT_MS);
+        stream.on('data', chunk => chunks?.push(chunk))
+            .on('error', error => {
+                clearTimeout(timer);
+                chunks = null;
+                reject(error);
+            })
+            .on('end', () => {
+                clearTimeout(timer);
+                if (!chunks) return;
+                resolve(chunks.join(''));
+                chunks = null;
+            })
+            .resume();
+    });
+}
+
 async function extractSectionBlocksForExport(
     section, exportBook, { isCancelled, generation, requestId, source },
 ) {
-    let timedOut = false;
-    const task = consumeSection(section, exportBook, async doc => {
-        if (timedOut || isCancelled() ||
-            !documentExportIsCurrent(generation, requestId, source)) {
-            return null;
-        }
-        const body = doc.body || (doc.documentElement ? doc.documentElement : doc);
-        // Text-only payloads: never retain original innerHTML / inline images.
-        return toTextOnlyExportBlocks(await extractBlocks(
-            section, body, exportBook, { resolveImages: false }));
-    }).finally(() => {
-        documentExportSectionReads.delete(exportBook);
-    });
-    documentExportSectionReads.set(exportBook, section);
-    trackBookTask(exportBook, task);
-
-    let blocks;
-    let timer;
-    try {
-        blocks = await Promise.race([task, new Promise((_, reject) => {
-            timer = setTimeout(() => {
-                timedOut = true;
-                reject(new Error(
-                    'Document export timed out while reading section ' + section.href));
-            }, DOCUMENT_EXPORT_SECTION_TIMEOUT_MS);
-        })]);
-    } finally {
-        clearTimeout(timer);
+    const { archive } = exportBook;
+    const path = exportBook.resolve(section.url);
+    const entry = archive.zip.file(decodeURIComponent(path.replace(/^\//, '')));
+    if (!entry) throw new Error('File not found in the EPUB: ' + section.href);
+    const markup = await readExportSectionMarkup(entry, section.href);
+    throwIfDocumentExportCancelled(isCancelled, generation, requestId, source);
+    const extension = /\.([^./]+)$/.exec(path)?.[1];
+    const doc = archive.handleResponse(markup, extension);
+    if (!doc?.documentElement || doc.documentElement.localName === 'parsererror') {
+        throw new Error('Unable to parse EPUB section ' + section.href);
     }
-    if (!blocks) {
-        throw new DOMException('Document export cancelled', 'AbortError');
-    }
-    return blocks;
+    // Export never mutates the playback section or allocates its image blobs.
+    const blocks = await extractBlocks(
+        section, doc.body || doc.documentElement, exportBook, { resolveImages: false });
+    return toTextOnlyExportBlocks(blocks, { preserveImageBoundaries: true });
 }
 
 /**
@@ -2385,11 +2396,6 @@ async function collectEpubDocumentExportChapters({
     exportBook,
     source,
 }) {
-    const previousRead = documentExportSectionReads.get(exportBook);
-    if (previousRead) {
-        throw new Error('A previous export is still reading section ' +
-            previousRead.href + '; retry after the read finishes or reopen the document');
-    }
     const spine = exportBook.spine;
     const tocBaseToLabel = tocBaseLabelMapFromFlatToc(flatToc);
     if (tocBaseToLabel.size === 0) {
@@ -2427,7 +2433,8 @@ async function collectEpubDocumentExportChapters({
             isCancelled, generation, requestId, source);
         rawChars = assertDocumentCollectionBudget(
             rawChars, blocksSpeakableCharCount(blocks));
-        current.blocks.push(...blocks);
+        const separators = appendMergedTextBlocks(current.blocks, blocks);
+        rawChars = assertDocumentCollectionBudget(rawChars, separators);
     }
     pushDocumentExportChapter(chapters, current);
     if (chapters.length === 0) {
@@ -2534,7 +2541,7 @@ function beginDocumentExportCollection(requestId, revision, sessionId) {
     // a committed replacement still yields a terminal error to the overlay.
     const isCancelled = () =>
         !documentExportRequestActive(generation, requestId);
-    // Serialize collectors. A timed-out section read remains tracked separately.
+    // Serialize collectors until the previous read completes or is stopped.
     const task = documentExportTaskTail.catch(() => {}).then(async () => {
         if (!documentExportRequestActive(generation, requestId)) return;
         try {
