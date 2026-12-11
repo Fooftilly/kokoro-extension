@@ -128,7 +128,7 @@ describe('EPUB chapter loading and storage ordering', () => {
             }
         };
         const frame = document.getElementById('playerFrame');
-        frame.contentWindow.postMessage = jest.fn(value => messages.push(value));
+        frame.contentWindow.postMessage = jest.fn(value => messages.push(value?.type === 'KOKORO_READER_RELOAD' ? value.type : value));
         require('../reader.js');
     });
 
@@ -189,14 +189,14 @@ describe('EPUB chapter loading and storage ordering', () => {
         expect(browser.storage.local.set).toHaveBeenCalledTimes(1);
         expect(browser.storage.local.set.mock.calls[0][0])
             .toEqual(expect.objectContaining({ pendingTitle: 'Chapter B' }));
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
 
         chapterA.resolve(sectionDocument('The older chapter A.'));
         await nextTurn();
         await nextTurn();
 
         expect(browser.storage.local.set).toHaveBeenCalledTimes(1);
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
     });
 
     test('the initial stale-data cleanup completes before first chapter storage write', async () => {
@@ -217,7 +217,7 @@ describe('EPUB chapter loading and storage ordering', () => {
 
         expect(browser.storage.local.set).toHaveBeenCalledWith(
             expect.objectContaining({ pendingTitle: 'Chapter A' }));
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
     });
 
     test('pending earlier write cannot overwrite the next chapter after it completes', async () => {
@@ -243,6 +243,6 @@ describe('EPUB chapter loading and storage ordering', () => {
         }
         expect(browser.storage.local.set.mock.calls.map(([value]) => value.pendingTitle))
             .toEqual(['Chapter A', 'Chapter B']);
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
     });
 });

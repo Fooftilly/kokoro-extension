@@ -157,6 +157,14 @@ function installDownloadChangeListeners() {
     return listeners;
 }
 
+function postReaderSnapshot(snapshot, origin = window.location.origin) {
+    window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'KOKORO_READER_RELOAD', snapshot },
+        source: window.parent,
+        origin,
+    }));
+}
+
 /** Load overlay as a document-reader iframe with a chapter pending* snapshot. */
 async function withDocumentReaderOverlay(revision, run, extras = {}) {
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -180,12 +188,7 @@ async function withDocumentReaderOverlay(revision, run, extras = {}) {
             pendingReaderSessionId: readerSessionId,
             ...extras,
         };
-        browser.storage.local.get.mockResolvedValueOnce({
-            ...snapshot,
-            // Session-scoped blob is what the reader iframe prefers (#197).
-            ['kokoroReaderPending:' + readerSessionId]: { ...snapshot },
-        });
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+        postReaderSnapshot(snapshot);
         await new Promise(resolve => setTimeout(resolve, 20));
         await run(readerSessionId);
     } finally {
@@ -899,7 +902,7 @@ describe('overlay.js logic', () => {
         }, { pendingTtsBackend: undefined });
     });
 
-    test('reader iframe ignores pending* from a different reader session', async () => {
+    test('reader iframe ignores foreign origins and sessions', async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
@@ -909,16 +912,17 @@ describe('overlay.js logic', () => {
                 '/overlay.html?waitForData=true&readerSessionId=own-session',
             );
             window.parent.postMessage.mockClear();
-            browser.storage.local.get.mockResolvedValueOnce({
+            const foreign = {
                 pendingText: 'Foreign tab chapter',
-                pendingContent: [{ type: 'text', content: 'Foreign tab chapter' }],
                 pendingTitle: 'Other book',
-                pendingAutoplay: false,
                 pendingReaderReloadRevision: 7,
                 pendingReaderSessionId: 'other-session',
-                pendingDocumentExportAvailable: true,
-            });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            };
+            document.getElementById('retry').click();
+            postReaderSnapshot(foreign);
+            postReaderSnapshot({
+                ...foreign, pendingReaderSessionId: 'own-session',
+            }, 'https://example.com');
             await new Promise(resolve => setTimeout(resolve, 20));
             expect(document.getElementById('status').textContent)
                 .toMatch(/Waiting for document/i);
@@ -931,7 +935,7 @@ describe('overlay.js logic', () => {
         }
     });
 
-    test('reader iframe recovers from foreign flat overwrite via scoped snapshot', async () => {
+    test('reader iframe loads its own snapshot despite foreign flat storage', async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
@@ -960,11 +964,11 @@ describe('overlay.js logic', () => {
                 pendingReaderReloadRevision: 7,
                 pendingReaderSessionId: 'other-session',
                 pendingDocumentExportAvailable: true,
-                'kokoroReaderPending:own-session': ownSnapshot,
             });
             const { processContent } = require('../text-processor.js');
             processContent.mockClear();
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            postReaderSnapshot(ownSnapshot);
+            postReaderSnapshot({ ...ownSnapshot, pendingReaderReloadRevision: 2 });
             await new Promise(resolve => setTimeout(resolve, 20));
             expect(document.getElementById('pageTitle').textContent).toBe('My book');
             // processContent is mocked globally; assert the scoped snapshot was
@@ -1007,7 +1011,7 @@ describe('overlay.js logic', () => {
                 '',
                 '/overlay.html?waitForData=true&readerSessionId=test-reader-session',
             );
-            browser.storage.local.get.mockResolvedValueOnce({
+            const snapshot = {
                 pendingText: '\u00a0',
                 pendingContent: [{ type: 'text', content: '\u00a0' }],
                 pendingTitle: 'Chapter 1',
@@ -1016,17 +1020,7 @@ describe('overlay.js logic', () => {
                 pendingReaderReloadRevision: 12,
                 pendingDocumentExportAvailable: true,
                 pendingReaderSessionId: 'test-reader-session',
-                'kokoroReaderPending:test-reader-session': {
-                    pendingText: '\u00a0',
-                    pendingContent: [{ type: 'text', content: '\u00a0' }],
-                    pendingTitle: 'Chapter 1',
-                    pendingAutoplay: false,
-                    pendingTtsBackend: 'mediapipe',
-                    pendingReaderReloadRevision: 12,
-                    pendingDocumentExportAvailable: true,
-                    pendingReaderSessionId: 'test-reader-session',
-                },
-            });
+            };
             let requested = false;
             window.parent.postMessage.mockImplementation((message) => {
                 if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
@@ -1046,7 +1040,7 @@ describe('overlay.js logic', () => {
                     });
                 }
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            postReaderSnapshot(snapshot);
             await new Promise(resolve => setTimeout(resolve, 20));
             document.getElementById('exportScope').value = 'document';
             document.getElementById('saveAudio').click();

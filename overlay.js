@@ -8,7 +8,6 @@ import {
     listAvailableScopes,
     runScopedAudioExport,
 } from './audio-export.js';
-import { readerPendingStorageKey } from './document-export-limits.js';
 
 const statusEl = document.getElementById('status');
 const audioEl = document.getElementById('audio');
@@ -40,6 +39,7 @@ let autoScrollChangeRevision = 0; // a late reload must not undo a live toggle
 let highlightOnPageChangeRevision = 0; // independent of auto-scroll (#199)
 let continuousReaderEnabled = false; // only true for an opted-in EPUB iframe
 let activeReaderRevision = null; // which acknowledged chapter is playing
+let readerSnapshot = null;
 /** Reader-tab session from the iframe URL; null for ordinary webpage overlays. */
 function boundReaderSessionId() {
     return new URLSearchParams(window.location.search).get('readerSessionId');
@@ -1064,7 +1064,19 @@ window.addEventListener('message', (event) => {
         event.data?.type === 'KOKORO_READER_LAST_CHAPTER' &&
         event.data.revision === activeReaderRevision) {
         statusEl.textContent = 'Done';
-    } else if (event.data === 'RELOAD_DATA') {
+    } else if (event.data?.type === 'KOKORO_READER_RELOAD' &&
+        event.source === window.parent && event.origin === window.location.origin) {
+        const sessionId = boundReaderSessionId();
+        const snapshot = event.data.snapshot;
+        const revision = snapshot?.pendingReaderReloadRevision;
+        if (!sessionId || snapshot?.pendingReaderSessionId !== sessionId ||
+            !Number.isSafeInteger(revision) || revision <= 0 ||
+            (readerSnapshot?.pendingReaderSessionId === sessionId &&
+                revision <= readerSnapshot.pendingReaderReloadRevision)) return;
+        readerSnapshot = snapshot;
+        window.hasReceivedData = true;
+        initialize();
+    } else if (event.data === 'RELOAD_DATA' && !boundReaderSessionId()) {
         window.hasReceivedData = true;
         initialize();
     } else if (event.data && event.data.action === 'KOKORO_OVERLAY_STATE') {
@@ -1165,8 +1177,13 @@ window.addEventListener('message', (event) => {
     }
 });
 
-/** Shared + optional session-scoped pending* snapshot for initialize(). */
-async function readPendingPlaybackData(sessionId) {
+function readPendingPlaybackData(sessionId) {
+    if (sessionId) {
+        return browser.storage.local.get([
+            'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
+            'theme', 'pendingAcceptanceProbe',
+        ]);
+    }
     const sharedKeys = [
         'pendingText', 'pendingContent', 'pendingTitle',
         'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
@@ -1176,21 +1193,7 @@ async function readPendingPlaybackData(sessionId) {
         'pendingDocumentExportAvailable', 'pendingReaderSessionId',
         ...AUDIO_SETTINGS_KEYS,
     ];
-    if (!sessionId) {
-        return browser.storage.local.get(sharedKeys);
-    }
-    const scopedKey = readerPendingStorageKey(sessionId);
-    const bag = await browser.storage.local.get([...sharedKeys, scopedKey]);
-    const scoped = bag[scopedKey];
-    if (!scoped || typeof scoped !== 'object') {
-        return { ...bag, missingScopedSnapshot: true };
-    }
-    // Prefer this reader's snapshot over flat pending* (may belong to a sibling).
-    return {
-        ...bag,
-        ...scoped,
-        missingScopedSnapshot: false,
-    };
+    return browser.storage.local.get(sharedKeys);
 }
 
 async function initialize() {
@@ -1218,25 +1221,21 @@ async function initialize() {
     textDisplay.textContent = '';
 
     const urlParams = new URLSearchParams(window.location.search);
-    const sessionId = boundReaderSessionId();
-    const data = await readPendingPlaybackData(
-        urlParams.get('waitForData') === 'true' ? sessionId : null);
+    const waitsForData = urlParams.get('waitForData') === 'true';
+    const sessionId = waitsForData ? boundReaderSessionId() : null;
+    const snapshot = readerSnapshot;
+    const stored = await readPendingPlaybackData(sessionId);
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
     if (loadId !== initializationRequestId) return;
 
-    if (urlParams.get('waitForData') === 'true' && !window.hasReceivedData) {
+    if (waitsForData && (sessionId
+        ? snapshot?.pendingReaderSessionId !== sessionId
+        : !window.hasReceivedData)) {
         statusEl.textContent = "Waiting for document...";
         return;
     }
-    // Session-bound iframe: require this tab's scoped snapshot (flat pending*
-    // alone may be a sibling's overwrite after we already cleared the player).
-    if (urlParams.get('waitForData') === 'true' && sessionId &&
-        (data.missingScopedSnapshot ||
-            data.pendingReaderSessionId !== sessionId)) {
-        statusEl.textContent = "Waiting for document...";
-        return;
-    }
+    const data = sessionId ? { ...stored, ...snapshot } : stored;
 
     // Bind this player generation to the provider context loaded with the
     // document — later popup/tab pending* writes must not redirect synthesis.
@@ -1320,8 +1319,7 @@ async function initialize() {
     renderText();
 
     postToHostPage('KOKORO_PLAYER_READY');
-    // Reader owns previous-book archive URLs. A RELOAD_DATA post is not a
-    // render-completion signal; acknowledge the specific chapter revision
+    // Reader owns previous-book archive URLs. Acknowledge the chapter revision
     // only after its content has replaced the previous reader DOM — and
     // *before* the initial navigate() progress event so the reader can accept it.
     if (urlParams.get('waitForData') === 'true' &&

@@ -4,14 +4,9 @@ import {
     blocksSpeakableCharCount,
     assertDocumentCollectionBudget,
     DOCUMENT_EXPORT_LIMITS,
-    readerPendingStorageKey,
 } from '../document-export-limits.js';
 
 describe('document-export-limits', () => {
-    test('readerPendingStorageKey scopes snapshots per reader session', () => {
-        expect(readerPendingStorageKey('abc')).toBe('kokoroReaderPending:abc');
-    });
-
     test('toTextOnlyExportBlocks drops fragment ids so they cannot bypass budgets', () => {
         const blocks = toTextOnlyExportBlocks([{
             type: 'text',
