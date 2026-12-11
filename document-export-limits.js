@@ -10,6 +10,9 @@ export const DOCUMENT_EXPORT_LIMITS = Object.freeze({
     MAX_CHAPTERS: 100,
 });
 
+// Bound markup before parsing, with the same per-part allowance as DOCX XML.
+export const MAX_EPUB_EXPORT_SECTION_BYTES = 8 * 1024 * 1024;
+
 /**
  * Running raw-text budget for reader chapter collection. Throws before the
  * caller appends `nextChars` when the document would exceed MAX_CHARS.

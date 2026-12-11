@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { webcrypto } from 'crypto';
-import { TextDecoder } from 'util';
+import { TextDecoder, TextEncoder } from 'util';
+import { MAX_EPUB_EXPORT_SECTION_BYTES } from '../document-export-limits.js';
 
 global.TextDecoder = TextDecoder;
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -32,7 +33,8 @@ function createArchiveStream(read) {
             if (!read) return;
             void read().then(doc => {
                 if (paused) return;
-                stream.emit('data', new XMLSerializer().serializeToString(doc));
+                stream.emit('data', new TextEncoder().encode(
+                    new XMLSerializer().serializeToString(doc)));
                 stream.emit('end');
             }, error => {
                 if (!paused) stream.emit('error', error);
@@ -2303,7 +2305,8 @@ describe('EPUB file read/parse lifecycle', () => {
             expect(responses).toEqual([expect.objectContaining({ ok: true })]);
 
             const parsedSections = book.archive.handleResponse.mock.calls.length;
-            stream.emit('data', '<html><body><p>Late data.</p></body></html>');
+            stream.emit('data', new TextEncoder().encode(
+                '<html><body><p>Late data.</p></body></html>'));
             stream.emit('end');
             await tick();
             expect(book.archive.handleResponse).toHaveBeenCalledTimes(parsedSections);
@@ -2324,6 +2327,89 @@ describe('EPUB file read/parse lifecycle', () => {
             ok: false,
             error: 'Unable to decompress section',
         })]);
+    });
+
+    async function openEpubWithAuxiliarySection({ href, mediaType, markup }) {
+        const JSZip = require('jszip');
+        const Book = require('epubjs/lib/book').default;
+        const zip = new JSZip();
+        const xhtml = body => '<html xmlns="http://www.w3.org/1999/xhtml">' +
+            '<head><title>Chapter</title></head><body>' + body + '</body></html>';
+        zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+        zip.file('META-INF/container.xml',
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">' +
+            '<rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/>' +
+            '</rootfiles></container>');
+        zip.file('OPS/book.opf', `
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:identifier id="id">urn:example:auxiliary-section</dc:identifier>
+                    <dc:title>Export fixture</dc:title><dc:language>en</dc:language>
+                    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+                </metadata>
+                <manifest>
+                    <item id="aux" href="${href}" media-type="${mediaType}"/>
+                    <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                </manifest>
+                <spine><itemref idref="aux" linear="no"/><itemref idref="chapter"/></spine>
+            </package>`);
+        zip.file('OPS/nav.xhtml', xhtml(
+            '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc">' +
+            '<ol><li><a href="chapter.xhtml">Chapter</a></li></ol></nav>'));
+        zip.file('OPS/chapter.xhtml', xhtml('<p>This is the readable chapter.</p>'));
+        zip.file('OPS/' + href, markup);
+        const bytes = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+        const book = new Book({ replacements: 'none' });
+        books.push(book);
+        selectFile('auxiliary.epub').succeed(bytes);
+        for (let n = 0; n < 100 && messages.length === 0; n++) await tick();
+        expect(messages).toContain('KOKORO_READER_RELOAD');
+        return { book, bytes, revision: acknowledgeCurrentChapter() };
+    }
+
+    test.each([false, true])('exports the XHTML after a standalone SVG (visible text: %s)',
+        async hasText => {
+            const visibleText = 'Readable SVG label.';
+            const { revision } = await openEpubWithAuxiliarySection({
+                href: hasText ? 'labels.xml' : 'cover.svg',
+                mediaType: 'image/svg+xml',
+                markup: '<svg xmlns="http://www.w3.org/2000/svg">' +
+                    '<defs><text>Unused label.</text></defs><rect width="20" height="20"/>' +
+                    (hasText ? '<text><tspan>' + visibleText + '</tspan></text>' : '') +
+                    '</svg>',
+            });
+            const { responses } = installDocumentExportListener();
+            await requestDocumentExport('svg-cover', revision, responses);
+            expect(responses).toEqual([expect.objectContaining({ ok: true })]);
+            const chapters = responses[0].chapters.map(chapter =>
+                [chapter.label, chapter.blocks.map(block => block.content)]);
+            const expected = [['Chapter', ['This is the readable chapter.']]];
+            if (hasText) expected.unshift(['Front matter', [visibleText]]);
+            expect(chapters).toEqual(expected);
+        },
+    );
+
+    test('rejects oversized decompressed EPUB markup before parsing it', async () => {
+        // Non-ASCII comments exceed the byte limit while their character count
+        // and the only speakable sentence would both fit their respective caps.
+        const padding = 'é'.repeat(MAX_EPUB_EXPORT_SECTION_BYTES / 2);
+        const { book, bytes, revision } = await openEpubWithAuxiliarySection({
+            href: 'oversized.xhtml',
+            mediaType: 'application/xhtml+xml',
+            markup: '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
+                '<p>Small amount of text.</p><!--' + padding + '--></body></html>',
+        });
+        expect(bytes.byteLength).toBeLessThan(128 * 1024);
+        const parse = jest.spyOn(book.archive, 'handleResponse');
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('oversized-section', revision, responses, { ticks: 100 });
+        expect(responses).toEqual([expect.objectContaining({
+            requestId: 'oversized-section',
+            ok: false,
+            error: expect.stringMatching(/oversized\.xhtml.*8 MiB decompressed limit/),
+        })]);
+        expect(parse).not.toHaveBeenCalled();
     });
 
     test('entire EPUB export speaks continuation symbols like chapter playback', async () => {
