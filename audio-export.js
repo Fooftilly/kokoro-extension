@@ -345,22 +345,28 @@ export function flattenDocumentExportSentences({
     for (const chapter of chapters) {
         const blocks = normalizeDocumentChapterBlocks(chapter);
         if (blocks.length === 0) continue;
-        const result = processContent(blocks, segmenter);
-        const parts = Array.isArray(result?.sentences) ? result.sentences : [];
-        for (const part of parts) {
-            if (typeof part?.text !== 'string' || !part.text.trim()) continue;
-            if (sentences.length >= EXPORT_LIMITS.MAX_SENTENCES) {
-                throw new RangeError(
-                    'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
-                    '-sentence limit; split the document or export a smaller scope');
+        for (const block of blocks) {
+            const remainingSentenceBudget =
+                EXPORT_LIMITS.MAX_SENTENCES - sentences.length;
+            const result = processContent([block], segmenter);
+            const parts = Array.isArray(result?.sentences) ? result.sentences : [];
+            let emitted = 0;
+            for (const part of parts) {
+                if (typeof part?.text !== 'string' || !part.text.trim()) continue;
+                emitted += 1;
+                if (emitted > remainingSentenceBudget) {
+                    throw new RangeError(
+                        'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
+                        '-sentence limit; split the document or export a smaller scope');
+                }
+                chars += part.text.length;
+                if (chars > EXPORT_LIMITS.MAX_CHARS) {
+                    throw new RangeError(
+                        'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
+                        '-character length limit; choose a smaller scope');
+                }
+                sentences.push({ text: part.text });
             }
-            chars += part.text.length;
-            if (chars > EXPORT_LIMITS.MAX_CHARS) {
-                throw new RangeError(
-                    'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
-                    '-character length limit; choose a smaller scope');
-            }
-            sentences.push({ text: part.text });
         }
     }
     if (sentences.length === 0) {

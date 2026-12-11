@@ -10,7 +10,6 @@ import {
     assertDocumentCollectionBudget,
     toTextOnlyExportBlocks,
     blocksSpeakableCharCount,
-    readerPendingStorageKey,
 } from './document-export-limits.js';
 import {
     MAX_PDF_DOCUMENT_BYTES,
@@ -73,9 +72,7 @@ const addBookmarkButton = document.getElementById('addBookmark');
 const clearBookmarksButton = document.getElementById('clearBookmarks');
 
 /**
- * Per-tab reader identity for shared pending* snapshots (#197).
- * Bound into the player iframe URL and every chapter storage write so a
- * sibling tab cannot ACK or export under this reader's revision.
+ * Per-tab reader identity bound to the player iframe and chapter revision.
  */
 function allocateReaderSessionId() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -92,14 +89,6 @@ function allocateReaderSessionId() {
 }
 
 const readerSessionId = allocateReaderSessionId();
-
-function removeReaderSessionSnapshot() {
-    return browser.storage.local.remove(
-        readerPendingStorageKey(readerSessionId),
-    ).catch(error => {
-        console.warn('Cannot clear reader session snapshot', error);
-    });
-}
 
 (function bindPlayerFrameSession() {
     if (!playerFrame) return;
@@ -133,6 +122,7 @@ const retiringBooks = new Set(); // retain archives until new chapter data reach
 const sectionUsers = new WeakMap(); // concurrent readers must not unload each other's DOM
 let playerReloadRevision = 0; // correlate EPUB reloads with committed iframe content
 let lastPublishedReload = null; // { revision, sourceBook, requestId }; only iframe acknowledgement releases archives
+let playerSnapshot = null;
 let renderedChapterRevision = null; // acknowledged by the embedded player
 let renderedChapterHref = null; // exact TOC entry loaded for the acknowledged revision
 let renderedChapterRequestId = null;
@@ -152,9 +142,7 @@ let progressSaveTimer = null;
 let progressSaveInFlight = 0;
 /** Validated resume target waiting on explicit Resume (never autoplays). */
 let pendingResumeTarget = null;
-// Chrome storage.local quota is ~10 MiB without unlimitedStorage. Reader tabs
-// keep the full chapter payload in their scoped snapshot and duplicate it into
-// flat pending* only when small enough to leave ample headroom.
+// Bound the legacy flat pending* payload, which shares the extension quota.
 const MAX_FLAT_PENDING_CONTENT_BYTES = 1_000_000;
 /** Full chapter blocks for fingerprinting (independent of continuous-reader truncation). */
 let currentChapterCanonicalBlocks = [];
@@ -198,10 +186,20 @@ const initialPlayerCleanup = browser.storage.local.remove([
 ]).catch(error => {
     console.warn('Cannot clear previous reader audio data', error);
 });
-void removeReaderSessionSnapshot();
-window.addEventListener('unload', () => {
-    void removeReaderSessionSnapshot();
-});
+
+function postPlayerSnapshot() {
+    if (!playerSnapshot) return;
+    playerFrame.contentWindow.postMessage({
+        type: 'KOKORO_READER_RELOAD',
+        snapshot: {
+            ...playerSnapshot,
+            pendingAutoplay: playerSnapshot.pendingAutoplay && !readerPausedForPicker,
+        },
+    }, window.location.origin);
+}
+
+// A chapter can finish before the iframe's module installs its listener.
+playerFrame.addEventListener('load', postPlayerSnapshot);
 
 const dropZone = document.getElementById('dropZone');
 const fileNameDisplay = document.getElementById('file-name-display');
@@ -1866,7 +1864,8 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 
     function descendantSpeakableText(node) {
         if (!node) return '';
-        if (node.nodeType === Node.TEXT_NODE) {
+        if (node.nodeType === Node.TEXT_NODE ||
+            node.nodeType === Node.CDATA_SECTION_NODE) {
             return node.textContent || '';
         }
         if (node.nodeType !== Node.ELEMENT_NODE) {
@@ -2133,8 +2132,6 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         pendingContinuousReader: Boolean(requestedBook && settings.continuousReader === true),
         // Entire-document export is available for EPUB, text, and local-text PDFs.
         pendingDocumentExportAvailable: Boolean(book || textDocument || pdfDocument),
-        // Scope this snapshot to this reader tab so a sibling cannot ACK it.
-        pendingReaderSessionId: readerSessionId,
     };
 
     function shouldDuplicateFlatPendingContent(blocks) {
@@ -2154,7 +2151,7 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
     const operation = playerWriteTail.catch(() => {}).then(async () => {
         await initialPlayerCleanup;
         if (requestId !== chapterRequestId || requestedBook !== book) return;
-        // The token travels in the same atomic storage update as the chapter.
+        // The token travels in the same message as the chapter.
         // The iframe acknowledges it after rendering, never merely on postMessage.
         const revision = ++playerReloadRevision;
         const snapshot = {
@@ -2173,12 +2170,9 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         if (shouldDuplicateFlatPendingContent(chapterContent)) {
             flatPending.pendingContent = chapterContent;
         }
-        // Flat pending* stays for progress/helpers; the session-scoped blob is
-        // what the owning iframe loads so sibling tabs cannot overwrite it.
-        await browser.storage.local.set({
-            ...flatPending,
-            [readerPendingStorageKey(readerSessionId)]: snapshot,
-        });
+        // Flat pending* stays for existing helpers. Send the complete chapter
+        // directly to its iframe so open reader tabs don't share its quota.
+        await browser.storage.local.set(flatPending);
         if (requestId !== chapterRequestId || requestedBook !== book) return;
         lastPublishedReload = {
             revision, sourceBook: requestedBook, requestId,
@@ -2186,7 +2180,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
             chapterHref: sourceHref,
             readerSessionId,
         };
-        playerFrame.contentWindow.postMessage('RELOAD_DATA', '*');
+        playerSnapshot = snapshot;
+        postPlayerSnapshot();
     });
     playerWriteTail = operation.catch(() => {});
     return operation;
@@ -2226,6 +2221,10 @@ let documentExportRequestId = null;
 let documentExportGeneration = 0;
 /** Serialize collectors so cancel+restart cannot overlap section loads. */
 let documentExportTaskTail = Promise.resolve();
+const DOCUMENT_EXPORT_SECTION_TIMEOUT_MS = 1000;
+// A timed-out EPUB.js read cannot be aborted. Keep at most one export
+// section read per book until it settles, even after its collector returns.
+const documentExportSectionReads = new WeakMap();
 
 /** True while this collection still owns the active request slot. */
 function documentExportRequestActive(generation, requestId) {
@@ -2266,7 +2265,7 @@ function cancelDocumentExportCollection(requestId = null) {
  * Finish an outstanding export request. Explicit cancel/supersede (request
  * slot cleared) stays silent — the overlay already aborted. Source invalidation
  * while the slot is still ours must send a terminal error so Save cannot hang
- * when a replacement chapter never reaches RELOAD_DATA (#197).
+ * when a replacement chapter never reaches the player (#197).
  */
 function settleDocumentExportResponse(
     generation, requestId, source, { ok, payload = null, error = null },
@@ -2347,17 +2346,35 @@ function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel)
 async function extractSectionBlocksForExport(
     section, exportBook, { isCancelled, generation, requestId, source },
 ) {
-    const blocks = await consumeSection(section, exportBook, async doc => {
-        if (isCancelled() ||
+    let timedOut = false;
+    const task = consumeSection(section, exportBook, async doc => {
+        if (timedOut || isCancelled() ||
             !documentExportIsCurrent(generation, requestId, source)) {
             return null;
         }
-        const body = doc.body ||
-            (doc.documentElement ? doc.documentElement : doc);
+        const body = doc.body || (doc.documentElement ? doc.documentElement : doc);
         // Text-only payloads: never retain original innerHTML / inline images.
         return toTextOnlyExportBlocks(await extractBlocks(
             section, body, exportBook, { resolveImages: false }));
+    }).finally(() => {
+        documentExportSectionReads.delete(exportBook);
     });
+    documentExportSectionReads.set(exportBook, section);
+    trackBookTask(exportBook, task);
+
+    let blocks;
+    let timer;
+    try {
+        blocks = await Promise.race([task, new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                timedOut = true;
+                reject(new Error(
+                    'Document export timed out while reading section ' + section.href));
+            }, DOCUMENT_EXPORT_SECTION_TIMEOUT_MS);
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
     if (!blocks) {
         throw new DOMException('Document export cancelled', 'AbortError');
     }
@@ -2375,6 +2392,11 @@ async function collectEpubDocumentExportChapters({
     exportBook,
     source,
 }) {
+    const previousRead = documentExportSectionReads.get(exportBook);
+    if (previousRead) {
+        throw new Error('A previous export is still reading section ' +
+            previousRead.href + '; retry after the read finishes or reopen the document');
+    }
     const spine = exportBook.spine;
     const tocBaseToLabel = tocBaseLabelMapFromFlatToc(flatToc);
     if (tocBaseToLabel.size === 0) {
@@ -2577,8 +2599,7 @@ function beginDocumentExportCollection(requestId, revision, sessionId) {
     // a committed replacement still yields a terminal error to the overlay.
     const isCancelled = () =>
         !documentExportRequestActive(generation, requestId);
-    // Wait for any prior collector (including a just-cancelled one) to leave
-    // section.load before starting — overlapping collectors defeat reclaim.
+    // Serialize collectors. A timed-out section read remains tracked separately.
     const task = documentExportTaskTail.catch(() => {}).then(async () => {
         if (!documentExportRequestActive(generation, requestId)) return;
         try {

@@ -157,6 +157,14 @@ function installDownloadChangeListeners() {
     return listeners;
 }
 
+function postReaderSnapshot(snapshot, origin = window.location.origin) {
+    window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'KOKORO_READER_RELOAD', snapshot },
+        source: window.parent,
+        origin,
+    }));
+}
+
 /** Load overlay as a document-reader iframe with a chapter pending* snapshot. */
 async function withDocumentReaderOverlay(revision, run, extras = {}) {
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -180,12 +188,7 @@ async function withDocumentReaderOverlay(revision, run, extras = {}) {
             pendingReaderSessionId: readerSessionId,
             ...extras,
         };
-        browser.storage.local.get.mockResolvedValueOnce({
-            ...snapshot,
-            // Session-scoped blob is what the reader iframe prefers (#197).
-            ['kokoroReaderPending:' + readerSessionId]: { ...snapshot },
-        });
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+        postReaderSnapshot(snapshot);
         await new Promise(resolve => setTimeout(resolve, 20));
         await run(readerSessionId);
     } finally {
@@ -899,7 +902,7 @@ describe('overlay.js logic', () => {
         }, { pendingTtsBackend: undefined });
     });
 
-    test('reader iframe ignores pending* from a different reader session', async () => {
+    test('reader iframe ignores foreign origins and sessions', async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
@@ -909,16 +912,17 @@ describe('overlay.js logic', () => {
                 '/overlay.html?waitForData=true&readerSessionId=own-session',
             );
             window.parent.postMessage.mockClear();
-            browser.storage.local.get.mockResolvedValueOnce({
+            const foreign = {
                 pendingText: 'Foreign tab chapter',
-                pendingContent: [{ type: 'text', content: 'Foreign tab chapter' }],
                 pendingTitle: 'Other book',
-                pendingAutoplay: false,
                 pendingReaderReloadRevision: 7,
                 pendingReaderSessionId: 'other-session',
-                pendingDocumentExportAvailable: true,
-            });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            };
+            document.getElementById('retry').click();
+            postReaderSnapshot(foreign);
+            postReaderSnapshot({
+                ...foreign, pendingReaderSessionId: 'own-session',
+            }, 'https://example.com');
             await new Promise(resolve => setTimeout(resolve, 20));
             expect(document.getElementById('status').textContent)
                 .toMatch(/Waiting for document/i);
@@ -931,7 +935,7 @@ describe('overlay.js logic', () => {
         }
     });
 
-    test('reader iframe recovers from foreign flat overwrite via scoped snapshot', async () => {
+    test('reader iframe loads its own snapshot despite foreign flat storage', async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
@@ -960,11 +964,11 @@ describe('overlay.js logic', () => {
                 pendingReaderReloadRevision: 7,
                 pendingReaderSessionId: 'other-session',
                 pendingDocumentExportAvailable: true,
-                'kokoroReaderPending:own-session': ownSnapshot,
             });
             const { processContent } = require('../text-processor.js');
             processContent.mockClear();
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            postReaderSnapshot(ownSnapshot);
+            postReaderSnapshot({ ...ownSnapshot, pendingReaderReloadRevision: 2 });
             await new Promise(resolve => setTimeout(resolve, 20));
             expect(document.getElementById('pageTitle').textContent).toBe('My book');
             // processContent is mocked globally; assert the scoped snapshot was
@@ -982,7 +986,7 @@ describe('overlay.js logic', () => {
         }
     });
 
-    test('PDF reader hides entire-document export until #198', async () => {
+    test('reader hides entire-document export when the source cannot export', async () => {
         await withDocumentReaderOverlay(4, async () => {
             const select = document.getElementById('exportScope');
             const values = [...select.options].map(o => o.value);
@@ -1007,7 +1011,7 @@ describe('overlay.js logic', () => {
                 '',
                 '/overlay.html?waitForData=true&readerSessionId=test-reader-session',
             );
-            browser.storage.local.get.mockResolvedValueOnce({
+            const snapshot = {
                 pendingText: '\u00a0',
                 pendingContent: [{ type: 'text', content: '\u00a0' }],
                 pendingTitle: 'Chapter 1',
@@ -1016,17 +1020,7 @@ describe('overlay.js logic', () => {
                 pendingReaderReloadRevision: 12,
                 pendingDocumentExportAvailable: true,
                 pendingReaderSessionId: 'test-reader-session',
-                'kokoroReaderPending:test-reader-session': {
-                    pendingText: '\u00a0',
-                    pendingContent: [{ type: 'text', content: '\u00a0' }],
-                    pendingTitle: 'Chapter 1',
-                    pendingAutoplay: false,
-                    pendingTtsBackend: 'mediapipe',
-                    pendingReaderReloadRevision: 12,
-                    pendingDocumentExportAvailable: true,
-                    pendingReaderSessionId: 'test-reader-session',
-                },
-            });
+            };
             let requested = false;
             window.parent.postMessage.mockImplementation((message) => {
                 if (message?.type === 'KOKORO_EXPORT_DOCUMENT_REQUEST') {
@@ -1046,7 +1040,7 @@ describe('overlay.js logic', () => {
                     });
                 }
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            postReaderSnapshot(snapshot);
             await new Promise(resolve => setTimeout(resolve, 20));
             document.getElementById('exportScope').value = 'document';
             document.getElementById('saveAudio').click();
@@ -1092,6 +1086,7 @@ describe('overlay.js logic', () => {
     test('entire-document export requests chapters then downloads merged audio', async () => {
         await withDocumentReaderOverlay(8, async () => {
             const { AudioManager } = require('../audio-manager.js');
+            const { processContent } = require('../text-processor.js');
             const manager = AudioManager.mock.results[0].value;
             manager.generation = 1;
             const playbackSentences = manager.sentences?.slice?.() ||
@@ -1099,6 +1094,23 @@ describe('overlay.js logic', () => {
             manager.sentences = playbackSentences.slice();
             const setSentences = jest.fn((next) => { manager.sentences = next; });
             manager.setSentences = setSentences;
+            processContent.mockImplementation((blocks) => ({
+                sentences: (blocks || []).map((block, index) => ({
+                    index,
+                    text: block.content,
+                    html: block.html || block.content,
+                    blockIndex: index,
+                })),
+                renderData: [{
+                    type: 'paragraph',
+                    sentences: (blocks || []).map((block, index) => ({
+                        index,
+                        text: block.content,
+                        html: block.html || block.content,
+                        blockIndex: index,
+                    })),
+                }],
+            }));
             manager.exportAudioForText = jest.fn(async (text) => {
                 const url = 'blob:doc-export-' + encodeURIComponent(text.slice(0, 12));
                 return {
@@ -1160,7 +1172,10 @@ describe('overlay.js logic', () => {
                 }),
                 window.location.origin,
             );
-            expect(manager.exportAudioForText).toHaveBeenCalled();
+            expect(manager.exportAudioForText.mock.calls.map(([text]) => text)).toEqual([
+                'First chapter.',
+                'Second chapter.',
+            ]);
             expect(setSentences).not.toHaveBeenCalled();
             expect(browser.downloads.download).toHaveBeenCalledWith(
                 expect.objectContaining({
