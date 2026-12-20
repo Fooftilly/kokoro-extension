@@ -73,7 +73,7 @@ let pdfjsApi = null; // packaged pdf.min.mjs module
 let activeTextChapterWrite = Promise.resolve();
 let currentChapterBlocks = []; // For tracking progress
 let currentToc = []; // For resolving chapter titles
-let currentActiveHref = null; // To avoid redundant updates
+let currentActiveItem = null; // The selected TOC occurrence, not just its href
 let flatToc = []; // Flattened list for Prev/Next navigation
 let chapterRequestId = 0; // invalidates superseded chapter extraction
 let playerWriteTail = Promise.resolve(); // prevents out-of-order storage writes
@@ -85,7 +85,8 @@ const sectionUsers = new WeakMap(); // concurrent readers must not unload each o
 let playerReloadRevision = 0; // correlate EPUB reloads with committed iframe content
 let lastPublishedReload = null; // { revision, sourceBook, requestId }; only iframe acknowledgement releases archives
 let renderedChapterRevision = null; // acknowledged by the embedded player
-let renderedChapterHref = null; // exact TOC entry loaded for the acknowledged revision
+let renderedChapterHref = null; // playback href for the acknowledged revision
+let renderedNextChapter = null; // same next entry used for this revision's playback boundary
 let renderedChapterRequestId = null;
 let renderedChapterContinuous = false;
 let lastContinuedRevision = null; // an ended chapter may advance only once
@@ -306,7 +307,7 @@ function scheduleProgressSave(blockIndex) {
     // previous subsection's href while a new continuous chapter is publishing.
     const chapterHref = lastPublishedReload?.chapterHref
         || renderedChapterHref
-        || currentActiveHref;
+        || currentActiveItem?.href;
     const write = {
         writeRevision: meta.progressRevision,
         writeChapterRequestId: chapterRequestId,
@@ -376,12 +377,7 @@ function activateFirstPlayableChapter(continuePlaying = false, forcedStartIndex 
     const item = (preferredHref && flatToc.find((entry) => entry.href === preferredHref))
         || flatToc[0];
     if (!item) return;
-    const itemEl = [...chapterList.querySelectorAll('.playable-chapter')]
-        .find((el) => el.dataset.href === item.href)
-        || chapterList.querySelector('.playable-chapter');
-    if (itemEl) {
-        activateChapter(item, itemEl, continuePlaying, forcedStartIndex);
-    }
+    activateChapter(item, continuePlaying, forcedStartIndex);
 }
 
 function hideBookmarksPanel() {
@@ -393,7 +389,7 @@ function hideBookmarksPanel() {
 function currentBookmarkChapterHref() {
     // Prefer the sidebar-highlighted heading so Add does not keep a stale
     // file-level href after playback advances within the same XHTML file.
-    return currentActiveHref
+    return currentActiveItem?.href
         || lastPublishedReload?.chapterHref
         || renderedChapterHref
         || flatToc[0]?.href
@@ -560,11 +556,9 @@ function goToBookmark(bookmark) {
         chapterErrorMsg.hidden = false;
         return;
     }
-    const itemEl = [...chapterList.querySelectorAll('.playable-chapter')]
-        .find((el) => el.dataset.href === item.href);
     // Validate fingerprint after blocks load; never autoplay.
     // Use the TOC-aligned record so fragment vs publisher href still validates.
-    activateChapter(item, itemEl || null, false, null, { bookmarkJump: record });
+    activateChapter(item, false, null, { bookmarkJump: record });
 }
 
 function applyBookmarkJumpPlayback(bookmark, blocks) {
@@ -581,9 +575,8 @@ function applyBookmarkJumpPlayback(bookmark, blocks) {
     }
     // Remap sidebar + player chapter href to the heading that owns the block
     // so continuous handoff does not replay that section.
-    if (jump.item?.href && jump.item.href !== currentActiveHref) {
-        currentActiveHref = jump.item.href;
-        selectActiveChapter(jump.item.href);
+    if (jump.item?.href && jump.item !== currentActiveItem) {
+        selectActiveChapter(jump.item);
         updateNavButtons();
     }
     return jump;
@@ -625,11 +618,9 @@ async function offerResumeOrStart() {
     }
     const href = record.chapterHref || flatToc[0].href;
     const item = flatToc.find((entry) => entry.href === href) || flatToc[0];
-    const itemEl = [...chapterList.querySelectorAll('.playable-chapter')]
-        .find((el) => el.dataset.href === item.href);
     // Load the saved chapter at index 0 (no autoplay). After blocks are ready,
     // validate fingerprint/range and offer Resume without unexpected audio.
-    activateChapter(item, itemEl || null, false, 0, { resumeCandidate: record });
+    activateChapter(item, false, 0, { resumeCandidate: record });
 }
 
 function resetPickerState() {
@@ -897,7 +888,7 @@ function commitOpenedEpub(candidate, toc) {
     if (oldPdf) void disposePdfDocument(oldPdf);
     currentChapterBlocks = [];
     currentChapterCanonicalBlocks = [];
-    currentActiveHref = null;
+    currentActiveItem = null;
     currentToc = toc;
     resumeAutoplayForNewDocument();
     renderChapterList(toc, { autoActivate: false });
@@ -992,7 +983,7 @@ async function loadTextDocument(file, format, requestId) {
     if (oldPdf) void disposePdfDocument(oldPdf);
     currentChapterBlocks = blocks;
     currentChapterCanonicalBlocks = blocks;
-    currentActiveHref = null;
+    currentActiveItem = null;
     currentToc = [{ href: 'document:0', label: file.name }];
     resumeAutoplayForNewDocument();
     renderChapterList(currentToc, { autoActivate: false });
@@ -1063,7 +1054,7 @@ async function loadPdfDocument(file, requestId) {
         if (oldPdf) void disposePdfDocument(oldPdf);
         currentChapterBlocks = [];
         currentChapterCanonicalBlocks = [];
-        currentActiveHref = null;
+        currentActiveItem = null;
         currentToc = toc;
         resumeAutoplayForNewDocument();
         renderChapterList(toc, { autoActivate: false });
@@ -1333,10 +1324,11 @@ function setChapterGroupExpanded(group, expanded) {
     }
 }
 
-function selectActiveChapter(href) {
+function selectActiveChapter(item) {
+    currentActiveItem = item;
     let selected = null;
-    chapterList.querySelectorAll('.playable-chapter').forEach(button => {
-        const active = button.dataset.href === href;
+    chapterList.querySelectorAll('.playable-chapter').forEach((button, index) => {
+        const active = flatToc[index] === item;
         button.classList.toggle('active', active);
         button.closest('.chapter-item')?.classList.toggle('active', active);
         if (active) {
@@ -1404,7 +1396,7 @@ function renderChapterList(toc, options = {}) {
             chapterButton.appendChild(label);
             chapterButton.addEventListener('click', () => {
                 hideResumeBanner();
-                activateChapter(item, chapterButton);
+                activateChapter(item);
             });
             itemEl.appendChild(chapterButton);
         } else {
@@ -1425,7 +1417,7 @@ function renderChapterList(toc, options = {}) {
 
     toc.forEach(item => createItem(item));
     // No chapter is active yet: keep Prev/Next disabled until activation below
-    // sets currentActiveHref. Relying on a synthetic .click() alone can leave
+    // sets currentActiveItem. Relying on a synthetic .click() alone can leave
     // Next disabled if the listener fails to run for a detached/replaced node.
     updateNavButtons();
 
@@ -1436,7 +1428,7 @@ function renderChapterList(toc, options = {}) {
         // Activate through the same path as a user click, but call the
         // handler directly so first-chapter Prev/Next state cannot depend on
         // dispatching a DOM click against a just-mounted button.
-        activateChapter(flatToc[0], firstItem);
+        activateChapter(flatToc[0]);
         let group = firstItem.closest('.chapter-group');
         while (group && chapterList.contains(group)) {
             setChapterGroupExpanded(group, true);
@@ -1451,11 +1443,10 @@ function renderChapterList(toc, options = {}) {
     }
 }
 
-function activateChapter(item, itemEl, continuePlaying = false, forcedStartIndex = null,
+function activateChapter(item, continuePlaying = false, forcedStartIndex = null,
     options = {}) {
     if (!item?.href) return;
-    selectActiveChapter(item.href);
-    currentActiveHref = item.href;
+    selectActiveChapter(item);
     updateNavButtons();
     if (book) {
         startChapterLoad(item.href, item.label, continuePlaying, forcedStartIndex, options);
@@ -1473,37 +1464,31 @@ function activateChapter(item, itemEl, continuePlaying = false, forcedStartIndex
     }
 }
 
-// Register chapter navigation exactly once. Re-rendering a TOC for another
-// EPUB must not accumulate handlers (which would trigger duplicate loads).
-prevChapterBtn.addEventListener('click', () => {
-    const index = flatToc.findIndex(item => item.href === currentActiveHref);
-    if (index > 0) {
-        const item = flatToc[index - 1];
-        const el = [...chapterList.querySelectorAll('.playable-chapter')]
-            .find(node => node.dataset.href === item.href);
-        el?.click();
+// A part and its first chapter often share a target. Skip adjacent aliases,
+// not different fragments or a later occurrence after another chapter.
+function adjacentChapter(item, step) {
+    const index = flatToc.indexOf(item);
+    if (index < 0) return null;
+    for (let i = index + step; i >= 0 && i < flatToc.length; i += step) {
+        if (flatToc[i].href !== item.href) return flatToc[i];
     }
-});
-nextChapterBtn.addEventListener('click', () => {
-    const index = flatToc.findIndex(item => item.href === currentActiveHref);
-    if (index !== -1 && index < flatToc.length - 1) {
-        const item = flatToc[index + 1];
-        const el = [...chapterList.querySelectorAll('.playable-chapter')]
-            .find(node => node.dataset.href === item.href);
-        el?.click();
+    return null;
+}
+
+// Register chapter navigation exactly once, not once per opened document.
+function navigateChapter(step) {
+    const next = adjacentChapter(currentActiveItem, step);
+    if (next) {
+        hideResumeBanner();
+        activateChapter(next);
     }
-});
+}
+prevChapterBtn.addEventListener('click', () => navigateChapter(-1));
+nextChapterBtn.addEventListener('click', () => navigateChapter(1));
 
 function updateNavButtons() {
-    const currentIndex = flatToc.findIndex(item => item.href === currentActiveHref);
-    // Treat a missing/unmatched selection like the start of the list for Prev
-    // (disabled), but keep Next disabled until a real flatToc entry is active.
-    // Empty TOCs and single-chapter documents must not leave the HTML default
-    // enabled state visible after renderChapterList().
-    const atOrBeforeFirst = currentIndex <= 0;
-    const atOrPastLast = currentIndex === -1 || currentIndex >= flatToc.length - 1;
-    prevChapterBtn.disabled = atOrBeforeFirst;
-    nextChapterBtn.disabled = atOrPastLast;
+    prevChapterBtn.disabled = !adjacentChapter(currentActiveItem, -1);
+    nextChapterBtn.disabled = !adjacentChapter(currentActiveItem, 1);
     prevChapterBtn.setAttribute('aria-disabled', String(prevChapterBtn.disabled));
     nextChapterBtn.setAttribute('aria-disabled', String(nextChapterBtn.disabled));
 }
@@ -1858,12 +1843,10 @@ resumeReadingButton?.addEventListener('click', () => {
     if (!target || !Number.isInteger(target.blockIndex)) return;
     const href = target.chapterHref;
     const item = flatToc.find((entry) => entry.href === href);
-    const itemEl = item && [...chapterList.querySelectorAll('.playable-chapter')]
-        .find((el) => el.dataset.href === item.href);
     hideResumeBanner();
     if (!item) return;
     // Explicit Resume never autoplays — user presses Play in the overlay.
-    activateChapter(item, itemEl || null, false, target.blockIndex);
+    activateChapter(item, false, target.blockIndex);
 });
 
 startOverReadingButton?.addEventListener('click', () => {
@@ -1884,7 +1867,7 @@ function updateActiveChapter(blockIndex) {
     // Fragment IDs are unique within an XHTML file, not across the EPUB.
     // A heading in b.xhtml#title must not activate a.xhtml#title.
     const playbackHref = renderedChapterRequestId === chapterRequestId
-        ? renderedChapterHref : currentActiveHref;
+        ? renderedChapterHref : currentActiveItem?.href;
     const playbackBase = playbackHref?.split('#')[0];
     // Find if any of these IDs correspond to a TOC item
     // We need to flatten the TOC to search it efficiently or just search recursively
@@ -1917,11 +1900,9 @@ function updateActiveChapter(blockIndex) {
 
     bestMatch = findMatch(currentToc);
 
-    if (bestMatch && bestMatch.href !== currentActiveHref) {
-        currentActiveHref = bestMatch.href;
-
+    if (bestMatch && bestMatch.href !== currentActiveItem?.href) {
         // 1. Update Sidebar and announce the selected chapter.
-        const activeItem = selectActiveChapter(bestMatch.href);
+        const activeItem = selectActiveChapter(bestMatch);
         if (activeItem) {
             activeItem.classList.add('active');
             // Ensure parent groups are expanded
@@ -1964,18 +1945,15 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
     // playback boundary at the next anchor. Other reader modes retain their
     // original complete-section content and progress matching behavior.
     let chapterContent = content;
-    if (requestedBook && settings.continuousReader === true) {
-        const tocIndex = flatToc.findIndex(item => item.href === currentActiveHref);
-        const currentHref = flatToc[tocIndex]?.href;
-        const nextHref = flatToc[tocIndex + 1]?.href;
-        if (currentHref && nextHref) {
-            const [currentBase] = currentHref.split('#');
-            const [nextBase, nextFragment] = nextHref.split('#');
-            if (currentBase === nextBase && nextFragment) {
-                const boundaryId = decodedChapterId(nextFragment);
-                const boundary = content.findIndex(b => b.ids?.includes(boundaryId));
-                if (boundary > startIndex) chapterContent = content.slice(0, boundary);
-            }
+    const nextChapter = requestedBook && settings.continuousReader === true
+        ? adjacentChapter(currentActiveItem, 1) : null;
+    if (sourceHref && nextChapter) {
+        const [currentBase] = sourceHref.split('#');
+        const [nextBase, nextFragment] = nextChapter.href.split('#');
+        if (currentBase === nextBase && nextFragment) {
+            const boundaryId = decodedChapterId(nextFragment);
+            const boundary = content.findIndex(b => b.ids?.includes(boundaryId));
+            if (boundary > startIndex) chapterContent = content.slice(0, boundary);
         }
     }
     if (requestedBook) currentChapterBlocks = chapterContent;
@@ -2015,7 +1993,7 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         lastPublishedReload = {
             revision, sourceBook: requestedBook, requestId,
             continuousReader: pending.pendingContinuousReader,
-            chapterHref: sourceHref,
+            chapterHref: sourceHref, nextChapter,
         };
         playerFrame.contentWindow.postMessage('RELOAD_DATA', '*');
     });
@@ -2037,19 +2015,14 @@ function continueAfterChapter(revision) {
     }
     deferredChapterEndRevision = null;
     lastContinuedRevision = revision;
-    // Visual progress may select a nested TOC heading; continuation follows
-    // the file-qualified chapter actually delivered to the player.
-    const index = flatToc.findIndex(item => item.href === renderedChapterHref);
-    const next = index < 0 ? null : flatToc[index + 1];
-    const nextEl = next && [...chapterList.querySelectorAll('.playable-chapter')]
-        .find(el => el.dataset.href === next.href);
-    if (!nextEl) {
+    // Sidebar progress may have moved since this chapter was published.
+    if (!renderedNextChapter) {
         playerFrame.contentWindow.postMessage({
             type: 'KOKORO_READER_LAST_CHAPTER', revision,
         }, window.location.origin);
         return;
     }
-    activateChapter(next, nextEl, true);
+    activateChapter(renderedNextChapter, true);
 }
 
 window.addEventListener('message', (event) => {
@@ -2065,6 +2038,7 @@ window.addEventListener('message', (event) => {
             renderedChapterRequestId = chapterRequestId;
             renderedChapterContinuous = lastPublishedReload.continuousReader;
             renderedChapterHref = lastPublishedReload.chapterHref;
+            renderedNextChapter = lastPublishedReload.nextChapter;
         }
         lastPublishedReload = null;
         releaseRetiredBooks();
