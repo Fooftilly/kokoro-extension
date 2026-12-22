@@ -1,0 +1,236 @@
+/**
+ * @jest-environment jsdom
+ */
+/** The real player, audio manager and text processor over a fake server. */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const html = fs.readFileSync(path.join(__dirname, '../overlay.html'), 'utf8');
+const flush = async () => {
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0));
+};
+const article = (title, ...sentences) => ({
+    pendingTitle: title,
+    pendingText: sentences.join(' '),
+    pendingContent: [{ type: 'text', content: sentences.join(' ') }],
+    pendingVoice: 'af_sarah',
+    pendingApiUrl: 'http://localhost:8880/v1/',
+    pendingTtsBackend: 'fastapi',
+});
+
+describe('overlay playback with the real audio manager', () => {
+    let local;
+    let sync;
+    let requests;
+    let cancelled;
+    let holdSynthesis;
+    let failSynthesis;
+    let audio;
+    let listeners;
+    const button = id => document.getElementById(id);
+    const status = () => button('status').textContent;
+    const fetched = text => requests.filter(request => request.text === text);
+
+    async function finish(text) {
+        for (const request of fetched(text)) request.resolve();
+        await flush();
+    }
+
+    function end() {
+        audio.isPaused = true;
+        audio.dispatchEvent(new Event('ended'));
+        return new Promise(resolve => setTimeout(resolve, 70)).then(flush);
+    }
+
+    beforeEach(() => {
+        jest.resetModules();
+        local = {};
+        sync = {};
+        requests = [];
+        cancelled = [];
+        holdSynthesis = false;
+        failSynthesis = false;
+        const pick = store => async keys => Object.fromEntries(
+            keys.filter(key => key in store).map(key => [key, store[key]]));
+        global.browser = {
+            storage: {
+                local: { get: jest.fn(async keys => pick(local)(keys)), set: jest.fn() },
+                sync: { get: jest.fn(async keys => pick(sync)(keys)) },
+                onChanged: { addListener: jest.fn() },
+            },
+            downloads: { download: jest.fn(async () => 1), cancel: jest.fn(async () => {}) },
+            runtime: {
+                sendMessage: jest.fn(message => {
+                    if (message.action !== 'FETCH_TTS_AUDIO') {
+                        cancelled.push(message.requestId);
+                        return Promise.resolve();
+                    }
+                    if (failSynthesis) return Promise.reject(new Error('Server stopped'));
+                    return new Promise(resolve => {
+                        const text = message.payload.input;
+                        const request = {
+                            id: message.requestId, text,
+                            resolve: () => resolve({
+                                success: true, dataUrl: 'data:audio/mpeg;base64,' + btoa(text),
+                            }),
+                        };
+                        requests.push(request);
+                        if (!holdSynthesis) request.resolve();
+                    });
+                }),
+            },
+        };
+        URL.createObjectURL = jest.fn(() => 'blob:clip');
+        URL.revokeObjectURL = jest.fn();
+        Element.prototype.scrollIntoView = jest.fn();
+        window.focus = jest.fn();
+        window.DOMPurify = require('dompurify');
+        document.body.innerHTML = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)[1];
+        document.body.querySelectorAll('script').forEach(script => script.remove());
+        audio = document.querySelector('audio');
+        audio.isPaused = true;
+        Object.defineProperty(audio, 'paused', { get: () => audio.isPaused });
+        audio.play = jest.fn(async () => {
+            audio.isPaused = false;
+            audio.dispatchEvent(new Event('play'));
+        });
+        audio.pause = jest.fn(() => {
+            if (audio.isPaused) return;
+            audio.isPaused = true;
+            audio.dispatchEvent(new Event('pause'));
+        });
+        audio.load = jest.fn();
+        listeners = [];
+    });
+
+    afterEach(() => {
+        for (const args of listeners) window.removeEventListener(...args);
+    });
+
+    async function open(data) {
+        Object.assign(local, data);
+        const add = window.addEventListener;
+        window.addEventListener = function (...args) {
+            listeners.push(args);
+            return add.apply(this, args);
+        };
+        try {
+            require('../overlay.js');
+        } finally {
+            window.addEventListener = add;
+        }
+        await flush();
+    }
+
+    test('Pause while the next sentence is generated pauses, and Play continues with it (#257)', async () => {
+        holdSynthesis = true;
+        await open(article('Story', 'Sentence one is here.', 'Sentence two is here.',
+            'Sentence three is here.'));
+        await finish('Sentence one is here.');
+        const first = audio.getAttribute('src');
+        expect(audio.play).toHaveBeenCalledTimes(1);
+
+        await end();
+        expect(status()).toBe('Playing sentence 2/3');
+        button('playPause').click();
+        expect(button('playPause').textContent).toBe('Play');
+        await finish('Sentence two is here.');
+        expect(audio.play).toHaveBeenCalledTimes(1);
+        expect(audio.getAttribute('src')).not.toBe(first);
+
+        button('playPause').click();
+        await flush();
+        expect(audio.play).toHaveBeenCalledTimes(2);
+        expect(status()).toBe('Playing sentence 2/3');
+        expect(fetched('Sentence two is here.')).toHaveLength(1);
+    });
+
+    test('Play after the reader was closed during a gap speaks the pending sentence (#257)', async () => {
+        holdSynthesis = true;
+        await open(article('Story', 'Sentence one is here.', 'Sentence two is here.',
+            'Sentence three is here.'));
+        await finish('Sentence one is here.');
+        const first = audio.getAttribute('src');
+        await end();
+        window.dispatchEvent(new MessageEvent('message', {
+            data: 'PAUSE_KOKORO_PLAYER', source: window.parent, origin: window.location.origin,
+        }));
+        await finish('Sentence two is here.');
+        expect(audio.getAttribute('src')).toBe(first);
+
+        button('playPause').click();
+        await flush();
+        expect(audio.getAttribute('src')).not.toBe(first);
+        expect(status()).toBe('Playing sentence 2/3');
+        expect(audio.play).toHaveBeenCalledTimes(2);
+    });
+
+    test('Play after the end repeats the last sentence with one click', async () => {
+        await open(article('Story', 'Only one sentence here.'));
+        await end();
+        expect(status()).toBe('Done');
+        expect(button('playPause').textContent).toBe('Play');
+        button('playPause').click();
+        await flush();
+        expect(audio.play).toHaveBeenCalledTimes(2);
+        expect(button('playPause').textContent).toBe('Pause');
+    });
+
+    test('Retry keeps the content of this player (#258)', async () => {
+        const logger = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            failSynthesis = true;
+            await open(article('Tab A', 'Tab A article text here.'));
+            expect(status()).toMatch(/^Error playing audio/);
+            Object.assign(local, article('Tab B', 'Tab B private text here.'),
+                { pendingStartIndex: 4, pendingAutoplay: false });
+            failSynthesis = false;
+            button('retry').click();
+            await flush();
+            expect(button('pageTitle').textContent).toBe('Tab A');
+            expect(button('text-display').textContent).toContain('Tab A article');
+            expect(requests.map(request => request.text)).toEqual(['Tab A article text here.']);
+            expect(audio.play).toHaveBeenCalledTimes(1);
+        } finally {
+            logger.mockRestore();
+        }
+    });
+
+    test('preferences saved only in synced storage apply to the player (#264)', async () => {
+        Object.assign(sync, {
+            defaultSpeed: '1.5', defaultVolume: '0.5', autoScroll: true, highlightOnPage: true,
+        });
+        await open(article('Story', 'Sentence one is here.'));
+        expect(audio.playbackRate).toBe(1.5);
+        expect(audio.volume).toBe(0.5);
+        expect(window.kokoroAutoScroll).toBe(true);
+        expect(window.kokoroHighlightOnPage).toBe(true);
+    });
+
+    test('cancelling an export keeps the request that playback started (#268)', async () => {
+        holdSynthesis = true;
+        await open(article('Story', 'Sentence one is here.', 'Sentence two is here.',
+            'Sentence three is here.'));
+        await finish('Sentence one is here.');
+        expect(fetched('Sentence two is here.')).toHaveLength(1);
+        // An empty ID3 tag and one MPEG-1 Layer III frame.
+        const mp3 = new Uint8Array(427);
+        mp3.set([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0xFF, 0xFB, 0x90]);
+        global.fetch = jest.fn(async () => ({
+            ok: true, headers: { get: () => 'audio/mpeg' }, arrayBuffer: async () => mp3.buffer,
+        }));
+        button('exportScope').value = 'article';
+        button('saveAudio').click();
+        await flush();
+        expect(button('exportProgressLabel').textContent).toMatch(/2/);
+        button('cancelExport').click();
+        await flush();
+        expect(cancelled).toEqual([]);
+
+        await finish('Sentence two is here.');
+        await end();
+        expect(status()).toBe('Playing sentence 2/3');
+        expect(fetched('Sentence two is here.')).toHaveLength(1);
+        expect(audio.play).toHaveBeenCalledTimes(2);
+    });
+});

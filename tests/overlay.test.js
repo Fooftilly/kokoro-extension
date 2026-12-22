@@ -359,6 +359,9 @@ describe('overlay.js logic', () => {
         audio.play = jest.fn().mockResolvedValue();
 
         playPauseBtn.click();
+        expect(playPauseBtn.textContent).toBe('Play');
+        expect(audio.play).not.toHaveBeenCalled();
+        playPauseBtn.click();
         expect(audio.play).toHaveBeenCalled();
     });
 
@@ -455,7 +458,8 @@ describe('overlay.js logic', () => {
         Object.defineProperty(audio, 'paused', { configurable: true, value: true });
         audio.play = jest.fn().mockRejectedValueOnce(
             Object.assign(new Error('Browser denied play'), { name: 'NotAllowedError' }));
-        document.getElementById('playPause').click();
+        document.getElementById('playPause').click(); // Pause
+        document.getElementById('playPause').click(); // Play
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(document.getElementById('playPause').textContent).toBe('Play');
         expect(document.getElementById('status').textContent)

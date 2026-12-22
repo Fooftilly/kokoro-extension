@@ -264,12 +264,14 @@ export class AudioManager {
     // Drop obsolete queued syntheses before placing the actively selected
     // sentence on the serialized inference lane. If this sentence already
     // entered the model, reuse that in-flight work instead of running it twice.
+    // The same goes for the next two sentences, which are prefetched right after.
     // Keep generated URLs until the player replaces the old audio source.
     prioritizeNavigation(index) {
         if (!Number.isInteger(index) || index < 0 || index >= this.sentences.length) {
             throw new RangeError('Invalid requested sentence index');
         }
         for (const [cachedIndex, entry] of this.audioCache) {
+            if (entry.executing && cachedIndex > index && cachedIndex <= index + 2) continue;
             if (entry.pending && !this.isPinned(cachedIndex) &&
                 (cachedIndex !== index || (entry.speculative && !entry.executing))) {
                 this.evictAudio(cachedIndex, entry);
