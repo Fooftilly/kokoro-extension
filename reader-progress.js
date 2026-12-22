@@ -621,7 +621,10 @@ export function resolveBookmarkHeadingForBlock({
     if (sameFile.length <= 1) return fallbackItem;
     const starts = collectHeadingStarts(sameFile, blocks);
     if (!starts.length) return fallbackItem;
-    return pickHeadingOwningBlock(starts, blockIndex, fallbackItem);
+    const owner = pickHeadingOwningBlock(starts, blockIndex, fallbackItem);
+    // A later entry with the same href is another place in the book, not a
+    // better match for this one.
+    return owner.href === fallbackItem.href ? fallbackItem : owner;
 }
 
 /**

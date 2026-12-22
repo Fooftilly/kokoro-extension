@@ -715,6 +715,28 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(document.getElementById('nextChapter').disabled).toBe(false);
     });
 
+    test('a bookmark stays on the first of two same-file entries with one anchor', async () => {
+        useLiveLocalStorage();
+        await openContinuousBook([
+            { href: 'start.xhtml#one', label: 'One' },
+            { href: 'start.xhtml#two', label: 'Two' },
+            { href: 'start.xhtml#one', label: 'One again' },
+            { href: 'next.xhtml', label: 'Last' },
+        ], '<h2 id="one">One.</h2><h2 id="two">Two.</h2>');
+        acknowledgeCurrentChapter();
+        emitReadingProgress(0);
+        document.getElementById('addBookmark').click();
+        const go = () => document.querySelector('#bookmarkList .bookmark-go');
+        for (let i = 0; i < 30 && !go(); i++) await tick();
+        document.querySelectorAll('.playable-chapter')[3].click();
+        await expectChapterTitle('Last');
+        go().click();
+        await expectChapterTitle('One');
+        expect(selectedEntry()).toBe(0);
+        endCurrentChapter();
+        await expectChapterTitle('Two');
+    });
+
     test('resume on a chapter listed twice returns to the entry that was playing', async () => {
         const store = useLiveLocalStorage();
         books.push(repriseBook(), repriseBook());
