@@ -155,15 +155,20 @@ describe('Pronunciation and Math Fixes', () => {
             text, [{ match, replacement, enabled: true }])).toBe(spoken);
     });
 
-    test('a rule makes text without Latin letters speakable, as in the preview', () => {
-        const rule = { match: '東京', replacement: 'Tokyo', enabled: true };
-        window.kokoroCustomPronunciations = { version: 1, rules: [rule] };
+    test('a rule makes text without letters speakable, as in the preview', () => {
+        const rules = [
+            { match: '東京', replacement: 'Tokyo', enabled: true },
+            { match: '→', replacement: 'leads to', enabled: true },
+        ];
+        window.kokoroCustomPronunciations = { version: 1, rules };
         const process = (text) => processContent(
             [{ type: 'text', content: text, html: text }], segmenter).sentences;
         expect(process('東京').map((s) => s.text)).toEqual(['Tokyo']);
         expect(process('東京')[0].sourceText).toBe('東京');
-        // Text that no rule covers is still skipped.
-        expect(process('大阪')).toEqual([]);
+        expect(process('→').map((s) => s.text)).toEqual(['leads to']);
+        // Other scripts are read without a rule; symbols that no rule covers are skipped.
+        expect(process('大阪').map((s) => s.text)).toEqual(['大阪']);
+        expect(process('※')).toEqual([]);
     });
 
     test('Multilingual Phonetic Expansion', () => {
