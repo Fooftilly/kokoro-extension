@@ -1138,7 +1138,7 @@ audioEl.addEventListener('ratechange', () => {
 });
 
 retryBtn.addEventListener('click', () => {
-    initialize({ retry: true });
+    void initialize({ retry: true });
 });
 
 audioEl.addEventListener('ended', () => {
