@@ -167,6 +167,9 @@ describe('overlay playback with the real audio manager', () => {
 
     test('Play after the end repeats the last sentence with one click', async () => {
         await open(article('Story', 'Only one sentence here.'));
+        button('seekFwd').click(); // no next sentence: keeps playing
+        expect(button('playPause').textContent).toBe('Pause');
+        expect(audio.paused).toBe(false);
         await end();
         expect(status()).toBe('Done');
         expect(button('playPause').textContent).toBe('Play');
