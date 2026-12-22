@@ -63,6 +63,7 @@ export default [
       'tts-providers.js',
       'local-voice-mixing.js',
       'pronunciation-dictionary.js',
+      'pronunciation-import.js',
       'toolbar-status.js',
       'local-model-readiness.js',
       'backend-disclosure.js',

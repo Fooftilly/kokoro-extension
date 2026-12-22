@@ -13,6 +13,8 @@
      * value. Keep some headroom because browsers may escape characters.
      */
     const MAX_SYNC_ITEM_BYTES = 8000;
+    const TOO_LARGE_MESSAGE =
+        'The dictionary is too large for browser sync storage. Shorten or remove some rules.';
     /**
      * Word characters for boundary checks: letters, combining marks and digits.
      * Scripts written without spaces between words are left out, because a
@@ -377,6 +379,7 @@
 
     const api = Object.freeze({
         SCHEMA_VERSION,
+        TOO_LARGE_MESSAGE,
         MAX_RULES,
         MAX_MATCH_LEN,
         MAX_REPLACEMENT_LEN,

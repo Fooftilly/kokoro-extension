@@ -1315,7 +1315,7 @@ function commitPronunciationRules(change) {
         if (!PronunciationDict.fitsSyncStorage(payload)) {
             return {
                 ok: false,
-                error: 'The dictionary is too large for browser sync storage. Shorten or remove some rules.',
+                error: PronunciationDict.TOO_LARGE_MESSAGE,
             };
         }
         try {
@@ -1396,29 +1396,6 @@ function downloadPronunciationExport() {
     if (status) status.textContent = 'Exported pronunciation dictionary JSON.';
 }
 
-async function importPronunciationJsonText(text) {
-    const status = document.getElementById('pronunciationImportStatus');
-    const result = PronunciationDict.importJson(text);
-    if (!result.ok) {
-        if (status) status.textContent = result.error;
-        return false;
-    }
-    const confirmed = globalThis.confirm(
-        `Import ${result.rules.length} pronunciation rule(s)? This replaces your current dictionary.`);
-    if (!confirmed) {
-        if (status) status.textContent = 'Import cancelled.';
-        return false;
-    }
-    const saved = await commitPronunciationRules(() => result);
-    if (!saved.ok) {
-        if (status) status.textContent = saved.error;
-        return false;
-    }
-    if (status) status.textContent = `Imported ${result.rules.length} rule(s).`;
-    announceStatusToast('Pronunciation dictionary imported.');
-    return true;
-}
-
 /**
  * Open the in-page player with the sample so the active backend speaks it.
  * The player applies the rules itself, exactly once, as in normal playback.
@@ -1489,7 +1466,6 @@ function bindPronunciationUi() {
     const testBtn = document.getElementById('pronunciationTestBtn');
     const exportBtn = document.getElementById('pronunciationExportBtn');
     const importBtn = document.getElementById('pronunciationImportBtn');
-    const importFile = document.getElementById('pronunciationImportFile');
 
     if (saveBtn) {
         saveBtn.addEventListener('click', () => { void savePronunciationRuleFromEditor(); });
@@ -1505,22 +1481,10 @@ function bindPronunciationUi() {
         testBtn.addEventListener('click', () => { void testPronunciationWithActiveBackend(); });
     }
     if (exportBtn) exportBtn.addEventListener('click', () => downloadPronunciationExport());
-    if (importBtn && importFile) {
-        importBtn.addEventListener('click', () => importFile.click());
-        importFile.addEventListener('change', async () => {
-            const file = importFile.files && importFile.files[0];
-            importFile.value = '';
-            if (!file) return;
-            try {
-                const text = await file.text();
-                await importPronunciationJsonText(text);
-            } catch (error) {
-                const status = document.getElementById('pronunciationImportStatus');
-                if (status) {
-                    status.textContent = 'Could not read file: ' +
-                        (error && error.message ? error.message : error);
-                }
-            }
+    if (importBtn) {
+        // Not a file picker here: Firefox closes the popup when one opens.
+        importBtn.addEventListener('click', () => {
+            browser.tabs.create({ url: 'pronunciation-import.html' });
         });
     }
 }
@@ -1910,7 +1874,6 @@ if (typeof module !== 'undefined' && module.exports) {
         updatePronunciationPreview,
         savePronunciationRuleFromEditor,
         testPronunciationWithActiveBackend,
-        importPronunciationJsonText,
         refreshPronunciationBackendNote,
         getPronunciationRulesForTests: () => pronunciationRules.slice(),
         setPronunciationRulesForTests: (rules) => {

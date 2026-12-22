@@ -16,7 +16,6 @@ describe('popup pronunciation dictionary (#200)', () => {
 
     afterEach(() => {
         harness.detachDocumentListeners();
-        delete global.confirm;
     });
 
     beforeEach(() => {
@@ -40,7 +39,6 @@ describe('popup pronunciation dictionary (#200)', () => {
                 },
             },
         });
-        global.confirm = jest.fn(() => true);
         harness = createPopupModuleLoader();
         popup = harness.loadPopupModule();
         document.dispatchEvent(new Event('DOMContentLoaded'));
@@ -104,24 +102,16 @@ describe('popup pronunciation dictionary (#200)', () => {
             .toMatch(/Player opened|ONNX|FastAPI|MediaPipe/i);
     });
 
-    test('import replaces rules only after confirmation', async () => {
-        const json = JSON.stringify({
-            version: 1,
-            rules: [
-                {
-                    match: 'AI',
-                    replacement: 'A I',
-                    enabled: true,
-                    caseSensitive: true,
-                    wordBoundary: true,
-                },
-            ],
-        });
-        const ok = await popup.importPronunciationJsonText(json);
-        expect(ok).toBe(true);
-        expect(global.confirm).toHaveBeenCalled();
-        expect(popup.getPronunciationRulesForTests().map((r) => r.match)).toEqual(['AI']);
-        expect(document.getElementById('pronunciationRuleList').textContent).toMatch(/AI/);
+    test('popup.html declares UTF-8, so arrows and dashes are not garbled', () => {
+        const html = require('fs').readFileSync(
+            require('path').join(__dirname, '../popup.html'), 'utf8');
+        expect(html).toMatch(/<head>\s*<meta charset="UTF-8">/);
+    });
+
+    test('Import JSON opens the import page, because a file picker closes the popup in Firefox', () => {
+        expect(document.querySelector('input[type="file"]')).toBeNull();
+        document.getElementById('pronunciationImportBtn').click();
+        expect(browser.tabs.create).toHaveBeenCalledWith({ url: 'pronunciation-import.html' });
     });
 
     test('a rejected save keeps the previous rules and reports the error', async () => {
@@ -137,16 +127,19 @@ describe('popup pronunciation dictionary (#200)', () => {
         expect(document.getElementById('pronunciationMatch').value).toBe('SQL');
     });
 
-    test('an import too large for sync storage is refused without touching current rules', async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-        browser.storage.sync.set.mockClear();
+    test('a rule that makes the dictionary too large for sync storage is refused', async () => {
         const rules = Array.from({ length: 60 }, (_, i) => (
-            { match: 'word' + i, replacement: 'x'.repeat(200) }));
-        expect(await popup.importPronunciationJsonText(JSON.stringify({ rules }))).toBe(false);
+            { id: 'r' + i, match: 'word' + i, replacement: 'x'.repeat(200), enabled: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+        popup.setPronunciationRulesForTests(rules);
+        browser.storage.sync.set.mockClear();
+        document.getElementById('pronunciationMatch').value = 'SQL';
+        document.getElementById('pronunciationReplacement').value = 'sequel';
+        expect(await popup.savePronunciationRuleFromEditor()).toBe(false);
         expect(browser.storage.sync.set).not.toHaveBeenCalled();
-        expect(popup.getPronunciationRulesForTests().map((r) => r.match)).toEqual(['Hegel']);
-        expect(document.getElementById('pronunciationImportStatus').textContent).toMatch(/too large/);
+        expect(popup.getPronunciationRulesForTests()).toHaveLength(60);
+        expect(document.getElementById('pronunciationEditorStatus').textContent).toMatch(/too large/);
     });
 
     test('changes made in quick succession are all kept', async () => {
