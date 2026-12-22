@@ -2165,12 +2165,20 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
             pendingReaderReloadRevision: revision,
             pendingReaderSessionId: readerSessionId,
         };
-        if (shouldDuplicateFlatPendingContent(chapterContent)) {
-            flatPending.pendingContent = chapterContent;
+        // The browser acceptance scripts read flat pending*. The player does
+        // not: it gets the complete chapter directly, so open reader tabs don't
+        // share its quota and a storage failure must not stop playback.
+        try {
+            if (shouldDuplicateFlatPendingContent(chapterContent)) {
+                flatPending.pendingContent = chapterContent;
+            } else {
+                // Never leave the previous chapter's text beside this title.
+                await browser.storage.local.remove('pendingContent');
+            }
+            await browser.storage.local.set(flatPending);
+        } catch (error) {
+            console.warn('Cannot store a copy of the reader chapter', error);
         }
-        // Flat pending* stays for existing helpers. Send the complete chapter
-        // directly to its iframe so open reader tabs don't share its quota.
-        await browser.storage.local.set(flatPending);
         if (requestId !== chapterRequestId || requestedBook !== book) return;
         lastPublishedReload = {
             revision, sourceBook: requestedBook, requestId,
