@@ -7,6 +7,7 @@ import {
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
 import {
     DOCUMENT_EXPORT_LIMITS,
+    MAX_EPUB_EXPORT_SECTION_BYTES,
     assertDocumentCollectionBudget,
     toTextOnlyExportBlocks,
     blocksSpeakableCharCount,
@@ -1683,10 +1684,10 @@ function spineSectionsUntilNextToc(startSection, spine, tocHrefs) {
     return sectionsToLoad;
 }
 
-/** Join mid-sentence text blocks that split across spine section boundaries. */
-function mergeAdjacentTextBlocks(allBlocks) {
-    const mergedBlocks = [];
-    for (const b of allBlocks) {
+/** Append blocks with the same continuation rules for playback and export. */
+function appendMergedTextBlocks(mergedBlocks, blocks) {
+    let separators = 0;
+    for (const b of blocks) {
         if (b.type === 'text' && mergedBlocks.length > 0 &&
             mergedBlocks[mergedBlocks.length - 1].type === 'text') {
             const last = mergedBlocks[mergedBlocks.length - 1];
@@ -1698,6 +1699,7 @@ function mergeAdjacentTextBlocks(allBlocks) {
                 if (endsInNoPunct || startsLower) {
                     last.content += ' ' + b.content;
                     last.html += ' ' + b.html;
+                    separators++;
                     if (b.ids && b.ids.length > 0) {
                         last.ids = [...new Set([...(last.ids || []), ...b.ids])];
                     }
@@ -1707,12 +1709,12 @@ function mergeAdjacentTextBlocks(allBlocks) {
         }
         mergedBlocks.push(b);
     }
-    return mergedBlocks;
+    return separators;
 }
 
 /**
  * Load EPUB spine sections for one TOC chapter and merge text continuations.
- * Playback uses this so chapter navigation and export share one section loader.
+ * Playback retains rendered section and image state for chapter navigation.
  * @returns {Promise<Array|null>} null when superseded or href missing
  */
 async function loadEpubChapterMergedBlocks(href, {
@@ -1745,7 +1747,8 @@ async function loadEpubChapterMergedBlocks(href, {
         allBlocks.push(...blocks);
     }
 
-    const mergedBlocks = mergeAdjacentTextBlocks(allBlocks);
+    const mergedBlocks = [];
+    appendMergedTextBlocks(mergedBlocks, allBlocks);
     if (!isCurrent()) return null;
     return mergedBlocks;
 }
@@ -1828,6 +1831,15 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
 
 // --- Content Processing & Extraction ---
 
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const SVG_NON_RENDERED_TAGS = new Set(['defs', 'desc', 'metadata', 'symbol', 'title']);
+
+function isNonSpeechEpubElement(node) {
+    const tag = node.localName.toLowerCase();
+    return ['script', 'style', 'noscript'].includes(tag) ||
+        (node.namespaceURI === SVG_NAMESPACE && SVG_NON_RENDERED_TAGS.has(tag));
+}
+
 /** Resolve EPUB archive image URLs into the chapter DOM for playback display. */
 async function resolveDocumentImages(section, bodyElement, sourceBook) {
     if (!sourceBook || typeof bodyElement?.querySelectorAll !== 'function') return;
@@ -1871,8 +1883,7 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
         if (node.nodeType !== Node.ELEMENT_NODE) {
             return '';
         }
-        const tagName = node.tagName.toLowerCase();
-        if (['script', 'style', 'noscript'].includes(tagName)) {
+        if (isNonSpeechEpubElement(node)) {
             return '';
         }
         let text = '';
@@ -1884,8 +1895,10 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 
     function walk(node) {
         if (node.nodeType === Node.ELEMENT_NODE) {
-            const tagName = node.tagName.toLowerCase();
-            if (['script', 'style', 'noscript'].includes(tagName)) return;
+            const tagName = node.localName.toLowerCase();
+            if (isNonSpeechEpubElement(node)) return;
+            const svgText = !resolveImages && node.namespaceURI === SVG_NAMESPACE &&
+                tagName === 'text';
 
             // Collect ID if present and not yet used
             if (node.id && !usedIds.has(node.id)) {
@@ -1900,7 +1913,7 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
                 usedIds.add(nameAttr);
             }
 
-            if (['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote'].includes(tagName)) {
+            if (svgText || ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote'].includes(tagName)) {
                 // Collect IDs/names from children too
                 const descendantWithIds = node.querySelectorAll('[id], [name]');
                 descendantWithIds.forEach(el => {
@@ -1911,16 +1924,17 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
                     }
                 });
 
-                blocks.push({
-                    type: (tagName === 'p' || tagName === 'li' || tagName === 'blockquote') ? 'text' : tagName,
-                    ids: [...pendingIds],
-                    html: node.innerHTML,
-                    content: descendantSpeakableText(node).trim()
-                });
+                const type = ['p', 'li', 'blockquote'].includes(tagName) ? 'text' : tagName;
+                const content = descendantSpeakableText(node).trim();
+                blocks.push(resolveImages
+                    ? { type, content, ids: [...pendingIds], html: node.innerHTML }
+                    : { type, content });
                 pendingIds = []; // Reset after assigning to a block
             } else if (tagName === 'img') {
                 if (resolveImages) {
                     blocks.push({ type: 'image', src: node.src, ids: [...pendingIds] });
+                } else {
+                    blocks.push({ type: 'image' });
                 }
                 pendingIds = [];
             } else {
@@ -2222,9 +2236,6 @@ let documentExportGeneration = 0;
 /** Serialize collectors so cancel+restart cannot overlap section loads. */
 let documentExportTaskTail = Promise.resolve();
 const DOCUMENT_EXPORT_SECTION_TIMEOUT_MS = 1000;
-// A timed-out EPUB.js read cannot be aborted. Keep at most one export
-// section read per book until it settles, even after its collector returns.
-const documentExportSectionReads = new WeakMap();
 
 /** True while this collection still owns the active request slot. */
 function documentExportRequestActive(generation, requestId) {
@@ -2325,13 +2336,14 @@ function tocBaseLabelMapFromFlatToc(toc) {
 }
 
 function pushDocumentExportChapter(chapters, chapter) {
-    if (!chapter?.blocks?.length) return;
+    const blocks = chapter?.blocks?.filter(block => block.type !== 'image');
+    if (!blocks?.length) return;
     if (chapters.length >= DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS) {
         throw new RangeError(
             'Export exceeds the ' + DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS +
             '-chapter limit; export chapters individually');
     }
-    chapters.push(chapter);
+    chapters.push({ ...chapter, blocks });
 }
 
 function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel) {
@@ -2343,42 +2355,75 @@ function beginExportChapterAtToc(chapters, current, sectionHref, tocBaseToLabel)
     };
 }
 
+function readExportSectionMarkup(entry, href) {
+    // EPUB.js 0.3.93 can leave Archive.request() pending on a ZIP read error.
+    // Read the same JSZip entry through a stream we can stop and discard.
+    const stream = entry.internalStream('uint8array');
+    const decoder = new TextDecoder();
+    return new Promise((resolve, reject) => {
+        let chunks = [];
+        let bytes = 0;
+        const stop = error => {
+            if (!chunks) return;
+            clearTimeout(timer);
+            chunks = null;
+            stream.pause();
+            reject(error);
+        };
+        const timer = setTimeout(() => {
+            stop(new Error('Document export timed out while reading section ' + href));
+        }, DOCUMENT_EXPORT_SECTION_TIMEOUT_MS);
+        stream.on('data', chunk => {
+            if (!chunks) return;
+            bytes += chunk.byteLength;
+            if (bytes > MAX_EPUB_EXPORT_SECTION_BYTES) {
+                stop(new RangeError('EPUB section ' + href +
+                    ' exceeds the 8 MiB decompressed limit for audio export'));
+                return;
+            }
+            chunks.push(decoder.decode(chunk, { stream: true }));
+        })
+            .on('error', stop)
+            .on('end', () => {
+                clearTimeout(timer);
+                if (!chunks) return;
+                chunks.push(decoder.decode());
+                resolve(chunks.join(''));
+                chunks = null;
+            })
+            .resume();
+    });
+}
+
+function parseExportSectionMarkup(archive, markup, path, mediaType) {
+    if (mediaType === 'image/svg+xml' || (!mediaType && /\.svg$/i.test(path))) {
+        return new DOMParser().parseFromString(markup, 'image/svg+xml');
+    }
+    const type = (mediaType === 'application/xhtml+xml' && 'xhtml') ||
+        (mediaType === 'text/html' && 'html') ||
+        /\.([^./]+)$/.exec(path)?.[1]?.toLowerCase();
+    return archive.handleResponse(markup, type);
+}
+
 async function extractSectionBlocksForExport(
     section, exportBook, { isCancelled, generation, requestId, source },
 ) {
-    let timedOut = false;
-    const task = consumeSection(section, exportBook, async doc => {
-        if (timedOut || isCancelled() ||
-            !documentExportIsCurrent(generation, requestId, source)) {
-            return null;
-        }
-        const body = doc.body || (doc.documentElement ? doc.documentElement : doc);
-        // Text-only payloads: never retain original innerHTML / inline images.
-        return toTextOnlyExportBlocks(await extractBlocks(
-            section, body, exportBook, { resolveImages: false }));
-    }).finally(() => {
-        documentExportSectionReads.delete(exportBook);
-    });
-    documentExportSectionReads.set(exportBook, section);
-    trackBookTask(exportBook, task);
-
-    let blocks;
-    let timer;
-    try {
-        blocks = await Promise.race([task, new Promise((_, reject) => {
-            timer = setTimeout(() => {
-                timedOut = true;
-                reject(new Error(
-                    'Document export timed out while reading section ' + section.href));
-            }, DOCUMENT_EXPORT_SECTION_TIMEOUT_MS);
-        })]);
-    } finally {
-        clearTimeout(timer);
+    const { archive, spine } = exportBook;
+    const path = exportBook.resolve(section.url);
+    const mediaType = spine.manifest?.[section.idref]?.type;
+    if (mediaType?.startsWith('image/') && mediaType !== 'image/svg+xml') return [];
+    const entry = archive.zip.file(decodeURIComponent(path.replace(/^\//, '')));
+    if (!entry) throw new Error('File not found in the EPUB: ' + section.href);
+    const markup = await readExportSectionMarkup(entry, section.href);
+    throwIfDocumentExportCancelled(isCancelled, generation, requestId, source);
+    const doc = parseExportSectionMarkup(archive, markup, path, mediaType);
+    if (!doc?.documentElement || doc.documentElement.localName === 'parsererror') {
+        throw new Error('Unable to parse EPUB section ' + section.href);
     }
-    if (!blocks) {
-        throw new DOMException('Document export cancelled', 'AbortError');
-    }
-    return blocks;
+    // Export never mutates the playback section or allocates its image blobs.
+    const blocks = await extractBlocks(
+        section, doc.body || doc.documentElement, exportBook, { resolveImages: false });
+    return toTextOnlyExportBlocks(blocks, { preserveImageBoundaries: true });
 }
 
 /**
@@ -2392,11 +2437,6 @@ async function collectEpubDocumentExportChapters({
     exportBook,
     source,
 }) {
-    const previousRead = documentExportSectionReads.get(exportBook);
-    if (previousRead) {
-        throw new Error('A previous export is still reading section ' +
-            previousRead.href + '; retry after the read finishes or reopen the document');
-    }
     const spine = exportBook.spine;
     const tocBaseToLabel = tocBaseLabelMapFromFlatToc(flatToc);
     if (tocBaseToLabel.size === 0) {
@@ -2434,7 +2474,8 @@ async function collectEpubDocumentExportChapters({
             isCancelled, generation, requestId, source);
         rawChars = assertDocumentCollectionBudget(
             rawChars, blocksSpeakableCharCount(blocks));
-        current.blocks.push(...blocks);
+        const separators = appendMergedTextBlocks(current.blocks, blocks);
+        rawChars = assertDocumentCollectionBudget(rawChars, separators);
     }
     pushDocumentExportChapter(chapters, current);
     if (chapters.length === 0) {
@@ -2599,7 +2640,7 @@ function beginDocumentExportCollection(requestId, revision, sessionId) {
     // a committed replacement still yields a terminal error to the overlay.
     const isCancelled = () =>
         !documentExportRequestActive(generation, requestId);
-    // Serialize collectors. A timed-out section read remains tracked separately.
+    // Serialize collectors until the previous read completes or is stopped.
     const task = documentExportTaskTail.catch(() => {}).then(async () => {
         if (!documentExportRequestActive(generation, requestId)) return;
         try {

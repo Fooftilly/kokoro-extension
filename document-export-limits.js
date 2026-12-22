@@ -10,6 +10,9 @@ export const DOCUMENT_EXPORT_LIMITS = Object.freeze({
     MAX_CHAPTERS: 100,
 });
 
+// Bound markup before parsing, with the same per-part allowance as DOCX XML.
+export const MAX_EPUB_EXPORT_SECTION_BYTES = 8 * 1024 * 1024;
+
 /**
  * Running raw-text budget for reader chapter collection. Throws before the
  * caller appends `nextChars` when the document would exceed MAX_CHARS.
@@ -40,12 +43,16 @@ export function escapePlainTextAsHtml(text) {
  * text and the overlay never receives huge inline HTML (#197).
  * Fragment `id` / `ids` are playback/bookmark anchors only — omit them from
  * export so they cannot bloat the postMessage payload outside MAX_CHARS.
+ * EPUB collection can keep image markers until adjacent text has been merged.
  */
-export function toTextOnlyExportBlocks(blocks) {
+export function toTextOnlyExportBlocks(blocks, { preserveImageBoundaries = false } = {}) {
     const out = [];
     for (const block of blocks || []) {
         if (!block || typeof block !== 'object') continue;
-        if (block.type === 'image') continue;
+        if (block.type === 'image') {
+            if (preserveImageBoundaries) out.push({ type: 'image' });
+            continue;
+        }
         const content = typeof block.content === 'string'
             ? block.content.trim()
             : '';
