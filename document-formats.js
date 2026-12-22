@@ -111,6 +111,14 @@ const THEMATIC_BREAK = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const REFERENCE_DEFINITION =
     /^\[(?!\^)[^\]]+\]:\s*\S+(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?$/;
 
+/** Text of a list item, or null. */
+function markdownListItem(line, afterParagraph) {
+    const [, number, text] = /^(?:[-*+]|(\d+)[.)])\s(.*)$/.exec(line) || [];
+    if (text === undefined) return null;
+    // As in CommonMark, a wrapped line starting "1986. " is not a list item.
+    return number && afterParagraph && Number(number) !== 1 ? null : text;
+}
+
 function markdownBlocks(text) {
     const blocks = [];
     let paragraph = [];
@@ -148,7 +156,7 @@ function markdownBlocks(text) {
             flush();
             continue;
         }
-        const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+        const heading = /^(#{1,6})\s(.*)$/.exec(line);
         if (heading) {
             flush();
             // Closing hashes need a space before them: "# Learn C#" keeps its own.
@@ -158,13 +166,11 @@ function markdownBlocks(text) {
         }
         const quote = /^>\s?(.*)$/.exec(line);
         const content = quote ? quote[1].trim() : line;
-        const item = /^(?:[-*+]|(\d+)[.)])\s+(.*)$/.exec(content);
-        // As in CommonMark, a wrapped line starting "1986. " is not a list item.
-        if (item && (!item[1] || !paragraph.length || paragraphKind === 'list' ||
-            Number(item[1]) === 1)) {
+        const item = markdownListItem(content, paragraph.length && paragraphKind !== 'list');
+        if (item !== null) {
             flush();
             paragraphKind = 'list';
-            paragraph.push(item[2]);
+            paragraph.push(item);
             continue;
         }
         if (!paragraph.length) {
@@ -184,15 +190,38 @@ const BLOCK_HTML_TAGS = new Set(['article', 'aside', 'blockquote', 'br', 'center
     'header', 'hr', 'iframe', 'img', 'li', 'main', 'nav', 'ol', 'p', 'picture', 'pre', 'section',
     'source', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul', 'video']);
 
-/** Drop HTML tags but keep code spans and placeholders such as <name>. */
+/** Drop HTML tags but keep placeholders such as <name>. */
+function stripHtmlTags(text) {
+    return text.replace(/<\/?([a-z][a-z0-9]*)(?:[\s/][^<>]*)?>/gi, (match, name) => {
+        const tag = name.toLowerCase();
+        if (INLINE_HTML_TAGS.has(tag)) return '';
+        return BLOCK_HTML_TAGS.has(tag) ? ' ' : match;
+    });
+}
+
+/** Drop HTML tags and comments outside code spans. The result is still escaped. */
 function stripMarkdownHtml(text) {
-    return text.replace(/`[^`]*`|<!--.*?-->|<\/?([a-z][a-z0-9]*)(?:[\s/][^<>]*)?>/gi,
-        (match, name) => {
-            if (match.startsWith('<!--')) return ' ';
-            const tag = name?.toLowerCase();
-            if (INLINE_HTML_TAGS.has(tag)) return '';
-            return BLOCK_HTML_TAGS.has(tag) ? ' ' : match;
-        });
+    let result = '';
+    let position = 0;
+    for (const { 0: opening, index } of text.matchAll(/`+|<!--/g)) {
+        if (index < position) continue; // inside the previous span or comment
+        const isComment = opening === '<!--';
+        const closing = isComment ? '-->' : opening;
+        const end = closingEnd(text, closing, index + opening.length);
+        if (end === -1) continue;
+        result += stripHtmlTags(text.slice(position, index)) +
+            (isComment ? ' ' : text.slice(index, end));
+        position = end;
+    }
+    return result + stripHtmlTags(text.slice(position));
+}
+
+/** A code span ends only at a run of equally many backticks. */
+function closingEnd(text, closing, from) {
+    for (const { 0: run, index } of text.slice(from).matchAll(/`+|-->/g)) {
+        if (run === closing) return from + index + run.length;
+    }
+    return -1;
 }
 
 function cleanMarkdownInline(text) {

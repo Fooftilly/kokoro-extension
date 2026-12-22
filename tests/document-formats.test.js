@@ -150,11 +150,18 @@ describe('text and markup conversion is inert and speech-safe', () => {
     test('Markdown keeps code and placeholders that look like tags', () => {
         expect(read('markdown', [
             'Use `<br>` and re<em>load</em> <name>.', '',
+            'Use ``<p>`` here<!-- not `this` --> and a lone ` tick<br>too.', '',
             '```', '# not a heading', '- <p>raw</p>', '```',
         ].join('\n'))).toEqual([
             ['text', 'Use <br> and reload <name>.'],
+            ['text', 'Use <p> here and a lone tick too.'],
             ['text', '# not a heading - <p>raw</p>'],
         ]);
+    });
+
+    test('an unclosed comment in Markdown hides nothing', () => {
+        expect(read('markdown', '<!-- open <b>word</b>')).toEqual([['text', '<!-- open word']]);
+        expect(parseTextDocument('markdown', '<!-- open')[0].html).toBe('&lt;!-- open');
     });
 
     test('plain text without blank lines has one paragraph per line (#278)', () => {
@@ -170,7 +177,7 @@ describe('text and markup conversion is inert and speech-safe', () => {
     test('hard-wrapped plain text keeps its sentences together', () => {
         const wrapped = 'The road followed the river for several miles before\n' +
             'it turned towards the hills and the old mill.';
-        const joined = wrapped.replace('\n', ' ');
+        const joined = wrapped.split('\n').join(' ');
         expect(read('text', wrapped)).toEqual([['text', joined]]);
         expect(read('text', 'Chapter One\n\n' + wrapped))
             .toEqual([['text', 'Chapter One'], ['text', joined]]);
