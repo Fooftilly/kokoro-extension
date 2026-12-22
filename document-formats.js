@@ -206,8 +206,7 @@ function stripMarkdownHtml(text) {
     for (const { 0: opening, index } of text.matchAll(/`+|<!--/g)) {
         if (index < position) continue; // inside the previous span or comment
         const isComment = opening === '<!--';
-        const closing = isComment ? '-->' : opening;
-        const end = closingEnd(text, closing, index + opening.length);
+        const end = closingEnd(text, opening, index + opening.length);
         if (end === -1) continue;
         result += stripHtmlTags(text.slice(position, index)) +
             (isComment ? ' ' : text.slice(index, end));
@@ -217,9 +216,9 @@ function stripMarkdownHtml(text) {
 }
 
 /** A code span ends only at a run of equally many backticks. */
-function closingEnd(text, closing, from) {
-    for (const { 0: run, index } of text.slice(from).matchAll(/`+|-->/g)) {
-        if (run === closing) return from + index + run.length;
+function closingEnd(text, opening, from) {
+    for (const { 0: run, index } of text.slice(from).matchAll(/`+|--!?>/g)) {
+        if (run === opening || (opening === '<!--' && run.startsWith('-'))) return from + index + run.length;
     }
     return -1;
 }
