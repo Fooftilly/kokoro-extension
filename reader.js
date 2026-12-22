@@ -147,8 +147,8 @@ let progressSaveTimer = null;
 let progressSaveInFlight = 0;
 /** Validated resume target waiting on explicit Resume (never autoplays). */
 let pendingResumeTarget = null;
-/** Opening position while a saved record could not be matched; see keepsSavedProgress. */
-let unmatchedResumeStart = null;
+/** Set while a saved record could not be matched; see keepsSavedProgress. */
+let unmatchedResume = null;
 // Bound the legacy flat pending* payload, which shares the extension quota.
 const MAX_FLAT_PENDING_CONTENT_BYTES = 1_000_000;
 /** Full chapter blocks for fingerprinting (independent of continuous-reader truncation). */
@@ -369,7 +369,7 @@ function offerSavedPosition(record, blocks, firstHref) {
         chapterBlockCount: blocks.length,
     });
     if (!target.ok) {
-        unmatchedResumeStart = { requestId: chapterRequestId, blockIndex: 0 };
+        unmatchedResume = { requestId: chapterRequestId, openingBlock: null };
         return false;
     }
     if (!shouldOfferResumeChoice(target, firstHref)) return false;
@@ -377,11 +377,16 @@ function offerSavedPosition(record, blocks, firstHref) {
     return true;
 }
 
-/** The player reports its opening block before anything has been read. */
+/**
+ * The player reports its opening block before anything has been read. That is
+ * the first block with speech, so not always block 0.
+ */
 function keepsSavedProgress(blockIndex) {
-    if (unmatchedResumeStart?.requestId === chapterRequestId &&
-        unmatchedResumeStart.blockIndex === blockIndex) return true;
-    unmatchedResumeStart = null;
+    if (unmatchedResume?.requestId === chapterRequestId) {
+        unmatchedResume.openingBlock ??= blockIndex;
+        if (unmatchedResume.openingBlock === blockIndex) return true;
+    }
+    unmatchedResume = null;
     return false;
 }
 

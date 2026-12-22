@@ -32,7 +32,7 @@ describe('chapters that share one EPUB file', () => {
         listeners = [];
     }
 
-    async function openBook({ scan = false, toc }) {
+    async function openBook({ scan = false, toc, firstSpokenBlock = 0 }) {
         closeReader();
         jest.resetModules();
         document.body.innerHTML = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)[1];
@@ -94,7 +94,7 @@ describe('chapters that share one EPUB file', () => {
             throw new Error('No chapter: ' + document.getElementById('errorMsg').textContent +
                 document.getElementById('chapterError').textContent);
         }
-        acknowledge();
+        acknowledge(firstSpokenBlock);
     }
 
     function fromPlayer(data) {
@@ -105,7 +105,7 @@ describe('chapters that share one EPUB file', () => {
     }
 
     /** What the real player posts once a chapter is rendered. */
-    function acknowledge() {
+    function acknowledge(firstSpokenBlock) {
         const snapshot = snapshots.at(-1);
         const revision = snapshot.pendingReaderReloadRevision;
         fromPlayer({
@@ -113,7 +113,8 @@ describe('chapters that share one EPUB file', () => {
             readerSessionId: snapshot.pendingReaderSessionId,
         });
         fromPlayer({
-            type: 'KOKORO_READING_PROGRESS', revision, blockIndex: snapshot.pendingStartIndex,
+            type: 'KOKORO_READING_PROGRESS', revision,
+            blockIndex: Math.max(firstSpokenBlock, snapshot.pendingStartIndex),
         });
     }
 
@@ -161,13 +162,13 @@ describe('chapters that share one EPUB file', () => {
             .toBe(second ? 'book.xhtml#s2' : 'book.xhtml');
     });
 
-    test('a position that no longer matches is kept until something else is read (#261)', async () => {
+    test.each([0, 2])('an unmatched position is kept while the book opens at block %i (#261)', async firstSpokenBlock => {
         await openBook({ toc: fileToc });
         await readBlock(3);
         const [saved] = progress();
 
         body = BODY.replace('First text', 'Changed text');
-        await openBook({ toc: fileToc });
+        await openBook({ toc: fileToc, firstSpokenBlock });
         await wait(450);
         expect(banner().hidden).toBe(true);
         expect(progress()).toEqual([saved]);
