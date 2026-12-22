@@ -235,6 +235,9 @@ function rowFromTextItem(item) {
         x: transform ? Number(transform[4]) || 0 : 0,
         y: transform ? Number(transform[5]) || 0 : 0,
         width: Number(item.width) || 0,
+        // Vertical glyph scale: the font size in points for ordinary text.
+        fontSize: transform
+            ? Math.hypot(Number(transform[2]) || 0, Number(transform[3]) || 0) : 0,
     };
 }
 
@@ -561,6 +564,12 @@ function orderPdfTextItems(rows) {
         .concat(orderedBody)
         .concat(sortPdfReadingOrder(below));
 }
+
+/** Text ending in a space or any hyphen continues without an added space. */
+const LINE_BREAKABLE_END = /[\s\u00ad\u2010\u2011-]$/;
+/** Largest gap joined when a page does not show its own line pitch. */
+const DEFAULT_LINE_JOIN_GAP = 16;
+
 /**
  * Decide whether two same-line PDF.js runs should be concatenated or spaced.
  * Contiguous fragments (font/style splits inside a word or number) sit within
@@ -568,7 +577,7 @@ function orderPdfTextItems(rows) {
  * Never treat a backwards horizontal jump as contiguous.
  */
 function joinPdfSameLineFragments(prev, next, currentText) {
-    if (/[\s-]$/.test(currentText) || /^\s/.test(next.str)) {
+    if (LINE_BREAKABLE_END.test(currentText) || /^\s/.test(next.str)) {
         return currentText + next.str;
     }
     const prevRight = prev.x + (Number(prev.width) || 0);
@@ -587,8 +596,39 @@ function joinPdfSameLineFragments(prev, next, currentText) {
     return currentText + ' ' + next.str;
 }
 
+/**
+ * Largest vertical gap that still continues a paragraph, relative to the
+ * page's own line pitch so 1.5- and double-spaced text is not split per line.
+ * The pitch is the lower quartile of plausible gaps: paragraph gaps only ever
+ * raise the value, and may outnumber line gaps on pages of short paragraphs.
+ */
+function paragraphJoinGap(orderedItems) {
+    const gaps = [];
+    for (let i = 1; i < orderedItems.length; i++) {
+        const gap = orderedItems[i - 1].y - orderedItems[i].y;
+        const { fontSize } = orderedItems[i];
+        // Below: raised or lowered glyphs. Above: wider than double spacing.
+        if (gap >= fontSize * 0.8 && gap <= fontSize * 2.6) gaps.push(gap);
+    }
+    if (gaps.length < 2) return DEFAULT_LINE_JOIN_GAP;
+    gaps.sort((a, b) => a - b);
+    return Math.max(DEFAULT_LINE_JOIN_GAP, gaps[Math.floor((gaps.length - 1) / 4)] * 1.25);
+}
+
+function joinPdfLines(current, next) {
+    // U+2010 marks a typeset hyphen; before a lowercase letter it is the line
+    // break's. An ASCII "-" is kept, since "well-/known" looks the same.
+    if (/\p{L}\u2010$/u.test(current) && /^\p{Ll}/u.test(next)) {
+        return current.slice(0, -1) + next;
+    }
+    return current + (LINE_BREAKABLE_END.test(current) ? '' : ' ') + next;
+}
+
 function groupPdfParagraphs(orderedItems) {
     if (!orderedItems.length) return [];
+    // Soft hyphens are invisible, so they are dropped once lines are joined.
+    const clean = (text) => text.replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim();
+    const joinGap = paragraphJoinGap(orderedItems);
     const paragraphs = [];
     let current = orderedItems[0].str;
     let prev = orderedItems[0];
@@ -598,16 +638,16 @@ function groupPdfParagraphs(orderedItems) {
         const sameLine = yGap < 4;
         if (sameLine) {
             current = joinPdfSameLineFragments(prev, item, current);
-        } else if (yGap < 16) {
-            current += (/[\s-]$/.test(current) ? '' : ' ') + item.str;
+        } else if (yGap < joinGap) {
+            current = joinPdfLines(current, item.str);
         } else {
-            const trimmed = current.replace(/\s+/g, ' ').trim();
+            const trimmed = clean(current);
             if (trimmed) paragraphs.push(trimmed);
             current = item.str;
         }
         prev = item;
     }
-    const trimmed = current.replace(/\s+/g, ' ').trim();
+    const trimmed = clean(current);
     if (trimmed) paragraphs.push(trimmed);
     return paragraphs;
 }

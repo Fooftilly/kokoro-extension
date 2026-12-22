@@ -610,4 +610,47 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
         expect(source).not.toMatch(
             /PDFJS_SRC\s*=\s*'node_modules\/pdfjs-dist\/build\/pdf\.min\.mjs'/);
     });
+
+    describe('paragraph grouping', () => {
+        const lines = (entries) => blocksFromPdfTextContent({
+            items: entries.map(([str, y, size = 12]) => (
+                { str, transform: [size, 0, 0, size, 72, y], width: 200 })),
+        }).map((block) => block.content);
+
+        test.each([[14, 26], [20, 34], [24, 40]])(
+            'joins lines at %i pt pitch and splits at a %i pt gap (#281)', (pitch, gap) => {
+                expect(lines([
+                    ['This sentence starts on the first line and', 700],
+                    ['continues onto the second line', 700 - pitch],
+                    ['of text.', 700 - 2 * pitch],
+                    ['A new paragraph', 700 - 2 * pitch - gap],
+                    ['follows here.', 700 - 3 * pitch - gap],
+                ])).toEqual([
+                    'This sentence starts on the first line and continues onto the second line of text.',
+                    'A new paragraph follows here.',
+                ]);
+            });
+
+        test('joins single-spaced text in a large font (#281)', () => {
+            expect(lines([['Large', 700, 24], ['print', 672, 24], ['text.', 644, 24]]))
+                .toEqual(['Large print text.']);
+        });
+
+        test('one-line paragraphs do not raise the pitch of single-spaced text (#281)', () => {
+            expect(lines([
+                ['One.', 700], ['Two.', 672], ['Three.', 644],
+                ['Four starts', 616], ['and goes', 602], ['on.', 588],
+            ])).toEqual(['One.', 'Two.', 'Three.', 'Four starts and goes on.']);
+        });
+
+        test.each([
+            ['a soft hyphen', 'The infor\u00ad', 'mation was useful.', 'The information was useful.'],
+            ['U+2010', 'The infor\u2010', 'mation was useful.', 'The information was useful.'],
+            ['U+2010 before a capital', 'The Anglo\u2010', 'Saxon era.', 'The Anglo\u2010Saxon era.'],
+            ['U+2011', 'A well\u2011', 'known fact.', 'A well\u2011known fact.'],
+            ['an ASCII hyphen', 'A well-', 'known fact.', 'A well-known fact.'],
+        ])('joins a word split by %s (#282)', (_name, first, second, expected) => {
+            expect(lines([[first, 700], [second, 686]])).toEqual([expected]);
+        });
+    });
 });
