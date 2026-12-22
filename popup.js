@@ -950,7 +950,6 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     const settings = {
         apiUrl, mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
         autoplayReader, continuousReader, showFloatingButton, normalizationOptions, theme,
-        customPronunciations: PronunciationDict.serializeForStorage(pronunciationRules),
     };
     attachVoicePreference(settings, ttsBackend);
 
@@ -1300,11 +1299,40 @@ function updatePronunciationPreview() {
     output.textContent = PronunciationDict.buildTestSample(sample, pronunciationRules);
 }
 
-async function persistPronunciationRules() {
-    const payload = PronunciationDict.serializeForStorage(pronunciationRules);
-    await browser.storage.sync.set({ customPronunciations: payload });
-    renderPronunciationRules();
-    updatePronunciationPreview();
+let pronunciationWriteTail = Promise.resolve();
+
+/**
+ * Apply one change to the dictionary. Changes run in order, and the active
+ * rules only move forward once storage has accepted them.
+ * @param {(rules: object[]) => { ok: boolean, rules?: object[], error?: string }} change
+ * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+ */
+function commitPronunciationRules(change) {
+    const operation = pronunciationWriteTail.then(async () => {
+        const result = change(pronunciationRules);
+        if (!result.ok) return { ok: false, error: result.error };
+        const payload = PronunciationDict.serializeForStorage(result.rules);
+        if (!PronunciationDict.fitsSyncStorage(payload)) {
+            return {
+                ok: false,
+                error: 'The dictionary is too large for browser sync storage. Shorten or remove some rules.',
+            };
+        }
+        try {
+            await browser.storage.sync.set({ customPronunciations: payload });
+        } catch (error) {
+            return {
+                ok: false,
+                error: 'Could not save the dictionary: ' + (error?.message || error),
+            };
+        }
+        pronunciationRules = payload.rules;
+        renderPronunciationRules();
+        updatePronunciationPreview();
+        return { ok: true };
+    });
+    pronunciationWriteTail = operation.catch(() => {});
+    return operation;
 }
 
 async function savePronunciationRuleFromEditor() {
@@ -1321,13 +1349,12 @@ async function savePronunciationRuleFromEditor() {
         setPronunciationEditorStatus(validated.error, true);
         return false;
     }
-    const result = PronunciationDict.upsertRule(pronunciationRules, validated.rule);
+    const result = await commitPronunciationRules(
+        (rules) => PronunciationDict.upsertRule(rules, validated.rule));
     if (!result.ok) {
         setPronunciationEditorStatus(result.error, true);
         return false;
     }
-    pronunciationRules = result.rules;
-    await persistPronunciationRules();
     clearPronunciationEditor();
     setPronunciationEditorStatus('Rule saved.');
     announceStatusToast('Pronunciation rule saved.');
@@ -1335,20 +1362,21 @@ async function savePronunciationRuleFromEditor() {
 }
 
 async function togglePronunciationRule(id) {
-    const rule = pronunciationRules.find((r) => r.id === id);
-    if (!rule) return;
-    const result = PronunciationDict.upsertRule(pronunciationRules, {
-        ...rule,
-        enabled: !rule.enabled,
+    const result = await commitPronunciationRules((rules) => {
+        const rule = rules.find((r) => r.id === id);
+        if (!rule) return { ok: true, rules };
+        return PronunciationDict.upsertRule(rules, { ...rule, enabled: !rule.enabled });
     });
-    if (!result.ok) return;
-    pronunciationRules = result.rules;
-    await persistPronunciationRules();
+    if (!result.ok) setPronunciationEditorStatus(result.error, true);
 }
 
 async function deletePronunciationRule(id) {
-    pronunciationRules = PronunciationDict.removeRule(pronunciationRules, id);
-    await persistPronunciationRules();
+    const result = await commitPronunciationRules(
+        (rules) => ({ ok: true, rules: PronunciationDict.removeRule(rules, id) }));
+    if (!result.ok) {
+        setPronunciationEditorStatus(result.error, true);
+        return;
+    }
     const editing = document.getElementById('pronunciationEditId');
     if (editing && editing.value === id) clearPronunciationEditor();
     announceStatusToast('Pronunciation rule deleted.');
@@ -1362,7 +1390,8 @@ function downloadPronunciationExport() {
     a.href = url;
     a.download = 'kokoro-pronunciation-dictionary.json';
     a.click();
-    URL.revokeObjectURL(url);
+    // Firefox can still be reading the blob after click() returns.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
     const status = document.getElementById('pronunciationImportStatus');
     if (status) status.textContent = 'Exported pronunciation dictionary JSON.';
 }
@@ -1380,15 +1409,19 @@ async function importPronunciationJsonText(text) {
         if (status) status.textContent = 'Import cancelled.';
         return false;
     }
-    pronunciationRules = result.rules;
-    await persistPronunciationRules();
+    const saved = await commitPronunciationRules(() => result);
+    if (!saved.ok) {
+        if (status) status.textContent = saved.error;
+        return false;
+    }
     if (status) status.textContent = `Imported ${result.rules.length} rule(s).`;
     announceStatusToast('Pronunciation dictionary imported.');
     return true;
 }
 
 /**
- * Open the in-page player with rewritten sample text so the active backend speaks it.
+ * Open the in-page player with the sample so the active backend speaks it.
+ * The player applies the rules itself, exactly once, as in normal playback.
  * Reports ONNX fail-closed constraints in the status line; never switches backends.
  */
 async function testPronunciationWithActiveBackend() {
@@ -1397,10 +1430,9 @@ async function testPronunciationWithActiveBackend() {
     const backend = selectedBackendValue() || 'fastapi';
     refreshPronunciationBackendNote(backend);
     const sample = (input && input.value.trim()) || 'Hegel argued that.';
-    const rewritten = PronunciationDict.buildTestSample(sample, pronunciationRules);
     updatePronunciationPreview();
     if (status) {
-        status.textContent = 'Opening player with rewritten sample… ' +
+        status.textContent = 'Opening player with the sample… ' +
             PronunciationDict.backendSupportNote(backend);
     }
 
@@ -1419,8 +1451,8 @@ async function testPronunciationWithActiveBackend() {
         });
         const apiUrl = normalizeApiUrl(sync.apiUrl || POPUP_SYNC_DEFAULTS.apiUrl);
         await browser.storage.local.set({
-            pendingText: rewritten,
-            pendingContent: [{ type: 'text', content: rewritten }],
+            pendingText: sample,
+            pendingContent: [{ type: 'text', content: sample }],
             pendingVoice: sync.voice,
             pendingApiUrl: apiUrl,
             pendingTtsBackend: backend,
@@ -1443,7 +1475,7 @@ async function testPronunciationWithActiveBackend() {
             return false;
         }
         if (status) {
-            status.textContent = 'Player opened with rewritten sample. ' +
+            status.textContent = 'Player opened with the sample. ' +
                 PronunciationDict.backendSupportNote(backend);
         }
         return true;

@@ -83,7 +83,7 @@ describe('popup pronunciation dictionary (#200)', () => {
             .toBe('hay gel argued that.');
     });
 
-    test('Test pronunciation opens the player with rewritten sample on the active backend', async () => {
+    test('Test pronunciation opens the player with the original sample on the active backend', async () => {
         await Promise.resolve();
         document.getElementById('pronunciationPreviewInput').value = 'Hegel argued that.';
         const ok = await popup.testPronunciationWithActiveBackend();
@@ -92,7 +92,10 @@ describe('popup pronunciation dictionary (#200)', () => {
         const pending = browser.storage.local.set.mock.calls
             .map((args) => args[0])
             .find((obj) => obj && obj.pendingText);
-        expect(pending.pendingText).toBe('hay gel argued that.');
+        // The player applies the dictionary itself; rewriting here would apply it twice.
+        expect(pending.pendingText).toBe('Hegel argued that.');
+        expect(pending.pendingContent).toEqual([{ type: 'text', content: 'Hegel argued that.' }]);
+        expect(pending.pendingCustomPronunciations.rules.map((r) => r.match)).toEqual(['Hegel']);
         expect(pending.pendingTtsBackend).toBe('fastapi');
         expect(pending.pendingTitle).toMatch(/Pronunciation test/i);
         expect(browser.tabs.sendMessage).toHaveBeenCalledWith(
@@ -119,6 +122,52 @@ describe('popup pronunciation dictionary (#200)', () => {
         expect(global.confirm).toHaveBeenCalled();
         expect(popup.getPronunciationRulesForTests().map((r) => r.match)).toEqual(['AI']);
         expect(document.getElementById('pronunciationRuleList').textContent).toMatch(/AI/);
+    });
+
+    test('a rejected save keeps the previous rules and reports the error', async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        browser.storage.sync.set.mockRejectedValueOnce(new Error('QUOTA_BYTES_PER_ITEM quota exceeded'));
+        document.getElementById('pronunciationMatch').value = 'SQL';
+        document.getElementById('pronunciationReplacement').value = 'sequel';
+        expect(await popup.savePronunciationRuleFromEditor()).toBe(false);
+        expect(popup.getPronunciationRulesForTests().map((r) => r.match)).toEqual(['Hegel']);
+        expect(document.getElementById('pronunciationEditorStatus').textContent).toMatch(/quota/i);
+        // The typed rule stays in the editor so it can be shortened and saved again.
+        expect(document.getElementById('pronunciationMatch').value).toBe('SQL');
+    });
+
+    test('an import too large for sync storage is refused without touching current rules', async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        browser.storage.sync.set.mockClear();
+        const rules = Array.from({ length: 60 }, (_, i) => (
+            { match: 'word' + i, replacement: 'x'.repeat(200) }));
+        expect(await popup.importPronunciationJsonText(JSON.stringify({ rules }))).toBe(false);
+        expect(browser.storage.sync.set).not.toHaveBeenCalled();
+        expect(popup.getPronunciationRulesForTests().map((r) => r.match)).toEqual(['Hegel']);
+        expect(document.getElementById('pronunciationImportStatus').textContent).toMatch(/too large/);
+    });
+
+    test('changes made in quick succession are all kept', async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        const add = (match) => {
+            document.getElementById('pronunciationMatch').value = match;
+            document.getElementById('pronunciationReplacement').value = match + ' spoken';
+            return popup.savePronunciationRuleFromEditor();
+        };
+        await Promise.all([add('SQL'), add('GIF')]);
+        const stored = browser.storage.sync.set.mock.lastCall[0].customPronunciations.rules;
+        expect(stored.map((r) => r.match)).toEqual(['Hegel', 'SQL', 'GIF']);
+    });
+
+    test('saving other settings does not write the dictionary', async () => {
+        await popup.saveOptions();
+        const general = browser.storage.sync.set.mock.calls.map(([value]) => value)
+            .filter((value) => 'ttsBackend' in value);
+        expect(general.length).toBeGreaterThan(0);
+        for (const value of general) expect(value).not.toHaveProperty('customPronunciations');
     });
 
     test('ONNX backend note discloses fail-closed dictionary gating', () => {

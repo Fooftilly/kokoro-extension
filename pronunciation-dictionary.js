@@ -8,6 +8,11 @@
     const MAX_MATCH_LEN = 80;
     const MAX_REPLACEMENT_LEN = 200;
     const MAX_IMPORT_CHARS = 64 * 1024;
+    /**
+     * storage.sync allows 8,192 bytes per item, counting the key and the JSON
+     * value. Keep some headroom because browsers may escape characters.
+     */
+    const MAX_SYNC_ITEM_BYTES = 8000;
     /** Word characters for boundary checks (ASCII + Latin-1 supplement letters/digits). */
     const WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u017F]/;
 
@@ -120,6 +125,14 @@
     function serializeForStorage(rules) {
         const normalized = normalizeStored({ version: SCHEMA_VERSION, rules: rules || [] });
         return normalized;
+    }
+
+    /** True when the serialized dictionary fits in one storage.sync item. */
+    function fitsSyncStorage(payload) {
+        // Chrome stores "<" as a six-byte escape.
+        const json = JSON.stringify(payload).replace(/</g, '\\u003C');
+        return new TextEncoder().encode('customPronunciations' + json).length <=
+            MAX_SYNC_ITEM_BYTES;
     }
 
     /**
@@ -269,6 +282,7 @@
     function finalizeImport(candidates) {
         const out = [];
         const seen = new Set();
+        const ids = new Set();
         for (const entry of candidates) {
             if (out.length >= MAX_RULES) {
                 return { ok: false, error: `Import exceeds the ${MAX_RULES}-rule limit.` };
@@ -285,6 +299,9 @@
                 };
             }
             seen.add(key);
+            // Edit, toggle and delete address rules by id, so ids must be unique.
+            if (ids.has(result.rule.id)) result.rule.id = newRuleId();
+            ids.add(result.rule.id);
             out.push(result.rule);
         }
         if (out.length === 0) {
@@ -328,6 +345,7 @@
         validateRule,
         normalizeStored,
         serializeForStorage,
+        fitsSyncStorage,
         upsertRule,
         removeRule,
         applyRules,

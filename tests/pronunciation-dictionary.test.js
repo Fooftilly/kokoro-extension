@@ -102,6 +102,15 @@ describe('pronunciation-dictionary (#200)', () => {
         expect(Dict.importJson('x'.repeat(Dict.MAX_IMPORT_CHARS + 1)).ok).toBe(false);
     });
 
+    test('importJson gives rules that share an id distinct ids', () => {
+        const result = Dict.importJson(JSON.stringify({ rules: [
+            { id: 'same', match: 'SQL', replacement: 'sequel' },
+            { id: 'same', match: 'GIF', replacement: 'jif' },
+        ] }));
+        expect(result.ok).toBe(true);
+        expect(Dict.removeRule(result.rules, 'same').map((r) => r.match)).toEqual(['GIF']);
+    });
+
     test('importJson reports duplicate conflicts inside the payload', () => {
         const payload = JSON.stringify({
             version: 1,

@@ -99,6 +99,8 @@ function installDefaultPopupGlobals({
         setItem: jest.fn(),
         removeItem: jest.fn(),
     };
+    // jsdom does not expose the encoder that browsers provide.
+    global.TextEncoder = require('node:util').TextEncoder;
     global.fetch = jest.fn(() => Promise.reject(new TypeError('Failed to fetch')));
     Object.assign(global, require('../api-client.js'));
     Object.assign(global, { KokoroLocalVoiceMixing: require('../local-voice-mixing.js') });
