@@ -119,8 +119,10 @@
 
         let normalized = '';
         const map = [];
+        const removedLists = []; // offsets where a nested list was left out
         let lastWasSpace = true;
         for (const node of textNodes) {
+            if (!node) removedLists.push(normalized.length);
             const value = node ? node.nodeValue : ' ';
             for (let i = 0; i < value.length; i++) {
                 const ch = value[i];
@@ -144,6 +146,8 @@
         if (first < 0) return null;
         const second = normalized.indexOf(target, first + 1);
         if (second >= 0) return null;
+        // A range across a nested list would paint items that are not spoken.
+        if (removedLists.some(at => at > first && at < first + target.length)) return null;
 
         const start = map[first];
         const end = map[first + target.length - 1];

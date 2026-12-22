@@ -767,7 +767,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
 
     function nestedItemLists(element) {
         if (element.tagName !== 'LI' || !highlightApi?.isNestedItemList) return [];
-        return [...element.querySelectorAll('ul, ol')].filter(highlightApi.isNestedItemList);
+        return [...element.querySelectorAll('ul, ol')]
+            .filter(list => highlightApi.isNestedItemList(list));
     }
 
     function hasSearchableDescendant(element) {

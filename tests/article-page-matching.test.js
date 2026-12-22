@@ -132,4 +132,13 @@ describe('spoken article text is found again on the page', () => {
             { id: 'outer', text: 'After the list.' },
         ]);
     });
+
+    test('a sentence that continues after a nested list does not paint the list', async () => {
+        mount('<ul><li id="outer">Choose<ul><li>Nested item.</li></ul> carefully.</li></ul>');
+        const { sentences } = await readSentences();
+        const outer = sentences.find(s => s.sourceBlockText.includes('carefully'));
+        expect(highlight(outer)).toBeNull();
+        send('KOKORO_SCROLL_TO_BLOCK', outer);
+        expect(scrolled.id).toBe('outer');
+    });
 });
