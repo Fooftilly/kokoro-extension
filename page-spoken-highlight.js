@@ -55,35 +55,73 @@
         return sentenceHits.length === 1 ? sentenceHits[0] : null;
     }
 
-    function collectTextNodes(root) {
+    const FOOTNOTE_LABEL = /^\[?\(?\d+\)?\]?$/;
+
+    /** Fragment id of a numeric in-text footnote link such as "1" or "[1]". */
+    function footnoteTargetId(link) {
+        if (!FOOTNOTE_LABEL.test(link.textContent.trim())) return '';
+        const href = link.getAttribute('href') || '';
+        const hashIndex = href.indexOf('#');
+        return hashIndex === -1 ? '' : href.slice(hashIndex + 1);
+    }
+
+    /** Lists inside an <li> hold items that are read as blocks of their own. */
+    function isNestedItemList(node) {
+        return (node.tagName === 'UL' || node.tagName === 'OL') &&
+            !!node.parentElement?.closest('li') && !!node.querySelector('li');
+    }
+
+    /**
+     * Text nodes the article reader speaks for `root` itself. Leaves out nested
+     * list items and the footnote references the article parser removed, whose
+     * target ids are in `footnoteIds`. A null entry marks a removed list, which
+     * separates the text on either side of it.
+     */
+    function collectTextNodes(root, footnoteIds = null) {
         const nodes = [];
-        if (!root) return nodes;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-        let node = walker.nextNode();
-        while (node) {
-            nodes.push(node);
-            node = walker.nextNode();
-        }
+        const visit = (parent) => {
+            for (const node of parent.childNodes) {
+                if (node.nodeType === 3) {
+                    nodes.push(node);
+                } else if (node.nodeType === 1) {
+                    if (isNestedItemList(node)) nodes.push(null);
+                    else if (!(footnoteIds?.size && node.tagName === 'A' &&
+                        footnoteIds.has(footnoteTargetId(node)))) visit(node);
+                }
+            }
+        };
+        if (root) visit(root);
         return nodes;
+    }
+
+    /** Whitespace-normalized page text of `element` as the article reader has it. */
+    function readablePageText(element, footnoteIds = null) {
+        if (!element) return '';
+        const text = element.querySelector('li, a[href*="#"]')
+            ? collectTextNodes(element, footnoteIds)
+                .map(node => (node ? node.nodeValue : ' ')).join('')
+            : element.textContent;
+        return normalizePageText(text);
     }
 
     /**
      * Build a Range for `needle` inside `element` using whitespace-normalized
      * search while preserving original DOM spelling/offsets. Refuses ambiguous
-     * duplicates inside the element.
+     * duplicates inside the element. Pass the same `footnoteIds` that were used
+     * for the element's index text.
      */
-    function findSentenceRangeInElement(element, needle) {
+    function findSentenceRangeInElement(element, needle, footnoteIds = null) {
         const target = normalizePageText(needle);
         if (!element || !target) return null;
 
-        const textNodes = collectTextNodes(element);
+        const textNodes = collectTextNodes(element, footnoteIds);
         if (!textNodes.length) return null;
 
         let normalized = '';
         const map = [];
         let lastWasSpace = true;
         for (const node of textNodes) {
-            const value = node.nodeValue || '';
+            const value = node ? node.nodeValue : ' ';
             for (let i = 0; i < value.length; i++) {
                 const ch = value[i];
                 if (/\s/.test(ch)) {
@@ -431,6 +469,9 @@
         HIGHLIGHT_STYLE_ID,
         OWNER_ATTR,
         normalizePageText,
+        footnoteTargetId,
+        isNestedItemList,
+        readablePageText,
         findUniqueTextEntry,
         findSentenceRangeInElement,
         cssHighlightApiAvailable,

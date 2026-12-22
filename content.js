@@ -17,6 +17,7 @@ function parseArticle(doc, win = window) {
                 // Process footnotes (convert numeric internal links to tooltips)
                 try {
                     const footnoteCache = new Map();
+                    const footnoteIds = new Set();
                     const allLinks = articleDoc.querySelectorAll('a');
                     allLinks.forEach(link => {
                         const text = link.textContent.trim();
@@ -55,8 +56,12 @@ function parseArticle(doc, win = window) {
                             span.title = noteText;
                             span.setAttribute('data-content', noteText);
                             link.replaceWith(span);
+                            footnoteIds.add(id);
                         }
                     });
+                    // The live page still shows these references. Page matching
+                    // must leave out the same ones to find the spoken text.
+                    globalThis.kokoroFootnoteIds = footnoteIds;
                 } catch (e) {
                     console.warn("Footnote processing error", e);
                 }
@@ -155,7 +160,12 @@ function parseArticle(doc, win = window) {
                         });
                         blocks.push({ type: 'html', content: "Table", html: clone.outerHTML });
                     } else if (node.tagName === 'LI') {
-                        const html = getSanitizedHtml(node);
+                        // Nested items become blocks of their own.
+                        const ownItem = node.cloneNode(true);
+                        ownItem.querySelectorAll('ul, ol').forEach(list => {
+                            if (list.querySelector('li')) list.replaceWith(' ');
+                        });
+                        const html = getSanitizedHtml(ownItem);
                         // Calculate depth
                         let depth = 0;
                         let parent = node.parentElement;
@@ -172,7 +182,7 @@ function parseArticle(doc, win = window) {
                         // Adjust depth to be 0-indexed relative to top-level list
                         const safeDepth = Math.max(0, depth - 1);
 
-                        const text = node.textContent.replace(/\s+/g, ' ').trim();
+                        const text = ownItem.textContent.replace(/\s+/g, ' ').trim();
                         if (text.length > 0) {
                             blocks.push({
                                 type: 'list-item',
@@ -627,6 +637,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         ? highlightApi.normalizePageText(value)
         : (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
     let scrollTextIndex = null;
+    let scrollTextFootnoteIds = null; // references the index was built without
     let scrollTextObserver = null;
     /** Active spoken highlight provenance for mutation revalidation (#199). */
     let activePageHighlight = null;
@@ -656,7 +667,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             return;
         }
         const range = highlightApi.findSentenceRangeInElement(
-            match.element, sourceText);
+            match.element, sourceText, scrollTextFootnoteIds);
         if (!range) {
             clearPageSpokenHighlight();
             return;
@@ -754,6 +765,19 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         }
     }
 
+    function nestedItemLists(element) {
+        if (element.tagName !== 'LI' || !highlightApi?.isNestedItemList) return [];
+        return [...element.querySelectorAll('ul, ol')].filter(highlightApi.isNestedItemList);
+    }
+
+    function hasSearchableDescendant(element) {
+        if (!element.querySelector(scrollTextSelector)) return false;
+        // A parent list item has its own sentence next to its nested items.
+        const lists = nestedItemLists(element);
+        return !lists.length || [...element.querySelectorAll(scrollTextSelector)]
+            .some(inner => !lists.some(list => list.contains(inner)));
+    }
+
     function pageScrollTextIndex() {
         if (!scrollTextObserver) {
             scrollTextObserver = new MutationObserver((records) => {
@@ -775,13 +799,25 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         const pending = scrollTextObserver.takeRecords();
         if (pending.length) handleSourceDomMutations(pending);
 
+        // Reading the page again can change which references were removed.
+        const footnoteIds = globalThis.kokoroFootnoteIds || null;
+        if (scrollTextFootnoteIds !== footnoteIds) {
+            scrollTextFootnoteIds = footnoteIds;
+            scrollTextIndex = null;
+        }
+
         if (!scrollTextIndex) {
             scrollTextIndex = [...document.querySelectorAll(scrollTextSelector)]
                 .filter(el => !el.closest('#kokoro-overlay-container') &&
                     // Skip large article/wrapper ancestors that include a
                     // smaller searchable paragraph or text-bearing element.
-                    !el.querySelector(scrollTextSelector))
-                .map(el => ({ element: el, text: scrollNormalize(el.textContent) }))
+                    !hasSearchableDescendant(el))
+                .map(el => ({
+                    element: el,
+                    text: highlightApi?.readablePageText
+                        ? highlightApi.readablePageText(el, footnoteIds)
+                        : scrollNormalize(el.textContent),
+                }))
                 .filter(entry => entry.text);
         }
         return scrollTextIndex;
@@ -844,10 +880,17 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                 const bottomThreshold = viewportHeight * 0.7;
 
                 const isAboveZone = rect.top < topThreshold;
-                const isBelowZone = rect.bottom > bottomThreshold;
+                // A parent item's own text ends where its nested list starts.
+                const nestedList = nestedItemLists(bestMatch)[0];
+                const textBottom = nestedList
+                    ? nestedList.getBoundingClientRect().top : rect.bottom;
+                const isBelowZone = textBottom > bottomThreshold;
 
                 if (isAboveZone || isBelowZone) {
-                    bestMatch.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    // Centering a list taller than the screen would hide its first line.
+                    const block = nestedList && rect.bottom - rect.top > viewportHeight
+                        ? 'start' : 'center';
+                    bestMatch.scrollIntoView({ behavior: 'smooth', block });
                 }
             }
         } else if (event.data && event.data.action === 'KOKORO_HIGHLIGHT_ON_PAGE') {

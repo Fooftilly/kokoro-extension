@@ -1,0 +1,135 @@
+/**
+ * @jest-environment jsdom
+ */
+/** Article parsing, sentence splitting and page matching must agree on the text. */
+import { Readability } from '@mozilla/readability';
+import { processContent } from '../text-processor.js';
+
+const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+const filler = '<p>This introduction gives the article enough text to be ' +
+    'recognised as readable content, with commas, clauses, and detail.</p>';
+
+describe('spoken article text is found again on the page', () => {
+    let parseArticle;
+    let painted;
+    let scrolled;
+
+    beforeAll(() => {
+        global.Readability = Readability;
+        global.DOMPurify = window.DOMPurify = require('dompurify');
+        global.browser = {
+            runtime: {
+                onMessage: { addListener: jest.fn() },
+                getURL: path => 'chrome-extension://kokoro-test/' + path,
+            },
+            storage: { local: {
+                get: jest.fn(async () => ({})), set: jest.fn(async () => {}),
+            } },
+        };
+        require('../overlay-position.js');
+        require('../floating-mic-position.js');
+        require('../page-spoken-highlight.js');
+        const api = globalThis.KokoroPageSpokenHighlight;
+        api.applySpokenHighlight = jest.fn((doc, range) => { painted = range; });
+        api.clearSpokenHighlight = jest.fn(() => { painted = null; });
+        Element.prototype.scrollIntoView = function (options) {
+            scrolled = { id: this.id, block: options.block };
+        };
+        ({ parseArticle } = require('../content.js'));
+    });
+
+    function mount(html) {
+        document.body.innerHTML =
+            '<div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>' +
+            '<article><h1>Title</h1>' + filler + html + filler + '</article>';
+    }
+
+    async function readSentences() {
+        const { content } = await parseArticle(document);
+        return { content, sentences: processContent(content, segmenter).sentences };
+    }
+
+    function send(action, sentence) {
+        painted = null;
+        scrolled = null;
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { action, text: sentence.sourceText, blockText: sentence.sourceBlockText },
+            origin: 'chrome-extension://kokoro-test',
+            source: document.querySelector('iframe').contentWindow,
+        }));
+    }
+
+    const highlight = sentence => {
+        send('KOKORO_HIGHLIGHT_ON_PAGE', sentence);
+        return painted && {
+            id: painted.startContainer.parentElement.closest('[id]').id,
+            text: painted.toString().replace(/\s+/g, ' '),
+        };
+    };
+
+    test('highlights sentences in a paragraph with footnote references (#259)', async () => {
+        mount(`
+            <p id="target">The river floods every spring.<sup><a href="#fn1">1</a></sup>
+                Farmers plant<sup><a href="#fn2">[2]</a></sup> after the water recedes.</p>
+            <p id="copy">In the south nothing changes. The river floods every spring.</p>
+            <ol><li id="fn1">See the regional survey.</li><li id="fn2">Mostly rice.</li></ol>`);
+        const { sentences } = await readSentences();
+        const target = sentences.filter(s => s.sourceBlockText.includes('Farmers plant'));
+        expect(target.map(highlight)).toEqual([
+            { id: 'target', text: 'The river floods every spring.' },
+            { id: 'target', text: 'Farmers plant[2] after the water recedes.' },
+        ]);
+        const copy = sentences.filter(s => s.sourceBlockText.includes('In the south'));
+        expect(highlight(copy[1])).toEqual({ id: 'copy', text: 'The river floods every spring.' });
+
+        // A repeated sentence is not painted elsewhere once its paragraph is gone.
+        document.getElementById('target').remove();
+        expect(highlight(target[0])).toBeNull();
+    });
+
+    test('keeps numeric links that the article text still contains', async () => {
+        mount('<p id="target">Section <a href="#missing">4</a> covers the pump. ' +
+            'It is short.<sup><a href="#fn1">1</a></sup></p>' +
+            '<ol><li id="fn1">Two pages.</li></ol>');
+        const { sentences } = await readSentences();
+        const target = sentences.filter(s => s.sourceBlockText.includes('covers the pump'));
+        expect(target.map(highlight)).toEqual([
+            { id: 'target', text: 'Section 4 covers the pump.' },
+            { id: 'target', text: 'It is short.' },
+        ]);
+    });
+
+    test('reads nested list items once and finds the parent item (#260)', async () => {
+        mount(`<ul><li id="outer">Install the package with your manager first.<ul>
+            <li id="inner">Then configure the endpoint.<ol><li id="deep">Use port 8880.</li></ol></li>
+            </ul></li><li id="next">Finally restart the service.</li></ul>`);
+        const { content, sentences } = await readSentences();
+        const items = content.filter(block => block.type === 'list-item');
+        expect(items.map(({ content, depth, listType }) => [content, depth, listType])).toEqual([
+            ['Install the package with your manager first.', 0, 'ul'],
+            ['Then configure the endpoint.', 1, 'ul'],
+            ['Use port 8880.', 2, 'ol'],
+            ['Finally restart the service.', 0, 'ul'],
+        ]);
+        expect(items[0].html).not.toContain('configure');
+
+        const spoken = sentences.filter(s =>
+            items.some(item => item.content === s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.id)).toEqual(['outer', 'inner', 'deep', 'next']);
+        const outer = document.getElementById('outer');
+        outer.getBoundingClientRect = () => ({ top: -900, bottom: 900 });
+        send('KOKORO_SCROLL_TO_BLOCK', spoken[0]);
+        expect(scrolled).toEqual({ id: 'outer', block: 'start' });
+    });
+
+    test('text after a nested list stays separate from the text before it', async () => {
+        mount('<ul><li id="outer">Before the list.<ul><li>Nested item.</li></ul>' +
+            'After the list.</li></ul>');
+        const { sentences } = await readSentences();
+        const outer = sentences.filter(s => s.sourceBlockText === 'Before the list. After the list.');
+        expect(outer.map(highlight)).toEqual([
+            { id: 'outer', text: 'Before the list.' },
+            { id: 'outer', text: 'After the list.' },
+        ]);
+    });
+});
