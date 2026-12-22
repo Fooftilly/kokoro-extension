@@ -1,7 +1,8 @@
 // Extension-owned local model manager and *real* opt-in test harness.
 // No model fetch occurs when this page loads, and local test inputs stay here.
 import { listModelVariants, listPinnedModelVariants, manifestForVariant,
-    dictionaryManifest, modelDataProvenance } from './model-catalog.js';
+    dictionaryManifest, modelDataProvenance, listOnnxVoiceAssets,
+    manifestForOnnxVoiceAsset } from './model-catalog.js';
 import { ModelDataStore, formatModelSize, assessStorageHeadroom } from './model-data-store.js';
 import { withModelDataLock } from './model-data-lock.js';
 import { MediaPipeKokoroProvider } from './mediapipe-provider.js';
@@ -940,6 +941,12 @@ function formatLocalBenchmarkStatus(entry, metrics, isEnglishMeasurement, englis
             : ' Listen before choosing.');
 }
 
+function validationKeyFor(entry) {
+    return entry.provider === 'mediapipe'
+        ? 'mediapipeValidatedRevision:' + entry.variant
+        : 'onnxValidatedRevision:q8';
+}
+
 // Clear stale approval before a retest, then write it back only when the
 // actual backend-specific text test passes. The IPA-only ONNX q8f16 probe
 // never grants regular playback privileges.
@@ -959,6 +966,40 @@ async function approveTestedBackend(entry, ui, validationKey, englishReady) {
     ui.choose.disabled = false;
 }
 
+/**
+ * Why a local backend may not be selected yet, or '' when it may. The enabled
+ * button is not proof of approval: a dictionary removal or another manager tab
+ * can clear it after this row was last updated.
+ */
+async function backendSelectionProblem(entry) {
+    const key = validationKeyFor(entry);
+    const manifest = manifestForVariant(entry.provider, entry.variant);
+    const [approval, model] = await Promise.all([
+        browser.storage.local.get({ [key]: null }),
+        cacheStore().status(manifest),
+    ]);
+    if (entry.provider === 'onnx') {
+        const dictionaryState = await cacheStore().status(dictionaryManifest());
+        if (!model.ready || !dictionaryState.ready) {
+            return 'ONNX q8 or English dictionary is missing. Download and retest before selecting.';
+        }
+    } else if (!model.ready) {
+        return 'This model is no longer installed. Download and test it before selecting.';
+    }
+    if (approval?.[key] !== manifest.revision) {
+        return 'Test this backend first. Its previous test result is no longer valid.';
+    }
+    if (entry.provider === 'onnx') {
+        const { onnxVoiceAsset } = await browser.storage.sync.get({ onnxVoiceAsset: '' }) || {};
+        const voice = listOnnxVoiceAssets().find(item => item.path === onnxVoiceAsset);
+        if (voice?.voiceVariant &&
+            !(await cacheStore().status(manifestForOnnxVoiceAsset(voice.path))).ready) {
+            return 'The selected ONNX voice is not installed. Download it on this page first.';
+        }
+    }
+    return '';
+}
+
 async function testEngine(entry, ui) {
     if (entry.provider === 'dictionary' ||
         !beginModelOperation(entry, ui, 'test')) return;
@@ -970,9 +1011,7 @@ async function testEngine(entry, ui) {
     ui.verify.disabled = true;
     ui.test.disabled = true;
     ui.choose.disabled = true;
-    const validationKey = entry.provider === 'mediapipe'
-        ? 'mediapipeValidatedRevision:' + entry.variant
-        : 'onnxValidatedRevision:q8';
+    const validationKey = validationKeyFor(entry);
     setMessage(ui.status, 'Loading locally packaged runtime and cached model…');
     try {
         await withModelDataLock(async () => {
@@ -1066,6 +1105,17 @@ async function testEngine(entry, ui) {
     }
 }
 
+async function clearDependentApproval(entry) {
+    if (entry.provider === 'mediapipe' || entry.provider === 'dictionary' ||
+        (entry.provider === 'onnx' && entry.variant === 'q8')) {
+        await browser.storage.local.remove(validationKeyFor(entry));
+    }
+    // Finishing a dictionary operation must not offer ONNX q8 again untested.
+    const onnxRow = entry.provider === 'dictionary' &&
+        activeModelOperation?.prior.get('onnx-q8');
+    if (onnxRow) onnxRow.choose = true;
+}
+
 async function invalidateRuntimeFor(entry) {
     forgetSharedEnglishResult(entry);
     const keys = entry.provider === 'dictionary'
@@ -1077,13 +1127,7 @@ async function invalidateRuntimeFor(entry) {
         engineByKey.delete(key);
         await engine.close();
     }
-    if (entry.provider === 'mediapipe') {
-        await browser.storage.local.remove('mediapipeValidatedRevision:' + entry.variant);
-    }
-    if (entry.provider === 'dictionary' ||
-        (entry.provider === 'onnx' && entry.variant === 'q8')) {
-        await browser.storage.local.remove('onnxValidatedRevision:q8');
-    }
+    await clearDependentApproval(entry);
 }
 
 /** Signal background toolbar to re-probe Cache Storage readiness (#208). */
@@ -1221,7 +1265,13 @@ function registerModel(entry) {
         ui.choose.disabled = true;
         try {
             await invalidateRuntimeFor(entry);
-            await cacheStore().remove(entryManifest(entry));
+            try {
+                await cacheStore().remove(entryManifest(entry));
+            } finally {
+                // remove() waits for a test running in another tab, and that
+                // test may have stored a new approval in the meantime.
+                await clearDependentApproval(entry);
+            }
             await notifyLocalModelCacheChanged();
             ui.progress.hidden = true;
             ui.storageWarning.hidden = true;
@@ -1263,16 +1313,19 @@ function registerModel(entry) {
     ui.choose.addEventListener('click', async () => {
         if (ui.choose.disabled || (entry.provider !== 'mediapipe' &&
             !(entry.provider === 'onnx' && entry.variant === 'q8'))) return;
+        let problem;
+        try {
+            problem = await backendSelectionProblem(entry);
+        } catch (error) {
+            setMessage(ui.status, 'Cannot check this backend: ' + String(error.message || error));
+            return;
+        }
+        if (problem) {
+            ui.choose.disabled = true;
+            setMessage(ui.status, problem);
+            return;
+        }
         if (entry.provider === 'onnx') {
-            const [model, dictionary] = await Promise.all([
-                cacheStore().status(entryManifest(entry)),
-                cacheStore().status(dictionaryManifest()),
-            ]);
-            if (!model.ready || !dictionary.ready) {
-                ui.choose.disabled = true;
-                setMessage(ui.status, 'ONNX q8 or English dictionary is missing. Download and retest before selecting.');
-                return;
-            }
             await browser.storage.sync.set({ ttsBackend: 'onnx' });
             setMessage(ui.status, 'ONNX q8 selected for dictionary-supported English reading. Unknown words fail without server fallback.');
         } else {

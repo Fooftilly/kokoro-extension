@@ -32,8 +32,12 @@ describe('ONNX model manager English synthesis diagnostics', () => {
     let delayedCpuStatus;
     let failStatusFor;
     let waitPlaybackStartMock;
+    let localData;
+    let syncData;
     beforeEach(async () => {
         jest.resetModules();
+        localData = {};
+        syncData = {};
         dictionaryReady = true;
         installedModels = new Set();
         installedOnnxVariants = new Set(['q8']);
@@ -68,8 +72,17 @@ describe('ONNX model manager English synthesis diagnostics', () => {
         global.browser = {
             runtime: { getURL: path => 'moz-extension://test/' + (path.startsWith('/') ? path.slice(1) : path) },
             permissions: { request: jest.fn() },
-            storage: { local: { remove: jest.fn(), set: jest.fn() },
-                sync: { get: jest.fn(), set: jest.fn() } },
+            storage: {
+                local: {
+                    get: jest.fn(async defaults => ({ ...defaults, ...localData })),
+                    remove: jest.fn(async key => { delete localData[key]; }),
+                    set: jest.fn(async values => { Object.assign(localData, values); }),
+                },
+                sync: {
+                    get: jest.fn(async defaults => ({ ...defaults, ...syncData })),
+                    set: jest.fn(),
+                },
+            },
             downloads: {
                 download: jest.fn(async () => 42),
                 onChanged: {
@@ -1659,6 +1672,68 @@ try {
         document.querySelector('[data-variant="dictionary-english"] .model-remove').click();
         await waitFor(() => comparison.children.length === 0);
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    const chooseButton = key =>
+        document.querySelector(`[data-variant="${key}"] .model-choose`);
+    const rowStatus = key =>
+        document.querySelector(`[data-variant="${key}"] .model-status`).textContent;
+
+    test('reinstalling the dictionary does not offer untested ONNX q8 again (#269)', async () => {
+        await runProbe();
+        await waitFor(() => !chooseButton('onnx-q8').disabled);
+        removeModel.mockImplementation(async () => { dictionaryReady = false; });
+        document.querySelector('[data-variant="dictionary-english"] .model-remove').click();
+        await waitFor(() => !document.querySelector(
+            '[data-variant="dictionary-english"] .model-download').disabled);
+        dictionaryReady = true;
+        document.getElementById('refreshModelCache').click();
+        await waitFor(() => !document.querySelector(
+            '[data-variant="onnx-q8"] .model-test').disabled);
+        expect(localData['onnxValidatedRevision:q8']).toBeUndefined();
+        expect(chooseButton('onnx-q8').disabled).toBe(true);
+    });
+
+    test.each([
+        ['onnx-q8', 'onnxValidatedRevision:q8'],
+        ['mediapipe-cpu', 'mediapipeValidatedRevision:cpu'],
+    ])('choosing %s is refused when its approval is missing or stale (#269)', async (key, approval) => {
+        installedModels.add('cpu');
+        for (const stored of [undefined, 'older-revision']) {
+            if (stored) localData[approval] = stored;
+            chooseButton(key).disabled = false; // enabled before another tab cleared it
+            chooseButton(key).click();
+            await waitFor(() => chooseButton(key).disabled);
+            expect(rowStatus(key)).toContain('Test this backend first');
+        }
+        expect(browser.storage.sync.set).not.toHaveBeenCalled();
+    });
+
+    test('choosing ONNX is refused while its selected optional voice is missing (#269)', async () => {
+        await runProbe();
+        await waitFor(() => !chooseButton('onnx-q8').disabled);
+        syncData.onnxVoiceAsset = 'voices/af_bella.bin';
+        chooseButton('onnx-q8').click();
+        await waitFor(() => chooseButton('onnx-q8').disabled);
+        expect(rowStatus('onnx-q8')).toContain('selected ONNX voice is not installed');
+        expect(browser.storage.sync.set).not.toHaveBeenCalled();
+    });
+
+    test('removal clears an approval stored while it waited for another tab (#270)', async () => {
+        installedModels.add('cpu');
+        document.getElementById('refreshModelCache').click();
+        const remove = document.querySelector('[data-variant="mediapipe-cpu"] .model-remove');
+        await waitFor(() => !remove.disabled);
+        // remove() waits for the other tab's shared lease. That test passes and
+        // stores its approval before the lease is released.
+        removeModel.mockImplementation(async () => {
+            localData['mediapipeValidatedRevision:cpu'] = 'approved-by-other-tab';
+            installedModels.delete('cpu');
+        });
+        remove.click();
+        await waitFor(() => rowStatus('mediapipe-cpu') && removeModel.mock.calls.length === 1 &&
+            !document.querySelector('[data-variant="mediapipe-cpu"] .model-download').disabled);
+        expect(localData['mediapipeValidatedRevision:cpu']).toBeUndefined();
     });
 
     test('an English G2P error leaves the valid IPA audio available', async () => {
