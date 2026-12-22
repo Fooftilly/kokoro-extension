@@ -468,6 +468,27 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(lastTitle()).toBe(title);
     }
 
+    function endCurrentChapter() {
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: acknowledgeCurrentChapter() },
+            source: document.getElementById('playerFrame').contentWindow,
+            origin: window.location.origin,
+        }));
+    }
+
+    /** Open an EPUB whose first file has this body, with continuous reading on. */
+    async function openContinuousBook(toc, firstFileBody) {
+        browser.storage.sync.get.mockResolvedValue(
+            { ttsBackend: 'mediapipe', continuousReader: true });
+        const source = createMockBook('Book');
+        source.navigation.toc = toc;
+        source.sections[0].load.mockImplementation(async () =>
+            new DOMParser().parseFromString(`<body>${firstFileBody}</body>`, 'text/html'));
+        books.push(source);
+        selectFile('book.epub').succeed();
+        await expectChapterTitle(toc[0].label);
+    }
+
     test('chapter buttons skip adjacent aliases but keep every TOC entry selectable', async () => {
         const source = createMockBook('Aliases');
         source.navigation.toc = [
@@ -583,26 +604,13 @@ describe('EPUB file read/parse lifecycle', () => {
     });
 
     test('continuous reading does not replay a file whose first heading has its own TOC anchor', async () => {
-        browser.storage.sync.get.mockResolvedValue({
-            ttsBackend: 'mediapipe', continuousReader: true,
-        });
-        const source = createMockBook('Anchors');
-        source.navigation.toc = [
+        await openContinuousBook([
             { href: 'start.xhtml', label: 'Part', subitems: [
                 { href: 'start.xhtml#one', label: 'Chapter one' },
             ] },
             { href: 'next.xhtml', label: 'Chapter two' },
-        ];
-        source.sections[0].load.mockResolvedValue(new DOMParser().parseFromString(
-            '<body><h1 id="one">Chapter one.</h1><p>First body.</p></body>', 'text/html'));
-        books.push(source);
-        selectFile('anchors.epub').succeed();
-        await expectChapterTitle('Part');
-        window.dispatchEvent(new MessageEvent('message', {
-            data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: acknowledgeCurrentChapter() },
-            source: document.getElementById('playerFrame').contentWindow,
-            origin: window.location.origin,
-        }));
+        ], '<h1 id="one">Chapter one.</h1><p>First body.</p>');
+        endCurrentChapter();
         await expectChapterTitle('Chapter two');
         const titles = browser.storage.local.set.mock.calls
             .map(([value]) => value.pendingTitle).filter(Boolean);
@@ -610,46 +618,25 @@ describe('EPUB file read/parse lifecycle', () => {
     });
 
     test('continuous reading keeps a later return to an earlier anchor in the same file', async () => {
-        browser.storage.sync.get.mockResolvedValue({
-            ttsBackend: 'mediapipe', continuousReader: true,
-        });
-        const source = createMockBook('Return');
-        source.navigation.toc = [
+        await openContinuousBook([
             { href: 'start.xhtml#one', label: 'One' },
             { href: 'start.xhtml#two', label: 'Two' },
             { href: 'start.xhtml#one', label: 'One again' },
             { href: 'next.xhtml', label: 'Last' },
-        ];
-        source.sections[0].load.mockImplementation(async () => new DOMParser().parseFromString(
-            '<body><h2 id="one">One.</h2><h2 id="two">Two.</h2></body>', 'text/html'));
-        books.push(source);
-        selectFile('return.epub').succeed();
-        await expectChapterTitle('One');
+        ], '<h2 id="one">One.</h2><h2 id="two">Two.</h2>');
         for (const next of ['Two', 'One again', 'Last']) {
-            window.dispatchEvent(new MessageEvent('message', {
-                data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: acknowledgeCurrentChapter() },
-                source: document.getElementById('playerFrame').contentWindow,
-                origin: window.location.origin,
-            }));
+            endCurrentChapter();
             await expectChapterTitle(next);
         }
     });
 
     test('late progress from the previous chapter cannot change what a loading chapter plays', async () => {
-        const settings = { ttsBackend: 'mediapipe', continuousReader: true };
-        browser.storage.sync.get.mockResolvedValue(settings);
-        const source = createMockBook('Late');
-        source.navigation.toc = [
+        await openContinuousBook([
             { href: 'start.xhtml', label: 'First' },
             { href: 'start.xhtml#two', label: 'Second' },
             { href: 'start.xhtml#three', label: 'Third' },
             { href: 'next.xhtml', label: 'Last' },
-        ];
-        source.sections[0].load.mockImplementation(async () => new DOMParser().parseFromString(
-            '<body><p>One.</p><h2 id="two">Two.</h2><h2 id="three">Three.</h2></body>', 'text/html'));
-        books.push(source);
-        selectFile('late.epub').succeed();
-        await expectChapterTitle('First');
+        ], '<p>One.</p><h2 id="two">Two.</h2><h2 id="three">Three.</h2>');
         const entries = [...document.querySelectorAll('.playable-chapter')];
         entries[2].click();
         await expectChapterTitle('Third');
@@ -663,7 +650,7 @@ describe('EPUB file read/parse lifecycle', () => {
         for (let i = 0; i < 30 && !browser.storage.sync.get.mock.calls.length; i++) await tick();
         expect(browser.storage.sync.get).toHaveBeenCalled();
         emitReadingProgress(2, { revision: oldRevision });
-        release(settings);
+        release({ ttsBackend: 'mediapipe', continuousReader: true });
         await expectChapterTitle('Second');
         const published = browser.storage.local.set.mock.calls.map(([value]) => value)
             .filter((value) => value.pendingTitle).at(-1);
