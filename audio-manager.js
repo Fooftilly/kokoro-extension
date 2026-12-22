@@ -449,11 +449,18 @@ export class AudioManager {
                         throw new DOMException('Local generation cancelled', 'AbortError');
                     }
                 }
+                // Mark the request only when it actually reaches the official
+                // engine, not while waiting behind prior queued work. Recheck
+                // after the hook (outside its try/catch) so an aborting hook
+                // cannot start cancelled inference on the shared lane.
+                try {
+                    onSynthesisStart();
+                } catch (_) { /* diagnostic */ }
+                if (generation !== this.generation || isStale()) {
+                    throw new DOMException('Local generation cancelled', 'AbortError');
+                }
                 let result;
                 try {
-                    // Mark the request only when it actually reaches the official
-                    // engine, not while waiting behind prior queued work.
-                    onSynthesisStart();
                     result = await this.localProvider.synthesize(text, synthesisOptions);
                 } catch (error) {
                     // A best-effort cancel() may make the SDK throw its own error.
@@ -487,7 +494,12 @@ export class AudioManager {
         if (entry) entry.remoteRequestId = requestId;
         // A server prefetch that already reached the background request is
         // useful if its sentence becomes active. Avoid issuing it twice.
-        onRequestStart();
+        try {
+            onRequestStart();
+        } catch (_) { /* diagnostic */ }
+        if (entry?.evicted) {
+            throw new DOMException('Audio request cancelled', 'AbortError');
+        }
         try {
             const result = await browser.runtime.sendMessage({
                 action: 'FETCH_TTS_AUDIO',
@@ -531,6 +543,60 @@ export class AudioManager {
         }
     }
 
+    /**
+     * Synthesize one export utterance without touching the playback sentence
+     * list or index-keyed cache (#197 entire-document). Shares the same
+     * provider / request lanes as normal playback.
+     */
+    async exportAudioForText(text, {
+        settings = null,
+        signal = null,
+        onSynthesisStart = null,
+    } = {}) {
+        if (typeof text !== 'string' || !text.trim()) {
+            throw new TypeError('Export text required');
+        }
+        if (signal?.aborted) {
+            throw new DOMException('Audio request cancelled', 'AbortError');
+        }
+        const entry = {
+            promise: null, evicted: false, url: null,
+            pending: true, speculative: false, executing: false,
+            settingsKey: null, remoteRequestId: null,
+        };
+        const onAbort = () => {
+            // Cancel before marking evicted — cancelPendingSynthesis no-ops
+            // once entry.evicted is true, which would skip CANCEL_FETCH / local
+            // provider.cancel and leave the shared request lane blocked.
+            this.cancelPendingSynthesis(entry);
+            entry.evicted = true;
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+            if (typeof onSynthesisStart === 'function') {
+                // Fired from routeAudio when native/remote work actually starts;
+                // stash so fetchAudio's onSynthesisStart can invoke it.
+                entry._exportOnStart = onSynthesisStart;
+            }
+            const generation = this.generation;
+            // Prefer an explicit override, else the loaded session snapshot —
+            // never re-read shared storage for export when a snapshot exists.
+            const promise = this.fetchAudio(
+                text, generation, entry, settings || this.defaultSettings);
+            entry.promise = promise;
+            const url = await promise;
+            entry.pending = false;
+            entry.url = url;
+            return { url, entry, release: () => {
+                entry.evicted = true;
+                if (url && this.objectUrls.delete(url)) URL.revokeObjectURL(url);
+            } };
+        } finally {
+            signal?.removeEventListener('abort', onAbort);
+            entry.pending = false;
+        }
+    }
+
     async fetchAudio(text, generation = this.generation, entry = null, settingsOverride = null) {
         const isStale = () => generation !== this.generation || entry?.evicted === true;
         // Export (and any caller) may pass an immutable snapshot so cross-tab
@@ -554,6 +620,10 @@ export class AudioManager {
             try {
                 const audio = await this.routeAudio(text, data, isStale, () => {
                     if (entry) entry.executing = true;
+                    const hook = entry?._exportOnStart;
+                    if (typeof hook === 'function') {
+                        try { hook(entry); } catch (_) { /* diagnostic */ }
+                    }
                 }, { entry });
                 if (isStale()) {
                     if (this.objectUrls.delete(audio)) URL.revokeObjectURL(audio);
