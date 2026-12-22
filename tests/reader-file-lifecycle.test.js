@@ -582,6 +582,33 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(second.pendingAutoplay).toBe(true);
     });
 
+    test('continuous reading does not replay a file whose first heading has its own TOC anchor', async () => {
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'mediapipe', continuousReader: true,
+        });
+        const source = createMockBook('Anchors');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Part', subitems: [
+                { href: 'start.xhtml#one', label: 'Chapter one' },
+            ] },
+            { href: 'next.xhtml', label: 'Chapter two' },
+        ];
+        source.sections[0].load.mockResolvedValue(new DOMParser().parseFromString(
+            '<body><h1 id="one">Chapter one.</h1><p>First body.</p></body>', 'text/html'));
+        books.push(source);
+        selectFile('anchors.epub').succeed();
+        await expectChapterTitle('Part');
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: acknowledgeCurrentChapter() },
+            source: document.getElementById('playerFrame').contentWindow,
+            origin: window.location.origin,
+        }));
+        await expectChapterTitle('Chapter two');
+        const titles = browser.storage.local.set.mock.calls
+            .map(([value]) => value.pendingTitle).filter(Boolean);
+        expect(titles).toEqual(['Part', 'Chapter two']);
+    });
+
     test('Close, Cancel and explicit Play re-enable continuous handoff without changing documents', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,

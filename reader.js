@@ -1945,16 +1945,21 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
     // playback boundary at the next anchor. Other reader modes retain their
     // original complete-section content and progress matching behavior.
     let chapterContent = content;
-    const nextChapter = requestedBook && settings.continuousReader === true
+    let nextChapter = requestedBook && settings.continuousReader === true
         ? adjacentChapter(currentActiveItem, 1) : null;
-    if (sourceHref && nextChapter) {
-        const [currentBase] = sourceHref.split('#');
+    const currentBase = sourceHref?.split('#')[0];
+    while (currentBase && nextChapter) {
         const [nextBase, nextFragment] = nextChapter.href.split('#');
-        if (currentBase === nextBase && nextFragment) {
-            const boundaryId = decodedChapterId(nextFragment);
-            const boundary = content.findIndex(b => b.ids?.includes(boundaryId));
-            if (boundary > startIndex) chapterContent = content.slice(0, boundary);
+        if (currentBase !== nextBase || !nextFragment) break;
+        const boundaryId = decodedChapterId(nextFragment);
+        const boundary = content.findIndex(b => b.ids?.includes(boundaryId));
+        if (boundary > startIndex) {
+            chapterContent = content.slice(0, boundary);
+            break;
         }
+        // An anchor at or before the starting block is already part of this
+        // playback, so continuing to it would read the same text again.
+        nextChapter = adjacentChapter(nextChapter, 1);
     }
     if (requestedBook) currentChapterBlocks = chapterContent;
     const pending = {
