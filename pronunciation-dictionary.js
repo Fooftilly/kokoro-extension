@@ -13,8 +13,15 @@
      * value. Keep some headroom because browsers may escape characters.
      */
     const MAX_SYNC_ITEM_BYTES = 8000;
-    /** Word characters for boundary checks (ASCII + Latin-1 supplement letters/digits). */
-    const WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u017F]/;
+    /**
+     * Word characters for boundary checks: letters, combining marks and digits.
+     * Scripts written without spaces between words are left out, because a
+     * whole-word rule could otherwise never match inside a sentence.
+     */
+    const WORD_CHAR_RE = /[\p{L}\p{M}\p{N}]/u;
+    const UNSPACED_SCRIPT_RE = new RegExp('[' + [
+        'Han', 'Hiragana', 'Katakana', 'Thai', 'Lao', 'Khmer', 'Myanmar',
+    ].map((script) => '\\p{Script_Extensions=' + script + '}').join('') + ']', 'u');
 
     function newRuleId() {
         return 'r_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -179,7 +186,7 @@
     }
 
     function isWordChar(ch) {
-        return typeof ch === 'string' && WORD_CHAR_RE.test(ch);
+        return typeof ch === 'string' && WORD_CHAR_RE.test(ch) && !UNSPACED_SCRIPT_RE.test(ch);
     }
 
     function matchesAt(text, index, match, caseSensitive) {
@@ -190,8 +197,9 @@
 
     function respectsBoundary(text, index, length, wordBoundary) {
         if (!wordBoundary) return true;
-        const before = index === 0 ? '' : text[index - 1];
-        const after = index + length >= text.length ? '' : text[index + length];
+        // Take whole code points: some letters are stored as two code units.
+        const before = Array.from(text.slice(Math.max(0, index - 2), index)).pop();
+        const [after] = text.slice(index + length, index + length + 2);
         if (before && isWordChar(before)) return false;
         if (after && isWordChar(after)) return false;
         return true;

@@ -77,6 +77,19 @@ describe('pronunciation-dictionary (#200)', () => {
         expect(Dict.applyRules('a', rules)).toBe('aa');
     });
 
+    test.each([
+        ['Cyrillic', 'Београд и град', 'град', 'Београд и X'],
+        ['Romanian comma-below letters', 'Anaș and Ana', 'Ana', 'Anaș and X'],
+        ['combining marks', 'Cafe\u0301 and Cafe', 'Cafe', 'Cafe\u0301 and X'],
+        ['letters outside the basic plane', '\u{10400}cat cat\u{10400} cat', 'cat', '\u{10400}cat cat\u{10400} X'],
+        ['scripts without spaces', '私は東京に住む', '東京', '私はXに住む'],
+        ['Latin beside Chinese', 'SQL数据库', 'SQL', 'X数据库'],
+    ])('whole-word rules respect %s', (_name, text, match, expected) => {
+        expect(Dict.applyRules(text, [
+            { match, replacement: 'X', enabled: true, wordBoundary: true },
+        ])).toBe(expected);
+    });
+
     test('applyRules respects case sensitivity', () => {
         const { rules } = Dict.normalizeStored({
             version: 1,
