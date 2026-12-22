@@ -105,6 +105,29 @@
     }
 
     /**
+     * Whitespace-normalized text of `textNodes` with the DOM position of every
+     * character, and the offsets where a nested list was left out.
+     */
+    function mapNormalizedText(textNodes) {
+        let normalized = '';
+        const map = [];
+        const removedLists = [];
+        let afterSpace = true; // drops leading whitespace
+        for (const node of textNodes) {
+            if (!node) removedLists.push(normalized.length);
+            const value = node ? node.nodeValue : ' ';
+            for (let i = 0; i < value.length; i++) {
+                const isSpace = /\s/.test(value[i]);
+                if (isSpace && afterSpace) continue;
+                afterSpace = isSpace;
+                normalized += isSpace ? ' ' : value[i];
+                map.push({ node, offset: i });
+            }
+        }
+        return { normalized: normalized.trimEnd(), map, removedLists };
+    }
+
+    /**
      * Build a Range for `needle` inside `element` using whitespace-normalized
      * search while preserving original DOM spelling/offsets. Refuses ambiguous
      * duplicates inside the element. Pass the same `footnoteIds` that were used
@@ -114,33 +137,8 @@
         const target = normalizePageText(needle);
         if (!element || !target) return null;
 
-        const textNodes = collectTextNodes(element, footnoteIds);
-        if (!textNodes.length) return null;
-
-        let normalized = '';
-        const map = [];
-        const removedLists = []; // offsets where a nested list was left out
-        let lastWasSpace = true;
-        for (const node of textNodes) {
-            if (!node) removedLists.push(normalized.length);
-            const value = node ? node.nodeValue : ' ';
-            for (let i = 0; i < value.length; i++) {
-                const ch = value[i];
-                if (/\s/.test(ch)) {
-                    if (!lastWasSpace && normalized.length) {
-                        normalized += ' ';
-                        map.push({ node, offset: i });
-                        lastWasSpace = true;
-                    }
-                } else {
-                    normalized += ch;
-                    map.push({ node, offset: i });
-                    lastWasSpace = false;
-                }
-            }
-        }
-        normalized = normalized.trimEnd();
-        while (map.length > normalized.length) map.pop();
+        const { normalized, map, removedLists } =
+            mapNormalizedText(collectTextNodes(element, footnoteIds));
 
         const first = normalized.indexOf(target);
         if (first < 0) return null;

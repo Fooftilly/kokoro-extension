@@ -116,10 +116,6 @@ describe('spoken article text is found again on the page', () => {
         const spoken = sentences.filter(s =>
             items.some(item => item.content === s.sourceBlockText));
         expect(spoken.map(s => highlight(s)?.id)).toEqual(['outer', 'inner', 'deep', 'next']);
-        const outer = document.getElementById('outer');
-        outer.getBoundingClientRect = () => ({ top: -900, bottom: 900 });
-        send('KOKORO_SCROLL_TO_BLOCK', spoken[0]);
-        expect(scrolled).toEqual({ id: 'outer', block: 'start' });
     });
 
     test('text after a nested list is read after it', async () => {
@@ -136,5 +132,27 @@ describe('spoken article text is found again on the page', () => {
             { id: 'inner', text: 'Run the command.' },
             { id: 'outer', text: 'Check the result.' },
         ]);
+
+        // Text after a list taller than the screen is scrolled to by its own place.
+        window.innerHeight = 1000;
+        window.scrollBy = jest.fn();
+        Range.prototype.getBoundingClientRect = function () {
+            return this.toString().startsWith('Check')
+                ? { top: 1550, bottom: 1570 } : { top: 400, bottom: 420 };
+        };
+        const outer = document.getElementById('outer');
+        try {
+            outer.getBoundingClientRect = () => ({ top: 400, bottom: 1570 });
+            send('KOKORO_SCROLL_TO_BLOCK', spoken[0]);
+            expect(window.scrollBy).not.toHaveBeenCalled();
+            send('KOKORO_SCROLL_TO_BLOCK', spoken[2]);
+            expect(window.scrollBy).toHaveBeenCalledWith({ top: 1050, behavior: 'smooth' });
+            expect(scrolled).toBeNull();
+            outer.getBoundingClientRect = () => ({ top: 1200, bottom: 1570 });
+            send('KOKORO_SCROLL_TO_BLOCK', spoken[2]);
+            expect(scrolled).toEqual({ id: 'outer', block: 'center' });
+        } finally {
+            delete Range.prototype.getBoundingClientRect;
+        }
     });
 });

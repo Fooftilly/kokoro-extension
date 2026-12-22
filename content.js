@@ -22,19 +22,16 @@ function listItemBlock(node, getSanitizedHtml) {
     });
     const text = ownItem.textContent.replace(/\s+/g, ' ').trim();
     if (!text) return null;
-    let depth = 0;
-    let listType = 'ul';
-    for (let parent = node.parentElement; parent && depth <= 10; parent = parent.parentElement) {
-        if (parent.tagName !== 'UL' && parent.tagName !== 'OL') continue;
-        if (depth === 0) listType = parent.tagName.toLowerCase();
-        depth++;
+    const lists = [];
+    for (let list = node.closest('ul, ol'); list; list = list.parentElement?.closest('ul, ol')) {
+        lists.push(list);
     }
     return {
         type: 'list-item',
         content: text,
         html: getSanitizedHtml(ownItem),
-        depth: Math.max(0, depth - 1), // 0 for a top-level list
-        listType,
+        depth: Math.min(Math.max(0, lists.length - 1), 10), // 0 for a top-level list
+        listType: lists[0]?.tagName.toLowerCase() || 'ul',
         isQuote: !!node.closest('blockquote'),
     };
 }
@@ -782,11 +779,24 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             .filter(list => highlightApi.isNestedItemList(list));
     }
 
-    /** A parent item's own text ends where its nested list starts. */
-    function ownTextBounds(element) {
-        const rect = element.getBoundingClientRect();
-        const list = nestedItemLists(element)[0];
-        return { rect, textBottom: list ? list.getBoundingClientRect().top : rect.bottom };
+    /** Scroll only if the spoken text is not comfortably in view already. */
+    function scrollToSpokenText(element, sourceText) {
+        const viewportHeight = window.innerHeight;
+        let rect = element.getBoundingClientRect();
+        let isTallList = false;
+        if (nestedItemLists(element).length) {
+            // The item's own text can be far from the middle of its nested list.
+            isTallList = rect.bottom - rect.top > viewportHeight;
+            rect = highlightApi.findSentenceRangeInElement(
+                element, sourceText, scrollTextFootnoteIds)?.getBoundingClientRect() || rect;
+        }
+        // Comfort zone: the middle 40% of the screen.
+        if (rect.top >= viewportHeight * 0.3 && rect.bottom <= viewportHeight * 0.7) return;
+        if (isTallList) {
+            window.scrollBy({ top: rect.top - viewportHeight / 2, behavior: 'smooth' });
+        } else {
+            element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
     }
 
     function hasSearchableDescendant(element) {
@@ -888,27 +898,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                 bestMatch = options.length === 1 ? options[0].element : null;
             }
 
-            if (bestMatch) {
-                // Refined scrolling logic: only scroll if the element is not comfortably in view
-                const { rect, textBottom } = ownTextBounds(bestMatch);
-                const viewportHeight = window.innerHeight;
-
-                // Define a "comfort zone" (middle 40% of the screen)
-                // If the element is within 30% to 70% of the viewport height, we don't scroll
-                const topThreshold = viewportHeight * 0.3;
-                const bottomThreshold = viewportHeight * 0.7;
-
-                const isAboveZone = rect.top < topThreshold;
-                const isBelowZone = textBottom > bottomThreshold;
-
-                if (isAboveZone || isBelowZone) {
-                    // Centering a list taller than the screen would hide its first line.
-                    const isTallList = textBottom !== rect.bottom &&
-                        rect.bottom - rect.top > viewportHeight;
-                    const block = isTallList ? 'start' : 'center';
-                    bestMatch.scrollIntoView({ behavior: 'smooth', block });
-                }
-            }
+            if (bestMatch) scrollToSpokenText(bestMatch, sourceText);
         } else if (event.data && event.data.action === 'KOKORO_HIGHLIGHT_ON_PAGE') {
             applyPageSpokenHighlight(event.data.text, event.data.blockText);
         } else if (event.data && event.data.action === 'KOKORO_CLEAR_PAGE_HIGHLIGHT') {
