@@ -1426,23 +1426,22 @@ async function importPronunciationJsonText(text) {
  */
 async function testPronunciationWithActiveBackend() {
     const status = document.getElementById('pronunciationTestStatus');
+    const showStatus = (message) => {
+        if (status) status.textContent = message;
+    };
     const input = document.getElementById('pronunciationPreviewInput');
     const backend = selectedBackendValue() || 'fastapi';
     refreshPronunciationBackendNote(backend);
     const sample = (input && input.value.trim()) || 'Hegel argued that.';
     updatePronunciationPreview();
-    if (status) {
-        status.textContent = 'Opening player with the sample… ' +
-            PronunciationDict.backendSupportNote(backend);
-    }
+    showStatus('Opening player with the sample… ' +
+        PronunciationDict.backendSupportNote(backend));
 
     try {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });
         const tab = tabs && tabs[0];
         if (!tab || tab.id == null) {
-            if (status) {
-                status.textContent = 'No active tab. Preview updated above; open a normal web page to hear TTS.';
-            }
+            showStatus('No active tab. Preview updated above; open a normal web page to hear TTS.');
             return false;
         }
         const sync = await browser.storage.sync.get({
@@ -1467,22 +1466,16 @@ async function testPronunciationWithActiveBackend() {
         try {
             await browser.tabs.sendMessage(tab.id, { action: 'SHOW_PLAYER', mode: 'popup' });
         } catch (err) {
-            if (status) {
-                status.textContent = 'Could not open the player on this tab (try a normal http(s) page). ' +
-                    'Rewritten preview is shown above. ' +
-                    PronunciationDict.backendSupportNote(backend);
-            }
+            showStatus('Could not open the player on this tab (try a normal http(s) page). ' +
+                'Rewritten preview is shown above. ' +
+                PronunciationDict.backendSupportNote(backend));
             return false;
         }
-        if (status) {
-            status.textContent = 'Player opened with the sample. ' +
-                PronunciationDict.backendSupportNote(backend);
-        }
+        showStatus('Player opened with the sample. ' +
+            PronunciationDict.backendSupportNote(backend));
         return true;
     } catch (error) {
-        if (status) {
-            status.textContent = 'Test failed: ' + (error && error.message ? error.message : error);
-        }
+        showStatus('Test failed: ' + (error && error.message ? error.message : error));
         return false;
     }
 }
