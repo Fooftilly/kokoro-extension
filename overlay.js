@@ -1704,6 +1704,8 @@ function resume() {
 async function navigate(index, forcePlay = null) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
+        // Next during the last sentence has nowhere to go; let it finish.
+        if (!isPaused && !audioEl.paused && !audioEl.ended) return;
         showPlaybackEnd();
         clearOriginPageHighlight();
         return;
