@@ -92,13 +92,34 @@ function plainTextBlocks(text) {
         .filter(Boolean);
 }
 
+/**
+ * Without blank lines, every line is a paragraph, except where an unfinished
+ * long line shows that the text was wrapped at a fixed width.
+ */
+function separateSingleLineParagraphs(text) {
+    const lines = text.trim().split(/\r\n?|\n/).map(line => line.trim());
+    if (lines.includes('')) return text;
+    return lines.reduce((joined, line, index) => {
+        const previous = lines[index - 1];
+        const wrapped = previous.length >= 40 && !/[.!?:;…。！？]["'”’»)\]」』]*$/.test(previous);
+        return joined + (wrapped ? '\n' : '\n\n') + line;
+    });
+}
+
+const THEMATIC_BREAK = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+// Prose such as "[Note]: read this first" is not a definition.
+const REFERENCE_DEFINITION =
+    /^\[(?!\^)[^\]]+\]:\s*\S+(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?$/;
+
 function markdownBlocks(text) {
     const blocks = [];
     let paragraph = [];
+    let paragraphKind = 'text'; // or 'quote' / 'list'
     let fenced = false;
-    const flush = () => {
+    const flush = (type = 'text') => {
         if (!paragraph.length) return;
-        const entry = block('text', paragraph.join(' '));
+        const joined = paragraph.join(' ');
+        const entry = block(type, fenced ? joined : cleanMarkdownInline(joined));
         if (entry) blocks.push(entry);
         paragraph = [];
     };
@@ -118,23 +139,64 @@ function markdownBlocks(text) {
             paragraph.push(line);
             continue;
         }
-        const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
-        if (heading) {
-            flush();
-            const entry = block('h' + heading[1].length, cleanMarkdownInline(heading[2]));
-            if (entry) blocks.push(entry);
+        const underline = /^(?:(=+)|-{2,})$/.exec(line);
+        if (underline && paragraph.length && paragraphKind === 'text') {
+            flush(underline[1] ? 'h1' : 'h2');
             continue;
         }
-        paragraph.push(cleanMarkdownInline(line
-            .replace(/^\s*>\s?/, '')
-            .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')));
+        if (THEMATIC_BREAK.test(line)) {
+            flush();
+            continue;
+        }
+        const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+        if (heading) {
+            flush();
+            // Closing hashes need a space before them: "# Learn C#" keeps its own.
+            paragraph.push(heading[2].replace(/\s#+$/, ''));
+            flush('h' + heading[1].length);
+            continue;
+        }
+        const quote = /^>\s?(.*)$/.exec(line);
+        const content = quote ? quote[1].trim() : line;
+        const item = /^(?:[-*+]|(\d+)[.)])\s+(.*)$/.exec(content);
+        // As in CommonMark, a wrapped line starting "1986. " is not a list item.
+        if (item && (!item[1] || !paragraph.length || paragraphKind === 'list' ||
+            Number(item[1]) === 1)) {
+            flush();
+            paragraphKind = 'list';
+            paragraph.push(item[2]);
+            continue;
+        }
+        if (!paragraph.length) {
+            if (REFERENCE_DEFINITION.test(content)) continue;
+            paragraphKind = quote ? 'quote' : 'text';
+        }
+        paragraph.push(content);
     }
     flush();
     return blocks;
 }
 
+const INLINE_HTML_TAGS = new Set(['a', 'abbr', 'b', 'cite', 'code', 'del', 'em', 'font', 'i',
+    'ins', 'kbd', 'mark', 'q', 's', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'u', 'var']);
+const BLOCK_HTML_TAGS = new Set(['article', 'aside', 'blockquote', 'br', 'center', 'dd', 'details',
+    'div', 'dl', 'dt', 'figcaption', 'figure', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'header', 'hr', 'iframe', 'img', 'li', 'main', 'nav', 'ol', 'p', 'picture', 'pre', 'section',
+    'source', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul', 'video']);
+
+/** Drop HTML tags but keep code spans and placeholders such as <name>. */
+function stripMarkdownHtml(text) {
+    return text.replace(/`[^`]*`|<!--.*?-->|<\/?([a-z][a-z0-9]*)(?:[\s/][^<>]*)?>/gi,
+        (match, name) => {
+            if (match.startsWith('<!--')) return ' ';
+            const tag = name?.toLowerCase();
+            if (INLINE_HTML_TAGS.has(tag)) return '';
+            return BLOCK_HTML_TAGS.has(tag) ? ' ' : match;
+        });
+}
+
 function cleanMarkdownInline(text) {
-    return text
+    return stripMarkdownHtml(text)
         .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
         .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
         .replace(/(\*\*|__|~~|`)/g, '')
@@ -215,7 +277,7 @@ function htmlBlocks(text) {
 
 export function parseTextDocument(format, text) {
     let blocks;
-    if (format === 'text') blocks = plainTextBlocks(text);
+    if (format === 'text') blocks = plainTextBlocks(separateSingleLineParagraphs(text));
     else if (format === 'markdown') blocks = markdownBlocks(text);
     else if (format === 'html') blocks = htmlBlocks(text);
     else throw new Error('Unsupported text document format');
