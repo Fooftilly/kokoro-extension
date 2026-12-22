@@ -1328,16 +1328,20 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(messages.at(-1)).toBe('KOKORO_READER_RELOAD');
     });
 
-    test('text playback storage failure is visible after picker closes', async () => {
+    test('a storage failure does not stop the chapter from reaching the player', async () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
         browser.storage.local.set.mockRejectedValueOnce(new Error('Storage quota exceeded'));
         const bytes = new (require('util').TextEncoder)().encode('Readable text.');
         selectFile('text.txt', 'text/plain').succeed(bytes.buffer);
-        for (let i = 0; i < 30 &&
-            document.getElementById('chapterError').hidden; i++) await tick();
+        for (let i = 0; i < 30 && messages.length === 0; i++) await tick();
         expect(document.getElementById('filePickerOverlay').style.display).toBe('none');
-        expect(document.getElementById('chapterError').textContent)
-            .toContain('Storage quota exceeded');
-        expect(document.getElementById('chapterError').hidden).toBe(false);
+        expect(document.getElementById('chapterError').hidden).toBe(true);
+        const [message] = document.getElementById('playerFrame')
+            .contentWindow.postMessage.mock.calls.at(-1);
+        expect(message.snapshot.pendingContent[0].content).toBe('Readable text.');
+        expect(warn).toHaveBeenCalledWith(expect.any(String),
+            expect.objectContaining({ message: 'Storage quota exceeded' }));
+        warn.mockRestore();
     });
 
     test('publisher TOC stays authoritative until heading scan is explicitly selected', async () => {
@@ -2791,6 +2795,8 @@ describe('EPUB file read/parse lifecycle', () => {
             .map(([value]) => value)
             .find(value => value.pendingTitle === 'Big');
         expect(write.pendingContent).toBeUndefined();
+        // The previous chapter's copy must not stay beside the new title.
+        expect(browser.storage.local.remove).toHaveBeenCalledWith('pendingContent');
         expect(browser.storage.local.set.mock.calls.every(([value]) =>
             JSON.stringify(value).length < hugeText.length)).toBe(true);
         const frame = document.getElementById('playerFrame');

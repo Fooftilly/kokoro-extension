@@ -45,7 +45,7 @@ let readerSnapshot = null;
 function boundReaderSessionId() {
     return new URLSearchParams(window.location.search).get('readerSessionId');
 }
-// EPUB/text publish true; PDF stays false until #198 entire-document support.
+// Availability comes from the document reader's chapter snapshot.
 let documentExportAvailable = false;
 let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
