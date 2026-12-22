@@ -95,97 +95,121 @@ function matchInitialism(input, offset) {
     return run;
 }
 
+// Each read* helper below tries one kind of token at scan.offset. On a match it
+// appends to scan.tokens, moves the offset past it and returns true.
+
+/** Whether the character at the offset has a boundary before it. */
+function startsToken(scan) {
+    return /[\s("“'—]/.test(scan.input[scan.offset - 1] || ' ');
+}
+
+function readInitialism(scan) {
+    if (/[a-z'-]/i.test(scan.input[scan.offset - 1] || ' ')) return false;
+    const run = matchInitialism(scan.input, scan.offset);
+    if (!run) return false;
+    for (const letter of run.split(/\s+/)) {
+        const name = LETTER_NAMES[letter[0]];
+        scan.tokens.push({ type: 'word', text: letter,
+            phones: letter.length > 1 ? withSuffixS(name) : name });
+    }
+    scan.offset += run.length;
+    return true;
+}
+
+/** "F B I 's": the dictionary entry for 's is the letter name, so add the sound. */
+function readDetachedPossessive(scan) {
+    const previous = scan.tokens[scan.tokens.length - 1];
+    if (!previous?.phones || !/^\s's(?!['a-z]|-[a-z])/i.test(
+        scan.input.slice(scan.offset - 1, scan.offset + 4))) return false;
+    previous.phones = withSuffixS(previous.phones);
+    scan.offset += 2;
+    return true;
+}
+
+/** "'em", "'til", and "rock 'n' roll", but not a quoted 'round'. */
+function readElidedWord(scan, dictionary) {
+    if (scan.input[scan.offset] !== "'" || !startsToken(scan)) return false;
+    WORD.lastIndex = scan.offset + 1;
+    const word = WORD.exec(scan.input)?.[0];
+    if (!word) return false;
+    const end = scan.offset + 1 + word.length;
+    const joined = /^'n'(?=\s)/i.test(scan.input.slice(scan.offset, scan.offset + 4));
+    const phones = dictionary.get("'" + word.toLowerCase());
+    if (!phones || (scan.input[end] === "'" && !joined)) return false;
+    scan.tokens.push({ type: 'word', text: "'" + word, phones });
+    scan.offset = joined ? end + 1 : end;
+    return true;
+}
+
+function readWord(scan, dictionary) {
+    WORD.lastIndex = scan.offset;
+    const word = WORD.exec(scan.input)?.[0];
+    if (!word) return false;
+    scan.offset += word.length;
+    const key = word.toLowerCase();
+    let phones = dictionary.get(key);
+    // A plural possessive ("students'"), unless the mark closes a quotation.
+    if (scan.input[scan.offset] === "'" && dictionary.has(key + "'") &&
+        !(scan.singleOpen && phones)) {
+        phones = dictionary.get(key + "'");
+        scan.offset++;
+    }
+    scan.tokens.push({ type: 'word', text: word, phones });
+    return true;
+}
+
+/**
+ * Kokoro has no single quotation mark, so a pair becomes “ ”. An unpaired one
+ * is an apostrophe and has no sound.
+ */
+function readSingleQuote(scan, opens) {
+    if (scan.singleOpen) {
+        if (opens) return;
+        scan.tokens.push({ type: 'close', text: '”' });
+        scan.singleOpen = false;
+    } else if (opens && /'(?![a-z])/i.test(scan.input.slice(scan.offset + 1))) {
+        scan.tokens.push({ type: 'open', text: '“' });
+        scan.singleOpen = true;
+    }
+}
+
+function readMark(scan) {
+    const character = scan.input[scan.offset];
+    const starts = startsToken(scan);
+    const opens = starts && /\S/.test(scan.input[scan.offset + 1] || ' ');
+    if (character === "'") {
+        readSingleQuote(scan, opens);
+    } else if (character === '"') {
+        // Spacing shows the direction; with a space on both sides, alternate.
+        scan.doubleOpen = starts && !opens ? !scan.doubleOpen : opens;
+        scan.tokens.push({ type: scan.doubleOpen ? 'open' : 'close', text: '"' });
+    } else if (CLOSING.includes(character)) {
+        scan.tokens.push({ type: 'close', text: character });
+    } else if (OPENING.includes(character)) {
+        scan.tokens.push({ type: 'open', text: character });
+    } else {
+        scan.tokens.push({ type: 'unsupported', offset: scan.offset });
+    }
+    scan.offset++;
+}
+
 /**
  * Split English text into pronounced words and punctuation. Words missing from
  * the dictionary have no `phones`; unsupported characters are reported as such,
  * so callers decide whether to fail or to continue.
  */
 function tokenizeEnglish(text, dictionary) {
-    const input = text.normalize('NFC').replace(/[‘’]/g, "'");
-    const tokens = [];
-    let offset = 0;
-    let singleOpen = false;
-    let doubleOpen = false;
-
-    while (offset < input.length) {
-        const character = input[offset];
-        if (/\s/u.test(character)) { offset++; continue; }
-        const before = input[offset - 1] || ' ';
-        const after = input[offset + 1] || ' ';
-        const startsToken = /[\s("“'—]/.test(before);
-
-        const initialism = /[a-z'-]/i.test(before) ? '' : matchInitialism(input, offset);
-        if (initialism) {
-            for (const letter of initialism.split(/\s+/)) {
-                const name = LETTER_NAMES[letter[0]];
-                tokens.push({ type: 'word', text: letter,
-                    phones: letter.length > 1 ? withSuffixS(name) : name });
-            }
-            offset += initialism.length;
-            continue;
-        }
-
-        const elided = character === "'";
-        WORD.lastIndex = elided ? offset + 1 : offset;
-        const word = WORD.exec(input)?.[0];
-        if (word && elided) {
-            const previous = tokens[tokens.length - 1];
-            const isolated = /\s/.test(before) && !/['a-z]/i.test(input[WORD.lastIndex] || ' ');
-            // "F B I 's": the dictionary entry for 's is the letter name.
-            if (word === 's' && isolated && previous?.phones) {
-                previous.phones = withSuffixS(previous.phones);
-                offset = WORD.lastIndex;
-                continue;
-            }
-            // "'em", "'til", and "rock 'n' roll", but not a quoted 'round'.
-            const joined = /^'n'(?=\s)/i.test(input.slice(offset, offset + 4));
-            const phones = startsToken && (joined || input[WORD.lastIndex] !== "'") &&
-                dictionary.get("'" + word.toLowerCase());
-            if (phones) {
-                tokens.push({ type: 'word', text: "'" + word, phones });
-                offset = WORD.lastIndex + (joined ? 1 : 0);
-                continue;
-            }
-        } else if (word) {
-            offset = WORD.lastIndex;
-            const key = word.toLowerCase();
-            let phones = dictionary.get(key);
-            // A plural possessive ("students'"), unless the mark closes a quotation.
-            if (input[offset] === "'" && dictionary.has(key + "'") && !(singleOpen && phones)) {
-                phones = dictionary.get(key + "'");
-                offset++;
-            }
-            tokens.push({ type: 'word', text: word, phones });
-            continue;
-        }
-
-        if (character === "'") {
-            // Kokoro has no single quotation mark, so a pair becomes “ ”.
-            // An unpaired one is an apostrophe and has no sound.
-            if (singleOpen && !(startsToken && /\S/.test(after))) {
-                tokens.push({ type: 'close', text: '”' });
-                singleOpen = false;
-            } else if (!singleOpen && startsToken && /\S/.test(after) &&
-                /'(?![a-z])/i.test(input.slice(offset + 1))) {
-                tokens.push({ type: 'open', text: '“' });
-                singleOpen = true;
-            }
-        } else if (character === '"') {
-            // Spacing shows the direction; otherwise alternate.
-            const opens = startsToken && /\S/.test(after);
-            const closes = !startsToken;
-            doubleOpen = opens === closes ? !doubleOpen : opens;
-            tokens.push({ type: doubleOpen ? 'open' : 'close', text: '"' });
-        } else if (CLOSING.includes(character)) {
-            tokens.push({ type: 'close', text: character });
-        } else if (OPENING.includes(character)) {
-            tokens.push({ type: 'open', text: character });
-        } else {
-            tokens.push({ type: 'unsupported', offset });
-        }
-        offset++;
+    const scan = {
+        input: text.normalize('NFC').replace(/[‘’]/g, "'"),
+        offset: 0, tokens: [], singleOpen: false, doubleOpen: false,
+    };
+    while (scan.offset < scan.input.length) {
+        if (/\s/u.test(scan.input[scan.offset])) { scan.offset++; continue; }
+        if (readInitialism(scan) || readDetachedPossessive(scan) ||
+            readElidedWord(scan, dictionary) || readWord(scan, dictionary)) continue;
+        readMark(scan);
     }
-    return tokens;
+    return scan.tokens;
 }
 
 /**
