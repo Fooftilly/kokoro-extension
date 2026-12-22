@@ -73,6 +73,14 @@ function protectPronunciations(text) {
     return Dict.protectMatches(text, rules);
 }
 
+/** A pronunciation rule can make text without Latin letters or digits readable. */
+function isSpeakable(text) {
+    const latin = /[a-zA-Z0-9]/;
+    if (latin.test(text)) return true;
+    const pronunciations = protectPronunciations(text);
+    return latin.test(pronunciations.restore(pronunciations.text));
+}
+
 export function processContent(blocks, segmenter) {
     const sentences = [];
     const renderData = [];
@@ -108,7 +116,7 @@ export function processContent(blocks, segmenter) {
             for (const seg of rawSegments) {
                 const segText = seg.segment;
                 if (!segText.trim()) continue;
-                if (!/[a-zA-Z0-9]/.test(segText)) continue;
+                if (!isSpeakable(segText)) continue;
 
                 if (mergedSegments.length > 0) {
                     const last = mergedSegments[mergedSegments.length - 1];
