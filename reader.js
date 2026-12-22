@@ -44,6 +44,7 @@ import {
     planBookmarkRemove,
     planBookmarkClear,
     prepareBookmarkForCurrentToc,
+    resolveBookmarkHeadingForBlock,
     resolveBookmarkJump,
     shouldAcceptReadingProgress,
 } from './reader-progress.js';
@@ -141,6 +142,8 @@ let progressSaveTimer = null;
 let progressSaveInFlight = 0;
 /** Validated resume target waiting on explicit Resume (never autoplays). */
 let pendingResumeTarget = null;
+/** Opening position while a saved record could not be matched; see keepsSavedProgress. */
+let unmatchedResumeStart = null;
 // Bound the legacy flat pending* payload, which shares the extension quota.
 const MAX_FLAT_PENDING_CONTENT_BYTES = 1_000_000;
 /** Full chapter blocks for fingerprinting (independent of continuous-reader truncation). */
@@ -348,6 +351,35 @@ async function flushProgressSave(write, record) {
     }
 }
 
+/**
+ * Offer Resume when the saved position still exists in this chapter. Otherwise
+ * keep the record, which may match again under the other heading-scan setting.
+ * @returns {boolean} whether the Resume banner is shown
+ */
+function offerSavedPosition(record, blocks, firstHref) {
+    const target = resolveResumeTarget({
+        record,
+        flatToc,
+        chapterFingerprint: fingerprintChapterBlocks(blocks),
+        chapterBlockCount: blocks.length,
+    });
+    if (!target.ok) {
+        unmatchedResumeStart = { requestId: chapterRequestId, blockIndex: 0 };
+        return false;
+    }
+    if (!shouldOfferResumeChoice(target, firstHref)) return false;
+    showResumeBanner(target);
+    return true;
+}
+
+/** The player reports its opening block before anything has been read. */
+function keepsSavedProgress(blockIndex) {
+    if (unmatchedResumeStart?.requestId === chapterRequestId &&
+        unmatchedResumeStart.blockIndex === blockIndex) return true;
+    unmatchedResumeStart = null;
+    return false;
+}
+
 function scheduleProgressSave(blockIndex) {
     // Overlay init emits progress at block 0 while the resume banner is up.
     // Persisting that would clobber the saved position before the user chooses.
@@ -356,6 +388,7 @@ function scheduleProgressSave(blockIndex) {
     if (!shouldPersistProgressUpdate({ resumeDecisionPending: Boolean(pendingResumeTarget) })) {
         return;
     }
+    if (keepsSavedProgress(blockIndex)) return;
     const meta = currentDocumentMeta;
     if (!meta?.documentId) return;
     const playbackBlocks = currentChapterBlocks;
@@ -683,13 +716,14 @@ async function offerResumeOrStart() {
         activateFirstPlayableChapter();
         return;
     }
-    const href = record.chapterHref || flatToc[0].href;
-    const item = flatToc.find((entry) => entry.href === href) || flatToc[0];
+    // The other heading-scan setting lists the same file under another href.
+    const saved = prepareBookmarkForCurrentToc(record, flatToc);
+    const item = saved.item || flatToc[0];
     const itemEl = [...chapterList.querySelectorAll('.playable-chapter')]
         .find((el) => el.dataset.href === item.href);
     // Load the saved chapter at index 0 (no autoplay). After blocks are ready,
     // validate fingerprint/range and offer Resume without unexpected audio.
-    activateChapter(item, itemEl || null, false, 0, { resumeCandidate: record });
+    activateChapter(item, itemEl || null, false, 0, { resumeCandidate: saved.record || record });
 }
 
 function resetPickerState() {
@@ -1151,18 +1185,7 @@ async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandid
         let suppressAutoplay = Boolean(resumeCandidate) ||
             Number.isInteger(forcedStartIndex) || Boolean(bookmarkJump);
         if (resumeCandidate && forcedStartIndex === 0 && !bookmarkJump) {
-            const target = resolveResumeTarget({
-                record: resumeCandidate,
-                flatToc,
-                chapterFingerprint: fingerprintChapterBlocks(source.blocks),
-                chapterBlockCount: source.blocks.length,
-            });
-            if (shouldOfferResumeChoice(target, flatToc[0]?.href)) {
-                showResumeBanner(target);
-                startIndex = 0;
-            } else if (!target.ok) {
-                void clearCurrentDocumentProgress();
-            }
+            offerSavedPosition(resumeCandidate, source.blocks, flatToc[0]?.href);
         }
         if (bookmarkJump) {
             const playback = applyBookmarkJumpPlayback(bookmarkJump, source.blocks);
@@ -1187,19 +1210,8 @@ function resolvePdfPagePlaybackStart(blocks, forcedStartIndex, resumeCandidate,
     let suppressAutoplay = Boolean(resumeCandidate) ||
         Number.isInteger(forcedStartIndex) || Boolean(bookmarkJump);
     if (resumeCandidate && forcedStartIndex === 0 && !bookmarkJump) {
-        const target = resolveResumeTarget({
-            record: resumeCandidate,
-            flatToc,
-            chapterFingerprint: fingerprintChapterBlocks(blocks),
-            chapterBlockCount: blocks.length,
-        });
-        if (shouldOfferResumeChoice(
-            target, pdfDocument?.firstTextHref || flatToc[0]?.href)) {
-            showResumeBanner(target);
-            startIndex = 0;
-        } else if (!target.ok) {
-            void clearCurrentDocumentProgress();
-        }
+        offerSavedPosition(
+            resumeCandidate, blocks, pdfDocument?.firstTextHref || flatToc[0]?.href);
     }
     if (bookmarkJump) {
         const playback = applyBookmarkJumpPlayback(bookmarkJump, blocks);
@@ -1794,18 +1806,9 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
     }
 
     if (options.resumeCandidate && !options.bookmarkJump) {
-        const target = resolveResumeTarget({
-            record: options.resumeCandidate,
-            flatToc,
-            chapterFingerprint: fingerprintChapterBlocks(mergedBlocks),
-            chapterBlockCount: mergedBlocks.length,
-        });
-        if (shouldOfferResumeChoice(target, flatToc[0]?.href)) {
-            showResumeBanner(target);
+        if (offerSavedPosition(options.resumeCandidate, mergedBlocks, flatToc[0]?.href)) {
             startIndex = 0;
             suppressAutoplay = true;
-        } else if (!target.ok) {
-            void clearCurrentDocumentProgress();
         }
     }
 
@@ -2004,7 +2007,13 @@ resumeReadingButton?.addEventListener('click', () => {
     const target = pendingResumeTarget;
     if (!target || !Number.isInteger(target.blockIndex)) return;
     const href = target.chapterHref;
-    const item = flatToc.find((entry) => entry.href === href);
+    // Select the heading that holds the saved block, not the first in its file.
+    const item = resolveBookmarkHeadingForBlock({
+        flatToc,
+        blocks: currentChapterCanonicalBlocks,
+        blockIndex: target.blockIndex,
+        fallbackItem: flatToc.find((entry) => entry.href === href),
+    });
     const itemEl = item && [...chapterList.querySelectorAll('.playable-chapter')]
         .find((el) => el.dataset.href === item.href);
     hideResumeBanner();
@@ -2093,6 +2102,18 @@ function updateActiveChapter(blockIndex) {
     }
 }
 
+/** Blocks at which a chapter list entry of this file starts, in order. */
+function chapterStartBlocks(blocks, sourceHref) {
+    const base = String(sourceHref || '').split('#')[0];
+    const starts = flatToc.flatMap(({ href }) => {
+        const [entryBase, fragment] = href.split('#');
+        if (entryBase !== base || !fragment) return [];
+        const id = decodedChapterId(fragment);
+        return blocks.findIndex(block => block.ids?.includes(id));
+    });
+    return [...new Set(starts)].filter(index => index > 0).sort((a, b) => a - b);
+}
+
 async function sendToPlayer(content, title, textPreview, startIndex, requestId, requestedBook,
     continuePlaying = false, sourceHref = null, options = {}) {
     const settings = await browser.storage.sync.get([
@@ -2138,6 +2159,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         pendingNormalizationOptions: settings.normalizationOptions,
         pendingCustomPronunciations: settings.customPronunciations,
         pendingStartIndex: startIndex,
+        pendingChapterStarts: requestedBook
+            ? chapterStartBlocks(chapterContent, sourceHref) : [],
         pendingAutoplay: options.suppressAutoplay
             ? false
             : (continuePlaying || settings.autoplayReader === true),

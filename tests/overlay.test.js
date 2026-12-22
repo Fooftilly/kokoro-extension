@@ -1632,6 +1632,18 @@ describe('overlay.js logic', () => {
         expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
     });
 
+    test('Current chapter export skips other chapters of the same file (#267)', async () => {
+        await withDocumentReaderOverlay(6, async () => {
+            const { AudioManager } = require('../audio-manager.js');
+            const manager = AudioManager.mock.results[0].value;
+            manager.getAudio.mockClear();
+            document.getElementById('exportScope').value = 'chapter';
+            document.getElementById('saveAudio').click();
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(manager.getAudio.mock.calls.map(([index]) => index)).toEqual([1]);
+        }, { pendingStartIndex: 1, pendingChapterStarts: [1] });
+    });
+
     test('Collapse posts SET_COLLAPSED without closing; expand toggles label', async () => {
         await new Promise(r => setTimeout(r, 100));
         const collapseBtn = document.getElementById('collapse');

@@ -6,6 +6,7 @@ const {
     EXPORT_SCOPE,
     EXPORT_LIMITS,
     listAvailableScopes,
+    currentChapterRange,
     resolveExportIndices,
     assertDocumentChapterPlan,
     flattenDocumentExportSentences,
@@ -179,6 +180,20 @@ describe('audio-export scopes and bounds (#197)', () => {
         expect(resolveExportIndices({
             scope: EXPORT_SCOPE.DOCUMENT, currentIndex: 0, sentenceCount: 2,
         })).toEqual([0, 1]);
+    });
+
+    test('chapter export covers only the chapter being read (#267)', () => {
+        const sentences = [0, 0, 1, 2, 2, 3, 5].map(blockIndex => ({ blockIndex }));
+        const chapterStarts = [2, 4];
+        const indices = currentIndex => resolveExportIndices({
+            scope: EXPORT_SCOPE.CHAPTER, currentIndex, sentenceCount: sentences.length,
+            chapterRange: currentChapterRange({ sentences, currentIndex, chapterStarts }),
+        });
+        expect(indices(1)).toEqual([0, 1, 2]);
+        expect(indices(4)).toEqual([3, 4, 5]);
+        expect(indices(6)).toEqual([6]);
+        expect(currentChapterRange({ sentences, currentIndex: 3, chapterStarts: [] }))
+            .toEqual({ start: 0, end: 7 });
     });
 
     test('assertDocumentChapterPlan enforces chapter caps and nonempty text', () => {

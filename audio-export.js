@@ -216,10 +216,36 @@ export function listAvailableScopes({
 }
 
 /**
- * @param {{ scope: string, currentIndex: number, sentenceCount: number }} opts
+ * Sentence range of the chapter being read. One EPUB file, and so one player
+ * document, can hold several chapters.
+ * @param {{
+ *   sentences: Array<{ blockIndex?: number }>,
+ *   currentIndex: number,
+ *   chapterStarts: number[],
+ * }} opts chapterStarts: ascending block indices, without the first block
+ * @returns {{ start: number, end: number }} end is exclusive
+ */
+export function currentChapterRange({ sentences, currentIndex, chapterStarts }) {
+    const currentBlock = sentences[currentIndex]?.blockIndex;
+    const firstBlock = chapterStarts.findLast(block => block <= currentBlock);
+    const nextBlock = chapterStarts.find(block => block > currentBlock);
+    const start = firstBlock === undefined ? 0
+        : sentences.findIndex(sentence => sentence.blockIndex >= firstBlock);
+    const end = nextBlock === undefined ? -1
+        : sentences.findIndex(sentence => sentence.blockIndex >= nextBlock);
+    return { start, end: end === -1 ? sentences.length : end };
+}
+
+/**
+ * @param {{
+ *   scope: string, currentIndex: number, sentenceCount: number,
+ *   chapterRange?: { start: number, end: number }|null,
+ * }} opts
  * @returns {number[]}
  */
-export function resolveExportIndices({ scope, currentIndex, sentenceCount }) {
+export function resolveExportIndices({
+    scope, currentIndex, sentenceCount, chapterRange = null,
+}) {
     if (!Number.isInteger(sentenceCount) || sentenceCount < 1) {
         throw new RangeError('Export requires at least one sentence');
     }
@@ -229,6 +255,10 @@ export function resolveExportIndices({ scope, currentIndex, sentenceCount }) {
     }
 
     if (scope === EXPORT_SCOPE.SENTENCE) return [currentIndex];
+    if (scope === EXPORT_SCOPE.CHAPTER && chapterRange) {
+        const { start, end } = chapterRange;
+        return Array.from({ length: end - start }, (_, i) => start + i);
+    }
     if (scope === EXPORT_SCOPE.CHAPTER || scope === EXPORT_SCOPE.ARTICLE ||
         scope === EXPORT_SCOPE.DOCUMENT) {
         // Document scope uses a pre-flattened multi-chapter sentence list.
@@ -845,6 +875,7 @@ async function downloadMergedWavExport({
 export async function runScopedAudioExport({
     scope,
     currentIndex,
+    chapterRange = null,
     sentences,
     backend,
     title,
@@ -862,6 +893,7 @@ export async function runScopedAudioExport({
     const indices = resolveExportIndices({
         scope,
         currentIndex,
+        chapterRange,
         sentenceCount: sentences.length,
     });
     assertExportBounds({ indices, sentences });
