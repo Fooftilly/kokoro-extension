@@ -1941,18 +1941,25 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
     const chapterItem = currentActiveItem;
     let nextChapter = requestedBook && settings.continuousReader === true
         ? adjacentChapter(chapterItem, 1) : null;
-    const currentBase = sourceHref?.split('#')[0];
+    const [currentBase, currentFragment] = (sourceHref || '').split('#');
+    const anchorIndex = (fragment) => {
+        const id = decodedChapterId(fragment);
+        return content.findIndex(b => b.ids?.includes(id));
+    };
+    let passedAnchor = currentFragment ? anchorIndex(currentFragment) : 0;
     while (currentBase && nextChapter) {
         const [nextBase, nextFragment] = nextChapter.href.split('#');
         if (currentBase !== nextBase || !nextFragment) break;
-        const boundaryId = decodedChapterId(nextFragment);
-        const boundary = content.findIndex(b => b.ids?.includes(boundaryId));
+        const boundary = anchorIndex(nextFragment);
         if (boundary > startIndex) {
             chapterContent = content.slice(0, boundary);
             break;
         }
-        // An anchor at or before the starting block is already part of this
-        // playback, so continuing to it would read the same text again.
+        // The book deliberately returns to an earlier part of this file.
+        if (boundary !== -1 && boundary < passedAnchor) break;
+        // A missing anchor, or one already passed by the starting block, would
+        // only read the same text again.
+        passedAnchor = Math.max(passedAnchor, boundary);
         nextChapter = adjacentChapter(nextChapter, 1);
     }
     if (requestedBook) currentChapterBlocks = chapterContent;

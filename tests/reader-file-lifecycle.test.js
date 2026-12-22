@@ -609,6 +609,32 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(titles).toEqual(['Part', 'Chapter two']);
     });
 
+    test('continuous reading keeps a later return to an earlier anchor in the same file', async () => {
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'mediapipe', continuousReader: true,
+        });
+        const source = createMockBook('Return');
+        source.navigation.toc = [
+            { href: 'start.xhtml#one', label: 'One' },
+            { href: 'start.xhtml#two', label: 'Two' },
+            { href: 'start.xhtml#one', label: 'One again' },
+            { href: 'next.xhtml', label: 'Last' },
+        ];
+        source.sections[0].load.mockImplementation(async () => new DOMParser().parseFromString(
+            '<body><h2 id="one">One.</h2><h2 id="two">Two.</h2></body>', 'text/html'));
+        books.push(source);
+        selectFile('return.epub').succeed();
+        await expectChapterTitle('One');
+        for (const next of ['Two', 'One again', 'Last']) {
+            window.dispatchEvent(new MessageEvent('message', {
+                data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: acknowledgeCurrentChapter() },
+                source: document.getElementById('playerFrame').contentWindow,
+                origin: window.location.origin,
+            }));
+            await expectChapterTitle(next);
+        }
+    });
+
     test('late progress from the previous chapter cannot change what a loading chapter plays', async () => {
         const settings = { ttsBackend: 'mediapipe', continuousReader: true };
         browser.storage.sync.get.mockResolvedValue(settings);
