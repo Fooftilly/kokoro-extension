@@ -66,6 +66,23 @@ export function formatInitialismWithSuffix(acronym, suffix) {
     return `${spaced} ${cleanSuffix}`;
 }
 
+/** Scripts written without spaces between words. */
+const UNSPACED_SCRIPT_CHARS =
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
+
+/**
+ * Word count for the short-sentence merge heuristics. Unspaced scripts are
+ * estimated at two characters per word; otherwise a whole paragraph of them
+ * would count as a few words and collapse into one sentence.
+ */
+function countWords(text) {
+    return text.trim().split(/\s+/).reduce((total, word) => {
+        if (!/[\p{L}\p{N}]/u.test(word)) return total;
+        const unspaced = (word.match(UNSPACED_SCRIPT_CHARS) || []).length;
+        return total + Math.max(1, Math.ceil(unspaced / 2));
+    }, 0);
+}
+
 export function processContent(blocks, segmenter) {
     const sentences = [];
     const renderData = [];
@@ -101,7 +118,7 @@ export function processContent(blocks, segmenter) {
             for (const seg of rawSegments) {
                 const segText = seg.segment;
                 if (!segText.trim()) continue;
-                if (!/[a-zA-Z0-9]/.test(segText)) continue;
+                if (!/[\p{L}\p{N}]/u.test(segText)) continue;
 
                 if (mergedSegments.length > 0) {
                     const last = mergedSegments[mergedSegments.length - 1];
@@ -112,8 +129,8 @@ export function processContent(blocks, segmenter) {
                     const endsWithStrictDot = lastText.endsWith('.');
                     const isInitial = /(?:^|[\s\.])[A-Z]\.$/.test(trimmedLast);
 
-                    const lastWordCount = trimmedLast.split(/\s+/).filter(w => /[a-zA-Z0-9]/.test(w)).length;
-                    const currWordCount = segText.trim().split(/\s+/).filter(w => /[a-zA-Z0-9]/.test(w)).length;
+                    const lastWordCount = countWords(trimmedLast);
+                    const currWordCount = countWords(segText);
 
                     // Merging if either side is tiny (1-2 words) AND both are relatively short
                     const isTiny = lastWordCount <= 2 || currWordCount <= 2;
@@ -122,7 +139,7 @@ export function processContent(blocks, segmenter) {
                     // Merging if either side is short (3 words) and not ending in hard punctuation
                     const isShort = lastWordCount < 4 || currWordCount < 4;
 
-                    const endsWithPunctuation = /[.!?]['"\u201D\u2019]?\s*$/.test(lastText);
+                    const endsWithPunctuation = /[.!?。！？।]['"\u201D\u2019」』]?\s*$/.test(lastText);
 
                     const startsWithQuote = /^['"\u201D\u2019\u2018\u201C\u02BC]/.test(segText.trim());
                     const startsWithLower = /^[a-z]/.test(segText.trim());
@@ -152,13 +169,17 @@ export function processContent(blocks, segmenter) {
 
                     if (isAbbrev || endsWithStrictDot || isInitial || shouldMergeShort || startsWithQuote || startsWithLower || isIntroQuote || isUnbalancedDouble || isUnbalancedParens || startsWithParen) {
                         last.text += segText;
+                        last.end = seg.index + segText.length;
                         continue;
                     }
                 }
 
                 mergedSegments.push({
                     text: segText,
-                    index: seg.index
+                    index: seg.index,
+                    // Source end, not index + text length: a skipped segment
+                    // can sit between two merged ones.
+                    end: seg.index + segText.length
                 });
             }
 
@@ -166,7 +187,7 @@ export function processContent(blocks, segmenter) {
 
             for (const seg of mergedSegments) {
                 const segText = seg.text;
-                const range = findRange(tempDiv, seg.index, seg.index + segText.length);
+                const range = findRange(tempDiv, seg.index, seg.end);
                 let htmlFragment = segText;
 
                 if (range) {
@@ -187,7 +208,9 @@ export function processContent(blocks, segmenter) {
                 // --- Specialized Normalization ---
 
                 // -1. Remove Footnote Artifacts
-                spokenText = spokenText.replace(/#[\w-]{2,}/g, '');
+                // Anchors start with a letter; "#123" is a number and "C#-based" is a word.
+                spokenText = spokenText.replace(/#[A-Za-z_][\w-]+/g, '');
+                spokenText = spokenText.replace(/(^|[\s(])#(\d+)\b/g, '$1number $2');
                 // Remove hidden/invisible characters that often break regexes (BOM, ZWS, etc.)
                 spokenText = spokenText.replace(/[\ufeff\u200b\u200c\u200d\u200e\u200f]/g, '');
 
@@ -363,13 +386,14 @@ export function processContent(blocks, segmenter) {
                     "00": "hundreds"
                 };
 
-                // Handle 2-digit decades optionally preceded by an apostrophe
-                spokenText = spokenText.replace(/\b(?:'|’|‘|02BC)?(\d0)\s*s\b/g, (match, d) => {
+                // Handle 2-digit decades optionally preceded by an apostrophe.
+                // The "s" must be attached: "30 s" is a duration.
+                spokenText = spokenText.replace(/(?<![\w.,])['’‘\u02BC]?(\d0)s\b/g, (match, d) => {
                     return decadeMap[d] ? decadeMap[d] : match;
                 });
 
                 // Handle 4-digit decades
-                spokenText = spokenText.replace(/\b(\d{2})(\d0)\s*s\b/g, (match, prefix, d) => {
+                spokenText = spokenText.replace(/\b(\d{2})(\d0)s\b/g, (match, prefix, d) => {
                     if (prefix === '20' && d === '00') return 'two thousands';
                     const period = decadeMap[d];
                     if (!period) return match;
@@ -440,6 +464,21 @@ export function processContent(blocks, segmenter) {
                     }
 
                     return `the ${ordinal} of ${fullMonth}, ${year}`;
+                });
+
+                // Numeric Date: MM/DD/YYYY or MM-DD-YYYY (US)
+                // Like the ISO form above, must run before the range rule consumes "12-25".
+                spokenText = spokenText.replace(/(?<!\d[\/\-])\b(0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])[\/\-](\d{4})\b/g, (match, mStr, dStr, year) => {
+                    const m = parseInt(mStr, 10);
+                    const d = parseInt(dStr, 10);
+                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
+                });
+
+                // Numeric Date: DD.MM.YYYY (Euro)
+                spokenText = spokenText.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{4})\b/g, (match, dStr, mStr, year) => {
+                    const m = parseInt(mStr, 10);
+                    const d = parseInt(dStr, 10);
+                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
                 });
 
                 // Year Pronunciation: 1805 -> eighteen o five
@@ -599,20 +638,6 @@ export function processContent(blocks, segmenter) {
                     (match, acronym, suffix) => formatInitialismWithSuffix(acronym, suffix)
                 );
 
-                // Numeric Date: MM/DD/YYYY or MM-DD-YYYY (US)
-                spokenText = spokenText.replace(/\b(0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])[\/\-](\d{4})\b/g, (match, mStr, dStr, year) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
-                });
-
-                // Numeric Date: DD.MM.YYYY (Euro)
-                spokenText = spokenText.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{4})\b/g, (match, dStr, mStr, year) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
-                });
-
                 // Numeric Month Day: MM/DD
                 // We use a boundary check to avoid catching simple fractions like 1/2 or versions like 1.2
                 // We typically expect this in context or at least formatted with leading zeros or in a way that suggests a date.
@@ -684,7 +709,7 @@ export function processContent(blocks, segmenter) {
                     return `the ${numberToOrdinal(d)} of ${fullMonth}`;
                 });
 
-                spokenText = spokenText.replace(/([a-zA-Z0-9\.]+)\-([a-zA-Z0-9\.]+)/g, '$1 $2');
+                spokenText = spokenText.replace(/([a-zA-Z0-9.])-(?=[a-zA-Z0-9.])/g, '$1 ');
                 spokenText = spokenText.replace(/\b(\d)000\b/g, '$1 thousand');
                 spokenText = spokenText.replace(/\b(\d{2})00\b/g, '$1 hundred');
 
@@ -696,7 +721,8 @@ export function processContent(blocks, segmenter) {
                     { regex: /\bet\s+al\./gi, replacement: "and others" },
                     { regex: /\bibid\./gi, replacement: "ibidem" },
                     { regex: /\bfl\./gi, replacement: "flourished" },
-                    { regex: /\bvs\.?/gi, replacement: "versus" },
+                    // Not the software names "VS"/"VSCode", nor "Vs" from a spelled plural ("T Vs").
+                    { regex: /\bvs\b\.?|(?<!\b[A-Z] )\bVs\b\.?|\bVS\./g, replacement: "versus" },
                     { regex: /\bv\./g, replacement: "versus" }, // Lowercase v. only, avoids "John V. Smith"
                     { regex: /\betc\./gi, replacement: "et cetera" },
                     { regex: /\bapprox\./gi, replacement: "approximately" },
@@ -704,8 +730,8 @@ export function processContent(blocks, segmenter) {
                     { regex: /\bch\./gi, replacement: "Chapter" },
                     { regex: /\bfig\./gi, replacement: "Figure" },
                     { regex: /\beq\./gi, replacement: "Equation" },
-                    { regex: /\bJr\.?/gi, replacement: "Junior" },
-                    { regex: /\bSr\.?/gi, replacement: "Senior" },
+                    { regex: /\bJr\b\.?/g, replacement: "Junior" },
+                    { regex: /\bSr\b\.?/g, replacement: "Senior" },
                     { regex: /\bc\./g, replacement: "circa" },
                     { regex: /\bca\./gi, replacement: "circa" },
                     { regex: /\bd\./g, replacement: "died" },
@@ -728,10 +754,8 @@ export function processContent(blocks, segmenter) {
                     "Wed": "Wednesday", "Thu": "Thursday", "Thurs": "Thursday",
                     "Fri": "Friday", "Sat": "Saturday"
                 };
-                spokenText = spokenText.replace(/\b(Sun|Mon|Tues?|Wed|Thurs?|Fri|Sat)\./gi, (match, d1) => {
-                    const key = d1.charAt(0).toUpperCase() + d1.slice(1).toLowerCase();
-                    return dayMap[key] ? dayMap[key] : match;
-                });
+                // Capitalised only, and not "the Sun.": "sun.", "sat." and "wed." are ordinary words.
+                spokenText = spokenText.replace(/(?<!\b[Tt]he )\b(Sun|Mon|Tues?|Wed|Thurs?|Fri|Sat)\./g, (match, d1) => dayMap[d1]);
 
 
                 spokenText = spokenText.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\./gi, (match, m1) => {
@@ -799,11 +823,9 @@ export function processContent(blocks, segmenter) {
                     // Avoid years (1800-2099) and followed by Capitalized words (likely Location/Entity)
                     if (isYear || startsWithUpper) return match;
 
-                    // Avoid if followed by common determiners/prepositions (likely word "in")
-                    // Use a word boundary \b to ensure we match whole words
-                    if (/^\s+(?:the|a|an|my|your|his|her|its|our|their|this|that|these|those|some|any|each|every|both|either|neither|no|which|what|whose|all|some|any)\b/i.test(fullText.substring(offset + match.length, offset + match.length + 20))) {
-                        return match;
-                    }
+                    // Without a dot, "in" is a preposition ("1 in 10", "5 in total")
+                    // unless the measurement ends there or a dimension follows.
+                    if (following && !/^(?:[.,;:!?)\]×–-]|(?:x|by)\b)/.test(following)) return match;
 
                     return `${num} inches`;
                 });
@@ -871,6 +893,12 @@ export function processContent(blocks, segmenter) {
                     }
                 }
 
+                // --- Transliteration (after specialized normalization, to preserve symbols like μ, °) ---
+                // Before phonetic expansion, so Cyrillic "Живот" and Latin "Život" are spoken alike.
+                if (window.transliterate) {
+                    spokenText = window.transliterate(spokenText);
+                }
+
                 // --- Phonetic expansion for Multilingual Latin text ---
                 // Ensures special characters are pronounced closer to their native sounds by the TTS model
                 spokenText = spokenText
@@ -898,11 +926,6 @@ export function processContent(blocks, segmenter) {
                     .replace(/å/g, 'aa').replace(/Å/g, 'Aa')
                     .replace(/æ/g, 'ae').replace(/Æ/g, 'Ae');
 
-                // --- Transliteration (Last to preserve symbols like μ, °, etc during specialized normalization) ---
-                if (window.transliterate) {
-                    spokenText = window.transliterate(spokenText);
-                }
-
                 // Final cleanup: collapse multiple spaces and trim
                 spokenText = spokenText.replace(/\s+/g, ' ').trim();
 
@@ -911,7 +934,7 @@ export function processContent(blocks, segmenter) {
                     text: spokenText,
                     // Scroll matching must use source-page wording, not TTS
                     // normalization (e.g. "5 kg" -> "five kilograms").
-                    sourceText: segText.trim(),
+                    sourceText: plainText.slice(seg.index, seg.end).trim(),
                     sourceBlockText: plainText.trim(),
                     html: htmlFragment,
                     blockIndex: blockIndex
