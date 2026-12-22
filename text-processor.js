@@ -66,6 +66,13 @@ export function formatInitialismWithSuffix(acronym, suffix) {
     return `${spaced} ${cleanSuffix}`;
 }
 
+function protectPronunciations(text) {
+    const Dict = globalThis.KokoroPronunciationDictionary;
+    if (!Dict) return { text, restore: (value) => value };
+    const { rules } = Dict.normalizeStored(window.kokoroCustomPronunciations);
+    return Dict.protectMatches(text, rules);
+}
+
 export function processContent(blocks, segmenter) {
     const sentences = [];
     const renderData = [];
@@ -176,7 +183,10 @@ export function processContent(blocks, segmenter) {
                     htmlFragment = span.innerHTML;
                 }
 
-                let spokenText = segText;
+                // Match user pronunciation rules (#200) against the original wording,
+                // as the popup preview does, before normalization rewrites it.
+                const pronunciations = protectPronunciations(segText);
+                let spokenText = pronunciations.text;
 
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
@@ -843,31 +853,8 @@ export function processContent(blocks, segmenter) {
 
 
 
-                // --- User pronunciation dictionary (#200) ---
-                // Apply enabled rules with safe word-boundary matching. Prefer the
-                // shared helper; fall back to the legacy flat map only if unloaded.
-                try {
-                    const Dict = globalThis.KokoroPronunciationDictionary;
-                    const stored = window.kokoroCustomPronunciations || {};
-                    if (Dict && typeof Dict.normalizeStored === 'function' &&
-                        typeof Dict.applyRules === 'function') {
-                        const { rules } = Dict.normalizeStored(stored);
-                        spokenText = Dict.applyRules(spokenText, rules);
-                    } else if (stored && typeof stored === 'object' && !Array.isArray(stored.rules)) {
-                        // Legacy map path (tests / older builds without the helper).
-                        for (const [topic, phonetic] of Object.entries(stored)) {
-                            if (typeof topic !== 'string' || typeof phonetic !== 'string') continue;
-                            if (topic.length < 1) continue;
-                            const escapedTopic = topic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                            const regex = new RegExp(
-                                `(^|[^a-zA-Z0-9\\u00C0-\\u017F])${escapedTopic}([^a-zA-Z0-9\\u00C0-\\u017F]|$)`,
-                                'gi');
-                            spokenText = spokenText.replace(regex, `$1${phonetic}$2`);
-                        }
-                    }
-                } catch (e) {
-                    console.warn('Custom pronunciation application failed', e);
-                }
+                // --- User pronunciation dictionary (#200): put the replacements in ---
+                spokenText = pronunciations.restore(spokenText);
 
                 // --- Phonetic expansion for Multilingual Latin text ---
                 // Ensures special characters are pronounced closer to their native sounds by the TTS model

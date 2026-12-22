@@ -80,6 +80,7 @@ function installDefaultPopupGlobals({
         },
         runtime: {
             getManifest: jest.fn(() => ({ version: manifestVersion })),
+            sendMessage: jest.fn(async () => ({ success: true })),
         },
         tabs: {
             create: jest.fn(),

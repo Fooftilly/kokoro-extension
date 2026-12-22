@@ -1463,9 +1463,10 @@ async function testPronunciationWithActiveBackend() {
             pendingCustomPronunciations: PronunciationDict.serializeForStorage(pronunciationRules),
             pendingAutoplay: true,
         });
-        try {
-            await browser.tabs.sendMessage(tab.id, { action: 'SHOW_PLAYER', mode: 'popup' });
-        } catch (err) {
+        const opened = await browser.runtime.sendMessage({
+            action: 'SHOW_PLAYER_IN_TAB', tabId: tab.id,
+        });
+        if (!opened?.success) {
             showStatus('Could not open the player on this tab (try a normal http(s) page). ' +
                 'Rewritten preview is shown above. ' +
                 PronunciationDict.backendSupportNote(backend));

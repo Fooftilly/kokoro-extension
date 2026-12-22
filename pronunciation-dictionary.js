@@ -203,6 +203,37 @@
      * Replacements are copied as-is and are not scanned again (no loops).
      */
     function applyRules(text, rules) {
+        return replaceMatches(text, rules, (rule) => rule.replacement);
+    }
+
+    /**
+     * Swap each match for one private-use character, so that text normalization
+     * can run without changing either the match or its replacement.
+     * `restore` then puts the replacements in.
+     * @returns {{ text: string, restore: (text: string) => string }}
+     */
+    function protectMatches(text, rules) {
+        const PRIVATE_USE = /[\uE000-\uF8FF]/g;
+        const source = typeof text === 'string' ? text : '';
+        // Private-use characters already in the text could be taken for ours.
+        if (source.search(PRIVATE_USE) !== -1) {
+            return { text: applyRules(source, rules), restore: (value) => value };
+        }
+        const replacements = [];
+        const protectedText = replaceMatches(source, rules, (rule) => {
+            const code = 0xE000 + replacements.length;
+            if (code > 0xF8FF) return rule.replacement;
+            replacements.push(rule.replacement);
+            return String.fromCharCode(code);
+        });
+        return {
+            text: protectedText,
+            restore: (value) => value.replace(PRIVATE_USE, (char) =>
+                replacements[char.charCodeAt(0) - 0xE000] ?? char),
+        };
+    }
+
+    function replaceMatches(text, rules, replacementFor) {
         if (typeof text !== 'string' || !text) return text || '';
         const enabled = (Array.isArray(rules) ? rules : [])
             .filter((r) => r && r.enabled && isNonEmptyString(r.match) && isNonEmptyString(r.replacement))
@@ -223,7 +254,7 @@
                 break; // already longest-first
             }
             if (hit) {
-                out += hit.replacement;
+                out += replacementFor(hit);
                 i += hit.match.length;
             } else {
                 out += text[i];
@@ -349,6 +380,7 @@
         upsertRule,
         removeRule,
         applyRules,
+        protectMatches,
         buildTestSample,
         exportJson,
         importJson,

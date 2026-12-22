@@ -98,8 +98,8 @@ describe('popup pronunciation dictionary (#200)', () => {
         expect(pending.pendingCustomPronunciations.rules.map((r) => r.match)).toEqual(['Hegel']);
         expect(pending.pendingTtsBackend).toBe('fastapi');
         expect(pending.pendingTitle).toMatch(/Pronunciation test/i);
-        expect(browser.tabs.sendMessage).toHaveBeenCalledWith(
-            1, { action: 'SHOW_PLAYER', mode: 'popup' });
+        expect(browser.runtime.sendMessage).toHaveBeenCalledWith(
+            { action: 'SHOW_PLAYER_IN_TAB', tabId: 1 });
         expect(document.getElementById('pronunciationTestStatus').textContent)
             .toMatch(/Player opened|ONNX|FastAPI|MediaPipe/i);
     });

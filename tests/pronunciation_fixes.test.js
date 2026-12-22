@@ -143,6 +143,18 @@ describe('Pronunciation and Math Fixes', () => {
         expect(runProcessor('Write sql queries')).toContain('sql');
     });
 
+    test.each([
+        ['GPT-4o', 'gee pee tee four oh', 'Ask GPT-4o now.', 'Ask gee pee tee four oh now.'],
+        ['CO2', 'see oh two', 'Less CO2 is better.', 'Less see oh two is better.'],
+        // The replacement itself is not normalized either.
+        ['Foo', 'CO2', 'Measure Foo daily.', 'Measure CO2 daily.'],
+    ])('rule for %s matches the original wording, as in the preview', (match, replacement, text, spoken) => {
+        window.kokoroCustomPronunciations = { version: 1, rules: [{ match, replacement }] };
+        expect(runProcessor(text)).toBe(spoken);
+        expect(globalThis.KokoroPronunciationDictionary.buildTestSample(
+            text, [{ match, replacement, enabled: true }])).toBe(spoken);
+    });
+
     test('Multilingual Phonetic Expansion', () => {
         // German
         expect(runProcessor('Übermäßig')).toMatch(/Uebermaessig/i); // Ue + ss
