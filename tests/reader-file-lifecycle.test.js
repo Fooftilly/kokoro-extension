@@ -609,6 +609,122 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(titles).toEqual(['Part', 'Chapter two']);
     });
 
+    test('late progress from the previous chapter cannot change what a loading chapter plays', async () => {
+        const settings = { ttsBackend: 'mediapipe', continuousReader: true };
+        browser.storage.sync.get.mockResolvedValue(settings);
+        const source = createMockBook('Late');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'First' },
+            { href: 'start.xhtml#two', label: 'Second' },
+            { href: 'start.xhtml#three', label: 'Third' },
+            { href: 'next.xhtml', label: 'Last' },
+        ];
+        source.sections[0].load.mockImplementation(async () => new DOMParser().parseFromString(
+            '<body><p>One.</p><h2 id="two">Two.</h2><h2 id="three">Three.</h2></body>', 'text/html'));
+        books.push(source);
+        selectFile('late.epub').succeed();
+        await expectChapterTitle('First');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        entries[2].click();
+        await expectChapterTitle('Third');
+        const oldRevision = acknowledgeCurrentChapter();
+
+        // Hold the settings read, so that "Second" is still loading.
+        let release;
+        browser.storage.sync.get.mockClear();
+        browser.storage.sync.get.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+        entries[1].click();
+        for (let i = 0; i < 30 && !browser.storage.sync.get.mock.calls.length; i++) await tick();
+        expect(browser.storage.sync.get).toHaveBeenCalled();
+        emitReadingProgress(2, { revision: oldRevision });
+        release(settings);
+        await expectChapterTitle('Second');
+        const published = browser.storage.local.set.mock.calls.map(([value]) => value)
+            .filter((value) => value.pendingTitle).at(-1);
+        expect(published.pendingContent.map((block) => block.content)).toEqual(['One.', 'Two.']);
+        expect(entries[1].getAttribute('aria-current')).toBe('true');
+    });
+
+    // Progress and bookmarks go to a store that outlives the open document.
+    function useLiveLocalStorage() {
+        const store = {};
+        browser.storage.local.set.mockImplementation(async (value) => { Object.assign(store, value); });
+        browser.storage.local.get.mockImplementation(async () => ({ ...store }));
+        return store;
+    }
+
+    function repriseBook() {
+        const source = createMockBook('Reprise');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Opening' },
+            { href: 'next.xhtml', label: 'Middle' },
+            { href: 'start.xhtml', label: 'Reprise' },
+        ];
+        source.sections[0].load.mockImplementation(async () => new DOMParser().parseFromString(
+            '<body><p>First line.</p><p>Second line.</p></body>', 'text/html'));
+        return source;
+    }
+
+    const selectedEntry = () => [...document.querySelectorAll('.playable-chapter')]
+        .findIndex((entry) => entry.getAttribute('aria-current') === 'true');
+
+    test('bookmarks on a chapter listed twice return to the entry they were made on', async () => {
+        useLiveLocalStorage();
+        books.push(repriseBook());
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Opening');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        const bookmark = async (count) => {
+            acknowledgeCurrentChapter();
+            emitReadingProgress(1);
+            document.getElementById('addBookmark').click();
+            const items = () => document.querySelectorAll('#bookmarkList li');
+            for (let i = 0; i < 30 && items().length !== count; i++) await tick();
+            expect(items()).toHaveLength(count);
+        };
+        await bookmark(1);
+        entries[2].click();
+        await expectChapterTitle('Reprise');
+        // The same position under the other entry is a separate bookmark.
+        await bookmark(2);
+
+        entries[1].click();
+        await expectChapterTitle('Middle');
+        const open = (label) => [...document.querySelectorAll('#bookmarkList button')]
+            .find((button) => button.textContent.includes(label)).click();
+        open('Reprise');
+        await expectChapterTitle('Reprise');
+        expect(selectedEntry()).toBe(2);
+        expect(document.getElementById('nextChapter').disabled).toBe(true);
+        open('Opening');
+        await expectChapterTitle('Opening');
+        expect(selectedEntry()).toBe(0);
+        expect(document.getElementById('nextChapter').disabled).toBe(false);
+    });
+
+    test('resume on a chapter listed twice returns to the entry that was playing', async () => {
+        const store = useLiveLocalStorage();
+        books.push(repriseBook(), repriseBook());
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Opening');
+        document.querySelectorAll('.playable-chapter')[2].click();
+        await expectChapterTitle('Reprise');
+        acknowledgeCurrentChapter();
+        emitReadingProgress(1);
+        const saved = () => Object.keys(store).some((key) => key.startsWith('readerProgress:'));
+        for (let i = 0; i < 60 && !saved(); i++) await new Promise((r) => setTimeout(r, 20));
+        expect(saved()).toBe(true);
+
+        selectFile('reprise.epub').succeed();
+        const banner = document.getElementById('resumeBanner');
+        for (let i = 0; i < 30 && banner.hidden; i++) await tick();
+        expect(document.getElementById('resumeBannerText').textContent).toContain('"Reprise"');
+        document.getElementById('resumeReading').click();
+        for (let i = 0; i < 30 && store.pendingStartIndex !== 1; i++) await tick();
+        expect(store.pendingTitle).toBe('Reprise');
+        expect(selectedEntry()).toBe(2);
+    });
+
     test('Close, Cancel and explicit Play re-enable continuous handoff without changing documents', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,

@@ -64,12 +64,56 @@ export function fingerprintChapterBlocks(blocks) {
     return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 }
 
+/**
+ * A book can list one target in several places, such as a chapter that returns
+ * later. Adjacent entries with the same href count as one place.
+ */
+function tocPlaces(flatToc, href) {
+    const toc = Array.isArray(flatToc) ? flatToc : [];
+    return toc.filter((entry, index) =>
+        entry?.href === href && toc[index - 1]?.href !== href);
+}
+
+/** Which place of its href a TOC entry belongs to, counted from 0. */
+export function tocOccurrence(flatToc, item) {
+    const index = Array.isArray(flatToc) ? flatToc.indexOf(item) : -1;
+    if (index < 0) return 0;
+    return tocPlaces(flatToc.slice(0, index + 1), item.href).length - 1;
+}
+
+/** Entry for a saved href and place; the first place when that one is gone. */
+export function findTocOccurrence(flatToc, href, occurrence = 0) {
+    const places = tocPlaces(flatToc, href);
+    return places[occurrence] || places[0] || null;
+}
+
+/** Entries around `item` that belong to the same file without a break. */
+export function adjacentSameFileEntries(flatToc, item) {
+    const toc = Array.isArray(flatToc) ? flatToc : [];
+    const index = toc.indexOf(item);
+    if (index < 0) return [];
+    const base = bookmarkSpinePath(item.href);
+    const sameFile = (entry) => bookmarkSpinePath(entry?.href) === base;
+    let start = index;
+    let end = index + 1;
+    while (start > 0 && sameFile(toc[start - 1])) start--;
+    while (end < toc.length && sameFile(toc[end])) end++;
+    return toc.slice(start, end);
+}
+
+/** Stored only for a repeated place, so other records keep their old shape. */
+function occurrenceField(occurrence) {
+    return Number.isInteger(occurrence) && occurrence > 0
+        ? { chapterOccurrence: occurrence } : {};
+}
+
 export function buildProgressRecord({
     documentId,
     name,
     size,
     format,
     chapterHref,
+    chapterOccurrence,
     blockIndex,
     chapterFingerprint,
     revision,
@@ -93,6 +137,7 @@ export function buildProgressRecord({
         size: Number.isFinite(size) ? Number(size) : 0,
         format: String(format || ''),
         chapterHref: chapterHref == null ? null : String(chapterHref),
+        ...occurrenceField(chapterOccurrence),
         blockIndex: index,
         chapterFingerprint: String(chapterFingerprint || ''),
         revision: rev,
@@ -132,7 +177,7 @@ export function resolveResumeTarget({
     const toc = Array.isArray(flatToc) ? flatToc : [];
     const match = href == null
         ? (toc.length === 1 ? toc[0] : null)
-        : toc.find((item) => item?.href === href);
+        : findTocOccurrence(toc, href, record.chapterOccurrence);
     if (!match) {
         return { ok: false, reason: 'chapter-missing' };
     }
@@ -148,6 +193,7 @@ export function resolveResumeTarget({
     return {
         ok: true,
         chapterHref: match.href ?? href,
+        ...occurrenceField(tocOccurrence(toc, match)),
         blockIndex: index,
         label: match.label || 'Chapter',
     };
@@ -400,6 +446,7 @@ export function buildBookmarkRecord({
     documentId,
     label,
     chapterHref,
+    chapterOccurrence,
     blockIndex,
     chapterFingerprint,
     createdAt,
@@ -421,6 +468,7 @@ export function buildBookmarkRecord({
         documentId: docId,
         label: String(label || 'Bookmark').slice(0, 120),
         chapterHref: chapterHref == null ? null : String(chapterHref),
+        ...occurrenceField(chapterOccurrence),
         blockIndex: index,
         chapterFingerprint: String(chapterFingerprint || ''),
         createdAt: Number(createdAt) || Date.now(),
@@ -447,7 +495,8 @@ export function isSameBookmarkPosition(a, b) {
     if (!a || !b) return false;
     return a.blockIndex === b.blockIndex &&
         a.chapterFingerprint === b.chapterFingerprint &&
-        bookmarkSpinePath(a.chapterHref) === bookmarkSpinePath(b.chapterHref);
+        bookmarkSpinePath(a.chapterHref) === bookmarkSpinePath(b.chapterHref) &&
+        (a.chapterOccurrence || 0) === (b.chapterOccurrence || 0);
 }
 
 /** Add or replace a same-position bookmark; newest first; bounded. */
@@ -487,11 +536,11 @@ export function resolveBookmarkTarget(args) {
  * chapter list mode changed (heading scan vs publisher TOC), fall back to the
  * same spine path without the fragment.
  */
-export function findBookmarkTocItem(flatToc, chapterHref) {
+export function findBookmarkTocItem(flatToc, chapterHref, occurrence = 0) {
     const toc = Array.isArray(flatToc) ? flatToc : [];
     if (!toc.length) return null;
     if (chapterHref == null) return toc[0];
-    const exact = toc.find((entry) => entry?.href === chapterHref);
+    const exact = findTocOccurrence(toc, chapterHref, occurrence);
     if (exact) return exact;
     const base = String(chapterHref).split('#')[0];
     const byBase = toc.filter((entry) => String(entry?.href || '').split('#')[0] === base);
@@ -506,12 +555,16 @@ export function findBookmarkTocItem(flatToc, chapterHref) {
  */
 export function prepareBookmarkForCurrentToc(bookmark, flatToc) {
     if (!bookmark) return { item: null, record: null };
-    const item = findBookmarkTocItem(flatToc, bookmark.chapterHref);
+    const item = findBookmarkTocItem(
+        flatToc, bookmark.chapterHref, bookmark.chapterOccurrence);
     if (!item) return { item: null, record: null };
     if (bookmark.chapterHref === item.href) {
         return { item, record: bookmark };
     }
-    return { item, record: { ...bookmark, chapterHref: item.href } };
+    // The saved place counted entries of the old href.
+    const { chapterOccurrence, ...record } = bookmark;
+    void chapterOccurrence;
+    return { item, record: { ...record, chapterHref: item.href } };
 }
 
 function decodeTocFragment(fragment) {
@@ -520,11 +573,6 @@ function decodeTocFragment(fragment) {
     } catch {
         return fragment;
     }
-}
-
-function sameFileTocEntries(flatToc, base) {
-    return (Array.isArray(flatToc) ? flatToc : [])
-        .filter((entry) => String(entry?.href || '').split('#')[0] === base);
 }
 
 /** Block index where a TOC heading starts within loaded chapter blocks. */
@@ -569,7 +617,7 @@ export function resolveBookmarkHeadingForBlock({
         return fallbackItem || null;
     }
     if (blockIndex < 0 || blockIndex >= blocks.length) return fallbackItem;
-    const sameFile = sameFileTocEntries(flatToc, bookmarkSpinePath(fallbackItem.href));
+    const sameFile = adjacentSameFileEntries(flatToc, fallbackItem);
     if (sameFile.length <= 1) return fallbackItem;
     const starts = collectHeadingStarts(sameFile, blocks);
     if (!starts.length) return fallbackItem;
