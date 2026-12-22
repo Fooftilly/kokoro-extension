@@ -461,13 +461,89 @@ describe('EPUB file read/parse lifecycle', () => {
         });
     });
 
+    async function expectChapterTitle(title) {
+        const lastTitle = () => browser.storage.local.set.mock.calls
+            .map(([value]) => value.pendingTitle).filter(Boolean).at(-1);
+        for (let i = 0; i < 30 && lastTitle() !== title; i++) await tick();
+        expect(lastTitle()).toBe(title);
+    }
+
+    test('chapter buttons skip adjacent aliases but keep every TOC entry selectable', async () => {
+        const source = createMockBook('Aliases');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Part', subitems: [
+                { href: 'start.xhtml', label: 'First chapter' },
+                { href: 'next.xhtml', label: 'Last chapter' },
+                { href: 'next.xhtml', label: 'Last alias' },
+            ] },
+        ];
+        books.push(source);
+        selectFile('aliases.epub').succeed();
+        await expectChapterTitle('Part');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        expect(entries).toHaveLength(4);
+        const prev = document.getElementById('prevChapter');
+        const next = document.getElementById('nextChapter');
+        entries[1].click();
+        await expectChapterTitle('First chapter');
+        expect([...document.querySelectorAll('[aria-current="true"]')]).toEqual([entries[1]]);
+        expect(prev.disabled).toBe(true);
+        next.click();
+        await expectChapterTitle('Last chapter');
+        expect(next.disabled).toBe(true);
+        expect(prev.disabled).toBe(false);
+        entries[3].click();
+        await expectChapterTitle('Last alias');
+        prev.click();
+        await expectChapterTitle('First chapter');
+        expect(prev.disabled).toBe(true);
+        expect(next.disabled).toBe(false);
+    });
+
+    test('continuous reading follows TOC occurrences through aliases to the final revision', async () => {
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'mediapipe', continuousReader: true,
+        });
+        const source = createMockBook('Aliases');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Part', subitems: [
+                { href: 'start.xhtml', label: 'Part opening' },
+            ] },
+            { href: 'next.xhtml', label: 'Main chapter' },
+            // A later deliberate reference must not restart at the first occurrence.
+            { href: 'start.xhtml', label: 'Reprise' },
+            { href: 'start.xhtml', label: 'Reprise alias' },
+        ];
+        books.push(source);
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Part');
+        const end = (revision) => window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision },
+            source: document.getElementById('playerFrame').contentWindow,
+            origin: window.location.origin,
+        }));
+        end(acknowledgeCurrentChapter());
+        await expectChapterTitle('Main chapter');
+        end(acknowledgeCurrentChapter());
+        await expectChapterTitle('Reprise');
+        const last = acknowledgeCurrentChapter();
+        end(last);
+        end(last);
+        expect(document.getElementById('nextChapter').disabled).toBe(true);
+        expect(latestPlayerReloadRevision()).toBe(last);
+        expect(messages.filter(m => m?.type === 'KOKORO_READER_LAST_CHAPTER'))
+            .toEqual([{ type: 'KOKORO_READER_LAST_CHAPTER', revision: last }]);
+    });
+
     test('adjacent TOC anchors in one XHTML file do not replay the following subsection', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,
         });
         const source = createMockBook('Sections');
         source.navigation.toc = [
-            { href: 'start.xhtml', label: 'First section' },
+            { href: 'start.xhtml', label: 'First section', subitems: [
+                { href: 'start.xhtml', label: 'First section alias' },
+            ] },
             { href: 'start.xhtml#second', label: 'Second subsection' },
             { href: 'next.xhtml', label: 'Next file' },
         ];
