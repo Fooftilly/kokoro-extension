@@ -645,13 +645,110 @@ describe('EPUB file read/parse lifecycle', () => {
         });
     });
 
+    async function expectChapterTitle(title) {
+        const lastTitle = () => browser.storage.local.set.mock.calls
+            .map(([value]) => value.pendingTitle).filter(Boolean).at(-1);
+        for (let i = 0; i < 30 && lastTitle() !== title; i++) await tick();
+        expect(lastTitle()).toBe(title);
+    }
+
+    function endCurrentChapter() {
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: acknowledgeCurrentChapter() },
+            source: document.getElementById('playerFrame').contentWindow,
+            origin: window.location.origin,
+        }));
+    }
+
+    /** Open an EPUB whose first file has this body, with continuous reading on. */
+    async function openContinuousBook(toc, firstFileBody) {
+        browser.storage.sync.get.mockResolvedValue(
+            { ttsBackend: 'mediapipe', continuousReader: true });
+        const source = createMockBook('Book');
+        source.navigation.toc = toc;
+        source.sections[0].load.mockImplementation(async () =>
+            new DOMParser().parseFromString(`<body>${firstFileBody}</body>`, 'text/html'));
+        books.push(source);
+        selectFile('book.epub').succeed();
+        await expectChapterTitle(toc[0].label);
+    }
+
+    test('chapter buttons skip adjacent aliases but keep every TOC entry selectable', async () => {
+        const source = createMockBook('Aliases');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Part', subitems: [
+                { href: 'start.xhtml', label: 'First chapter' },
+                { href: 'next.xhtml', label: 'Last chapter' },
+                { href: 'next.xhtml', label: 'Last alias' },
+            ] },
+        ];
+        books.push(source);
+        selectFile('aliases.epub').succeed();
+        await expectChapterTitle('Part');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        expect(entries).toHaveLength(4);
+        const prev = document.getElementById('prevChapter');
+        const next = document.getElementById('nextChapter');
+        entries[1].click();
+        await expectChapterTitle('First chapter');
+        expect([...document.querySelectorAll('[aria-current="true"]')]).toEqual([entries[1]]);
+        expect(prev.disabled).toBe(true);
+        next.click();
+        await expectChapterTitle('Last chapter');
+        expect(next.disabled).toBe(true);
+        expect(prev.disabled).toBe(false);
+        entries[3].click();
+        await expectChapterTitle('Last alias');
+        prev.click();
+        await expectChapterTitle('First chapter');
+        expect(prev.disabled).toBe(true);
+        expect(next.disabled).toBe(false);
+    });
+
+    test('continuous reading follows TOC occurrences through aliases to the final revision', async () => {
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'mediapipe', continuousReader: true,
+        });
+        const source = createMockBook('Aliases');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Part', subitems: [
+                { href: 'start.xhtml', label: 'Part opening' },
+            ] },
+            { href: 'next.xhtml', label: 'Main chapter' },
+            // A later deliberate reference must not restart at the first occurrence.
+            { href: 'start.xhtml', label: 'Reprise' },
+            { href: 'start.xhtml', label: 'Reprise alias' },
+        ];
+        books.push(source);
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Part');
+        const end = (revision) => window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision },
+            source: document.getElementById('playerFrame').contentWindow,
+            origin: window.location.origin,
+        }));
+        end(acknowledgeCurrentChapter());
+        await expectChapterTitle('Main chapter');
+        end(acknowledgeCurrentChapter());
+        await expectChapterTitle('Reprise');
+        const last = acknowledgeCurrentChapter();
+        end(last);
+        end(last);
+        expect(document.getElementById('nextChapter').disabled).toBe(true);
+        expect(latestPlayerReloadRevision()).toBe(last);
+        expect(messages.filter(m => m?.type === 'KOKORO_READER_LAST_CHAPTER'))
+            .toEqual([{ type: 'KOKORO_READER_LAST_CHAPTER', revision: last }]);
+    });
+
     test('adjacent TOC anchors in one XHTML file do not replay the following subsection', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,
         });
         const source = createMockBook('Sections');
         source.navigation.toc = [
-            { href: 'start.xhtml', label: 'First section' },
+            { href: 'start.xhtml', label: 'First section', subitems: [
+                { href: 'start.xhtml', label: 'First section alias' },
+            ] },
             { href: 'start.xhtml#second', label: 'Second subsection' },
             { href: 'next.xhtml', label: 'Next file' },
         ];
@@ -688,6 +785,163 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(second.pendingStartIndex).toBeGreaterThan(0);
         expect(second.pendingContent.map(b => b.content).join(' ')).toContain('Second body.');
         expect(second.pendingAutoplay).toBe(true);
+    });
+
+    test('continuous reading does not replay a file whose first heading has its own TOC anchor', async () => {
+        await openContinuousBook([
+            { href: 'start.xhtml', label: 'Part', subitems: [
+                { href: 'start.xhtml#one', label: 'Chapter one' },
+            ] },
+            { href: 'next.xhtml', label: 'Chapter two' },
+        ], '<h1 id="one">Chapter one.</h1><p>First body.</p>');
+        endCurrentChapter();
+        await expectChapterTitle('Chapter two');
+        const titles = browser.storage.local.set.mock.calls
+            .map(([value]) => value.pendingTitle).filter(Boolean);
+        expect(titles).toEqual(['Part', 'Chapter two']);
+    });
+
+    test('continuous reading keeps a later return to an earlier anchor in the same file', async () => {
+        await openContinuousBook([
+            { href: 'start.xhtml#one', label: 'One' },
+            { href: 'start.xhtml#two', label: 'Two' },
+            { href: 'start.xhtml#one', label: 'One again' },
+            { href: 'next.xhtml', label: 'Last' },
+        ], '<h2 id="one">One.</h2><h2 id="two">Two.</h2>');
+        for (const next of ['Two', 'One again', 'Last']) {
+            endCurrentChapter();
+            await expectChapterTitle(next);
+        }
+    });
+
+    test('late progress from the previous chapter cannot change what a loading chapter plays', async () => {
+        await openContinuousBook([
+            { href: 'start.xhtml', label: 'First' },
+            { href: 'start.xhtml#two', label: 'Second' },
+            { href: 'start.xhtml#three', label: 'Third' },
+            { href: 'next.xhtml', label: 'Last' },
+        ], '<p>One.</p><h2 id="two">Two.</h2><h2 id="three">Three.</h2>');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        entries[2].click();
+        await expectChapterTitle('Third');
+        const oldRevision = acknowledgeCurrentChapter();
+
+        // Hold the settings read, so that "Second" is still loading.
+        let release;
+        browser.storage.sync.get.mockClear();
+        browser.storage.sync.get.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+        entries[1].click();
+        for (let i = 0; i < 30 && !browser.storage.sync.get.mock.calls.length; i++) await tick();
+        expect(browser.storage.sync.get).toHaveBeenCalled();
+        emitReadingProgress(2, { revision: oldRevision });
+        release({ ttsBackend: 'mediapipe', continuousReader: true });
+        await expectChapterTitle('Second');
+        const published = browser.storage.local.set.mock.calls.map(([value]) => value)
+            .filter((value) => value.pendingTitle).at(-1);
+        expect(published.pendingContent.map((block) => block.content)).toEqual(['One.', 'Two.']);
+        expect(entries[1].getAttribute('aria-current')).toBe('true');
+    });
+
+    // Progress and bookmarks go to a store that outlives the open document.
+    function useLiveLocalStorage() {
+        const store = {};
+        browser.storage.local.set.mockImplementation(async (value) => { Object.assign(store, value); });
+        browser.storage.local.get.mockImplementation(async () => ({ ...store }));
+        return store;
+    }
+
+    function repriseBook() {
+        const source = createMockBook('Reprise');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Opening' },
+            { href: 'next.xhtml', label: 'Middle' },
+            { href: 'start.xhtml', label: 'Reprise' },
+        ];
+        source.sections[0].load.mockImplementation(async () => new DOMParser().parseFromString(
+            '<body><p>First line.</p><p>Second line.</p></body>', 'text/html'));
+        return source;
+    }
+
+    const selectedEntry = () => [...document.querySelectorAll('.playable-chapter')]
+        .findIndex((entry) => entry.getAttribute('aria-current') === 'true');
+
+    test('bookmarks on a chapter listed twice return to the entry they were made on', async () => {
+        useLiveLocalStorage();
+        books.push(repriseBook());
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Opening');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        const bookmark = async (count) => {
+            acknowledgeCurrentChapter();
+            emitReadingProgress(1);
+            document.getElementById('addBookmark').click();
+            const items = () => document.querySelectorAll('#bookmarkList li');
+            for (let i = 0; i < 30 && items().length !== count; i++) await tick();
+            expect(items()).toHaveLength(count);
+        };
+        await bookmark(1);
+        entries[2].click();
+        await expectChapterTitle('Reprise');
+        // The same position under the other entry is a separate bookmark.
+        await bookmark(2);
+
+        entries[1].click();
+        await expectChapterTitle('Middle');
+        const open = (label) => [...document.querySelectorAll('#bookmarkList button')]
+            .find((button) => button.textContent.includes(label)).click();
+        open('Reprise');
+        await expectChapterTitle('Reprise');
+        expect(selectedEntry()).toBe(2);
+        expect(document.getElementById('nextChapter').disabled).toBe(true);
+        open('Opening');
+        await expectChapterTitle('Opening');
+        expect(selectedEntry()).toBe(0);
+        expect(document.getElementById('nextChapter').disabled).toBe(false);
+    });
+
+    test('a bookmark stays on the first of two same-file entries with one anchor', async () => {
+        useLiveLocalStorage();
+        await openContinuousBook([
+            { href: 'start.xhtml#one', label: 'One' },
+            { href: 'start.xhtml#two', label: 'Two' },
+            { href: 'start.xhtml#one', label: 'One again' },
+            { href: 'next.xhtml', label: 'Last' },
+        ], '<h2 id="one">One.</h2><h2 id="two">Two.</h2>');
+        acknowledgeCurrentChapter();
+        emitReadingProgress(0);
+        document.getElementById('addBookmark').click();
+        const go = () => document.querySelector('#bookmarkList .bookmark-go');
+        for (let i = 0; i < 30 && !go(); i++) await tick();
+        document.querySelectorAll('.playable-chapter')[3].click();
+        await expectChapterTitle('Last');
+        go().click();
+        await expectChapterTitle('One');
+        expect(selectedEntry()).toBe(0);
+        endCurrentChapter();
+        await expectChapterTitle('Two');
+    });
+
+    test('resume on a chapter listed twice returns to the entry that was playing', async () => {
+        const store = useLiveLocalStorage();
+        books.push(repriseBook(), repriseBook());
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Opening');
+        document.querySelectorAll('.playable-chapter')[2].click();
+        await expectChapterTitle('Reprise');
+        acknowledgeCurrentChapter();
+        emitReadingProgress(1);
+        const saved = () => Object.keys(store).some((key) => key.startsWith('readerProgress:'));
+        for (let i = 0; i < 60 && !saved(); i++) await new Promise((r) => setTimeout(r, 20));
+        expect(saved()).toBe(true);
+
+        selectFile('reprise.epub').succeed();
+        const banner = document.getElementById('resumeBanner');
+        for (let i = 0; i < 30 && banner.hidden; i++) await tick();
+        expect(document.getElementById('resumeBannerText').textContent).toContain('"Reprise"');
+        document.getElementById('resumeReading').click();
+        for (let i = 0; i < 30 && store.pendingStartIndex !== 1; i++) await tick();
+        expect(store.pendingTitle).toBe('Reprise');
+        expect(selectedEntry()).toBe(2);
     });
 
     test('Close, Cancel and explicit Play re-enable continuous handoff without changing documents', async () => {
