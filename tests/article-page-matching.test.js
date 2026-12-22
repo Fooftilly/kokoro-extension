@@ -122,23 +122,19 @@ describe('spoken article text is found again on the page', () => {
         expect(scrolled).toEqual({ id: 'outer', block: 'start' });
     });
 
-    test('text after a nested list stays separate from the text before it', async () => {
-        mount('<ul><li id="outer">Before the list.<ul><li>Nested item.</li></ul>' +
-            'After the list.</li></ul>');
-        const { sentences } = await readSentences();
-        const outer = sentences.filter(s => s.sourceBlockText === 'Before the list. After the list.');
-        expect(outer.map(highlight)).toEqual([
-            { id: 'outer', text: 'Before the list.' },
-            { id: 'outer', text: 'After the list.' },
+    test('text after a nested list is read after it', async () => {
+        mount('<ul><li id="outer">Prepare the tools.<ul><li id="inner">Run the command.</li></ul>' +
+            'Check the <b>result</b>.</li></ul>');
+        const { content, sentences } = await readSentences();
+        const items = content.filter(block => block.type === 'list-item');
+        expect(items.map(({ content, depth }) => [content, depth])).toEqual([
+            ['Prepare the tools.', 0], ['Run the command.', 1], ['Check the result.', 0],
         ]);
-    });
-
-    test('a sentence that continues after a nested list does not paint the list', async () => {
-        mount('<ul><li id="outer">Choose<ul><li>Nested item.</li></ul> carefully.</li></ul>');
-        const { sentences } = await readSentences();
-        const outer = sentences.find(s => s.sourceBlockText.includes('carefully'));
-        expect(highlight(outer)).toBeNull();
-        send('KOKORO_SCROLL_TO_BLOCK', outer);
-        expect(scrolled.id).toBe('outer');
+        const spoken = sentences.filter(s => items.some(item => item.content === s.sourceBlockText));
+        expect(spoken.map(highlight)).toEqual([
+            { id: 'outer', text: 'Prepare the tools.' },
+            { id: 'inner', text: 'Run the command.' },
+            { id: 'outer', text: 'Check the result.' },
+        ]);
     });
 });

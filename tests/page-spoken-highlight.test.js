@@ -158,6 +158,15 @@ describe('page-spoken-highlight helpers (#199)', () => {
             p, 'On November eighth, the parcel weighed five kilograms')).toBeNull();
     });
 
+    test('findSentenceRangeInElement never spans a nested list', () => {
+        document.body.innerHTML = '<ul><li>First part.<div>Choose' +
+            '<ul><li>Nested item.</li></ul> carefully.</div></li></ul>';
+        const item = document.querySelector('li');
+        expect(findSentenceRangeInElement(item, 'Choose carefully.')).toBeNull();
+        expect(findSentenceRangeInElement(item, 'Nested item.')).toBeNull();
+        expect(findSentenceRangeInElement(item, 'First part.').toString()).toBe('First part.');
+    });
+
     test('findSentenceRangeInElement refuses ambiguous duplicates inside a block', () => {
         document.body.innerHTML = '<p id="p">Hello world. Hello world.</p>';
         expect(findSentenceRangeInElement(

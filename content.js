@@ -1,3 +1,44 @@
+// `var`, because this file can be injected into a page more than once.
+var LIST_REST_ATTR = 'data-kokoro-list-rest';
+
+/** Wrap what follows a nested list in its item, so it is read after that list. */
+function separateTextAfterNestedLists(articleDoc) {
+    articleDoc.querySelectorAll('li > ul, li > ol').forEach(list => {
+        if (!list.querySelector('li')) return;
+        const rest = articleDoc.createElement('div');
+        rest.setAttribute(LIST_REST_ATTR, '');
+        while (list.nextSibling && !/^[OU]L$/.test(list.nextSibling.nodeName)) {
+            rest.appendChild(list.nextSibling);
+        }
+        if (rest.textContent.trim()) list.after(rest);
+    });
+}
+
+/** Block for a list item without its nested items, which are blocks of their own. */
+function listItemBlock(node, getSanitizedHtml) {
+    const ownItem = node.cloneNode(true);
+    ownItem.querySelectorAll(`ul, ol, [${LIST_REST_ATTR}]`).forEach(nested => {
+        if (!/^[OU]L$/.test(nested.tagName) || nested.querySelector('li')) nested.replaceWith(' ');
+    });
+    const text = ownItem.textContent.replace(/\s+/g, ' ').trim();
+    if (!text) return null;
+    let depth = 0;
+    let listType = 'ul';
+    for (let parent = node.parentElement; parent && depth <= 10; parent = parent.parentElement) {
+        if (parent.tagName !== 'UL' && parent.tagName !== 'OL') continue;
+        if (depth === 0) listType = parent.tagName.toLowerCase();
+        depth++;
+    }
+    return {
+        type: 'list-item',
+        content: text,
+        html: getSanitizedHtml(ownItem),
+        depth: Math.max(0, depth - 1), // 0 for a top-level list
+        listType,
+        isQuote: !!node.closest('blockquote'),
+    };
+}
+
 // Extract logic for testing
 function parseArticle(doc, win = window) {
     return new Promise((resolve) => {
@@ -71,7 +112,8 @@ function parseArticle(doc, win = window) {
                 const captionSelector = 'figcaption, .caption, .wp-caption-text, .image-caption, .figure-caption, .figcaption-text, .credit, .legacy-caption';
                 const promoSelector = '.newsletter, .promo, .subscribe, .subscription, .cta, .advertisement';
                 const promoRegex = /(?:subscribe|sign up|join).{0,60}(?:newsletter|mailing list|community|updates?)|(?:support|donate).{0,60}(?:us|our work|patreon)|(?:follow|connect with).{0,60}(?:us|on social)/i;
-                const nodes = articleDoc.body.querySelectorAll(`p, h1, h2, h3, h4, h5, h6, li, img, table, figure, pre, ${captionSelector}, ${promoSelector}`);
+                separateTextAfterNestedLists(articleDoc);
+                const nodes = articleDoc.body.querySelectorAll(`p, h1, h2, h3, h4, h5, h6, li, [${LIST_REST_ATTR}], img, table, figure, pre, ${captionSelector}, ${promoSelector}`);
 
                 function getSanitizedHtml(node) {
                     const clone = node.cloneNode(true);
@@ -102,7 +144,7 @@ function parseArticle(doc, win = window) {
                     if (closestCaption && closestCaption !== node) return;
 
                     const closestLI = node.closest('li');
-                    if (closestLI && closestLI !== node) return;
+                    if (closestLI && closestLI !== node && !node.hasAttribute(LIST_REST_ATTR)) return;
 
                     if (node.tagName === 'IMG') {
                         let src = null;
@@ -159,40 +201,9 @@ function parseArticle(doc, win = window) {
                             } catch (e) { }
                         });
                         blocks.push({ type: 'html', content: "Table", html: clone.outerHTML });
-                    } else if (node.tagName === 'LI') {
-                        // Nested items become blocks of their own.
-                        const ownItem = node.cloneNode(true);
-                        ownItem.querySelectorAll('ul, ol').forEach(list => {
-                            if (list.querySelector('li')) list.replaceWith(' ');
-                        });
-                        const html = getSanitizedHtml(ownItem);
-                        // Calculate depth
-                        let depth = 0;
-                        let parent = node.parentElement;
-                        let listType = 'ul';
-                        while (parent) {
-                            if (parent.tagName === 'UL' || parent.tagName === 'OL') {
-                                if (depth === 0) listType = parent.tagName.toLowerCase();
-                                depth++;
-                            }
-                            parent = parent.parentElement;
-                            // Safety break
-                            if (depth > 10) break;
-                        }
-                        // Adjust depth to be 0-indexed relative to top-level list
-                        const safeDepth = Math.max(0, depth - 1);
-
-                        const text = ownItem.textContent.replace(/\s+/g, ' ').trim();
-                        if (text.length > 0) {
-                            blocks.push({
-                                type: 'list-item',
-                                content: text,
-                                html: html,
-                                depth: safeDepth,
-                                listType: listType,
-                                isQuote: !!node.closest('blockquote')
-                            });
-                        }
+                    } else if (node.tagName === 'LI' || node.hasAttribute(LIST_REST_ATTR)) {
+                        const block = listItemBlock(node, getSanitizedHtml);
+                        if (block) blocks.push(block);
                     } else if (node.tagName === 'PRE') {
                         // Extract code blocks
                         const codeNode = node.querySelector('code') || node;
@@ -771,6 +782,13 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             .filter(list => highlightApi.isNestedItemList(list));
     }
 
+    /** A parent item's own text ends where its nested list starts. */
+    function ownTextBounds(element) {
+        const rect = element.getBoundingClientRect();
+        const list = nestedItemLists(element)[0];
+        return { rect, textBottom: list ? list.getBoundingClientRect().top : rect.bottom };
+    }
+
     function hasSearchableDescendant(element) {
         if (!element.querySelector(scrollTextSelector)) return false;
         // A parent list item has its own sentence next to its nested items.
@@ -872,7 +890,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
 
             if (bestMatch) {
                 // Refined scrolling logic: only scroll if the element is not comfortably in view
-                const rect = bestMatch.getBoundingClientRect();
+                const { rect, textBottom } = ownTextBounds(bestMatch);
                 const viewportHeight = window.innerHeight;
 
                 // Define a "comfort zone" (middle 40% of the screen)
@@ -881,16 +899,13 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                 const bottomThreshold = viewportHeight * 0.7;
 
                 const isAboveZone = rect.top < topThreshold;
-                // A parent item's own text ends where its nested list starts.
-                const nestedList = nestedItemLists(bestMatch)[0];
-                const textBottom = nestedList
-                    ? nestedList.getBoundingClientRect().top : rect.bottom;
                 const isBelowZone = textBottom > bottomThreshold;
 
                 if (isAboveZone || isBelowZone) {
                     // Centering a list taller than the screen would hide its first line.
-                    const block = nestedList && rect.bottom - rect.top > viewportHeight
-                        ? 'start' : 'center';
+                    const isTallList = textBottom !== rect.bottom &&
+                        rect.bottom - rect.top > viewportHeight;
+                    const block = isTallList ? 'start' : 'center';
                     bestMatch.scrollIntoView({ behavior: 'smooth', block });
                 }
             }
