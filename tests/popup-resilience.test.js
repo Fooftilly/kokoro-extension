@@ -546,6 +546,25 @@ describe('popup backend-loss resilience (#4)', () => {
         else expect(browser.permissions.request).not.toHaveBeenCalled();
     });
 
+    test('switching to FastAPI with an unsaved slashless URL loads its voices (#275)', async () => {
+        global.fetch = jest.fn(async (url) => ({
+            ok: true, status: 200,
+            json: async () => (String(url).includes('voices')
+                ? { voices: ['af_alloy'] } : { status: 'healthy' }),
+        }));
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        global.fetch.mockClear();
+        document.getElementById('apiUrl').value = 'http://localhost:8880/v1';
+        const radio = document.querySelector('input[name="ttsBackend"][value="fastapi"]');
+        radio.checked = true;
+        radio.dispatchEvent(new Event('change', { bubbles: true }));
+        await flushAsync();
+        expect(global.fetch.mock.calls.map(([url]) => String(url)))
+            .toContain('http://localhost:8880/v1/audio/voices');
+        expect(document.getElementById('apiStatus').textContent).toMatch(/Connected/i);
+    });
+
     test('rejected permissions.request maps to permission (not network)', async () => {
         browser.permissions.contains.mockResolvedValue(false);
         browser.permissions.request.mockImplementation(() => Promise.reject(new Error('user gesture required')));

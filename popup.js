@@ -1326,8 +1326,10 @@ document.addEventListener('DOMContentLoaded', () => {
             localActiveSetupIssue = null;
             localSetupHealthVersion++;
             syncVoiceUiForBackend('fastapi');
-            await refreshBackendStatus(
-                normalizeApiUrl(document.getElementById('apiUrl').value));
+            // The refresh drops results whose URL no longer matches the field.
+            const apiUrlInput = document.getElementById('apiUrl');
+            apiUrlInput.value = normalizeApiUrl(apiUrlInput.value);
+            await refreshBackendStatus(apiUrlInput.value);
             return;
         }
         // Cancel any in-flight remote status/voice fetch when switching to local.
