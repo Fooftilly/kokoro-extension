@@ -49,11 +49,12 @@ document.querySelectorAll('[role="tab"]').forEach((tab) => {
 });
 
 // Save/Load Logic
-// Helper to check if URL is localhost
+// Loopback URLs covered by the default host permissions, which are http: only.
 const isLocalhost = (url) => {
     try {
         const u = new URL(url);
-        return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+        return u.protocol === 'http:' &&
+            (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
     } catch {
         return false;
     }
@@ -1325,7 +1326,8 @@ document.addEventListener('DOMContentLoaded', () => {
             localActiveSetupIssue = null;
             localSetupHealthVersion++;
             syncVoiceUiForBackend('fastapi');
-            await refreshBackendStatus(document.getElementById('apiUrl').value);
+            await refreshBackendStatus(
+                normalizeApiUrl(document.getElementById('apiUrl').value));
             return;
         }
         // Cancel any in-flight remote status/voice fetch when switching to local.

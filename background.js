@@ -40,8 +40,16 @@ browser.runtime.onInstalled.addListener(() => {
     });
 });
 
+/** Fits a 255-byte file name at three UTF-8 bytes per character (CJK). */
+const MAX_FILENAME_CHARS = 80;
+
+/** Keep letters and digits of any script; everything else becomes one "_". */
 const sanitizeFilename = (name) => {
-    return name.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+    const words = name.normalize('NFC').toLowerCase()
+        .match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+    // Trim by code point so a surrogate pair is never cut in half.
+    const safe = Array.from(words.join('_')).slice(0, MAX_FILENAME_CHARS).join('');
+    return safe.replace(/_$/, '') || 'audio';
 };
 
 const notify = (title, message) => {

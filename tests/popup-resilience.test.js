@@ -530,6 +530,22 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
+    test.each([
+        ['https://localhost:8443/v1/', ['https://localhost:8443/*']],
+        ['https://127.0.0.1:8443/v1/', ['https://127.0.0.1:8443/*']],
+        ['http://localhost:8880/v1/', null],
+        ['http://127.0.0.1:8880/v1/', null],
+    ])('Save of %s requests only origins the manifest does not grant (#266)', async (url, origins) => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.permissions.request.mockClear();
+        document.getElementById('apiUrl').value = url;
+        document.getElementById('saveApiUrl').click();
+        await flushAsync();
+        if (origins) expect(browser.permissions.request).toHaveBeenCalledWith({ origins });
+        else expect(browser.permissions.request).not.toHaveBeenCalled();
+    });
+
     test('rejected permissions.request maps to permission (not network)', async () => {
         browser.permissions.contains.mockResolvedValue(false);
         browser.permissions.request.mockImplementation(() => Promise.reject(new Error('user gesture required')));

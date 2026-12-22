@@ -400,9 +400,10 @@ async function probeApiConnection(apiUrl, fetchImpl, options) {
 async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
     const opts = options || {};
     const timeoutMs = opts.timeoutMs;
+    const baseUrl = apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`;
     try {
         return await fetchWithTimeout(
-            `${apiUrl}audio/voices`,
+            `${baseUrl}audio/voices`,
             { signal: opts.signal },
             fetchImpl,
             timeoutMs,
