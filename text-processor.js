@@ -83,6 +83,21 @@ function countWords(text) {
     }, 0);
 }
 
+function protectPronunciations(text) {
+    const Dict = globalThis.KokoroPronunciationDictionary;
+    if (!Dict) return { text, restore: (value) => value };
+    const { rules } = Dict.normalizeStored(window.kokoroCustomPronunciations);
+    return Dict.protectMatches(text, rules);
+}
+
+/** A pronunciation rule can make text without letters or digits readable. */
+function isSpeakable(text) {
+    const readable = /[\p{L}\p{N}]/u;
+    if (readable.test(text)) return true;
+    const pronunciations = protectPronunciations(text);
+    return readable.test(pronunciations.restore(pronunciations.text));
+}
+
 export function processContent(blocks, segmenter) {
     const sentences = [];
     const renderData = [];
@@ -118,7 +133,7 @@ export function processContent(blocks, segmenter) {
             for (const seg of rawSegments) {
                 const segText = seg.segment;
                 if (!segText.trim()) continue;
-                if (!/[\p{L}\p{N}]/u.test(segText)) continue;
+                if (!isSpeakable(segText)) continue;
 
                 if (mergedSegments.length > 0) {
                     const last = mergedSegments[mergedSegments.length - 1];
@@ -197,7 +212,10 @@ export function processContent(blocks, segmenter) {
                     htmlFragment = span.innerHTML;
                 }
 
-                let spokenText = segText;
+                // Match user pronunciation rules (#200) against the original wording,
+                // as the popup preview does, before normalization rewrites it.
+                const pronunciations = protectPronunciations(segText);
+                let spokenText = pronunciations.text;
 
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
@@ -865,33 +883,8 @@ export function processContent(blocks, segmenter) {
 
 
 
-                // --- Dynamic Pronunciation Fixes (Post-normalization to protect syntax) ---
-                // We identify Proper Nouns (People, Places, Organizations) using compromise
-                if (window.nlp) {
-                    try {
-                        let doc = window.nlp(spokenText);
-                        // Identify "Topics" (People, Places, Organizations, etc.)
-                        let topics = doc.topics().out('array');
-                        // Remove duplicates and filter out very short names or common words if necessary
-                        let uniqueTopics = [...new Set(topics)].filter(t => t.length > 2);
-
-                        // Get custom pronunciations from global window object (populated from settings)
-                        const customMap = window.kokoroCustomPronunciations || {};
-
-                        for (const topic of uniqueTopics) {
-                            const phonetic = customMap[topic];
-                            if (phonetic) {
-                                // Escape for regex
-                                const escapedTopic = topic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                                // Respect boundaries, including non-ASCII
-                                const regex = new RegExp(`(^|[^a-zA-Z0-9\\u00C0-\\u017F])${escapedTopic}([^a-zA-Z0-9\\u00C0-\\u017F]|$)`, 'gi');
-                                spokenText = spokenText.replace(regex, `$1${phonetic}$2`);
-                            }
-                        }
-                    } catch (e) {
-                        console.warn("Dynamic pronunciation identification failed", e);
-                    }
-                }
+                // --- User pronunciation dictionary (#200): put the replacements in ---
+                spokenText = pronunciations.restore(spokenText);
 
                 // --- Transliteration (after specialized normalization, to preserve symbols like μ, °) ---
                 // Before phonetic expansion, so Cyrillic "Живот" and Latin "Život" are spoken alike.
