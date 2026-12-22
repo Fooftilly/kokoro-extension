@@ -57,11 +57,12 @@ export function decodeTextDocument(buffer) {
     } catch {
         throw new Error('Cannot decode document: use UTF-8 or BOM-marked UTF-16 text');
     }
+    if (text.endsWith('\x1a')) text = text.slice(0, -1);
     // Strict UTF-8 does not by itself reject binary files composed of ASCII
     // bytes. Control/null characters are a strong indicator of non-text input.
     for (const character of text) {
         const code = character.charCodeAt(0);
-        if (code < 32 && code !== 9 && code !== 10 && code !== 13) {
+        if (code < 32 && !(code >= 9 && code <= 13)) {
             throw new Error('Document contains binary or unsupported control characters');
         }
     }
@@ -80,8 +81,13 @@ function block(type, text) {
     return content ? { type, content, html: escaped(content), ids: [] } : null;
 }
 
+function normalizeTextLineBreaks(text) {
+    return text.replace(/\r\n?/g, '\n')
+        .replaceAll('\v', '\n\n').replaceAll('\f', '\n\n');
+}
+
 function plainTextBlocks(text) {
-    return text.replace(/\r\n?/g, '\n').split(/\n\s*\n+/)
+    return normalizeTextLineBreaks(text).split(/\n\s*\n+/)
         .map(paragraph => block('text', paragraph))
         .filter(Boolean);
 }
@@ -97,7 +103,7 @@ function markdownBlocks(text) {
         paragraph = [];
     };
     // Keep the text of code fences as text; never execute Markdown HTML.
-    for (const rawLine of text.replace(/\r\n?/g, '\n').split('\n')) {
+    for (const rawLine of normalizeTextLineBreaks(text).split('\n')) {
         const line = rawLine.trim();
         if (/^(`{3,}|~{3,})/.test(line)) {
             flush();
