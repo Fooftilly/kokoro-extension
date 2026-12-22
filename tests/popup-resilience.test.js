@@ -162,6 +162,39 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(saved.apiUrl).toContain('192.168.1.10');
     });
 
+    test.each([
+        ['http://192.168.1.5', 'autoScroll'],
+        ['http://127.0.0.1:88', 'defaultSpeed'],
+    ])('autosave keeps the stored API URL while %s is being typed (#263)', async (draft, control) => {
+        browser.permissions.contains.mockResolvedValue(false);
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.storage.sync.set.mockClear();
+        const input = document.getElementById('apiUrl');
+        input.value = draft;
+        document.getElementById(control).dispatchEvent(new Event('change'));
+        await flushAsync();
+
+        expect(browser.storage.sync.set).toHaveBeenCalledTimes(1);
+        expect(browser.storage.sync.set.mock.calls[0][0]).not.toHaveProperty('apiUrl');
+        expect(browser.storage.sync.set.mock.calls[0][0]).toHaveProperty(control);
+        expect(input.value).toBe(draft);
+        expect(document.getElementById('status').textContent).toBe('Settings saved.');
+    });
+
+    test('Retry commits the API URL it checks (#263)', async () => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.storage.sync.set.mockClear();
+        document.getElementById('apiUrl').value = 'http://192.168.1.10:8880/v1/';
+        document.getElementById('retryApi').click();
+        await flushAsync();
+        expect(browser.permissions.request).toHaveBeenCalled();
+        expect(browser.storage.sync.set).toHaveBeenCalledWith({
+            apiUrl: 'http://192.168.1.10:8880/v1/',
+        });
+    });
+
     test('invalid saved backend displays a controlled save error without reverting to FastAPI', async () => {
         browser.storage.sync.get.mockImplementation(async defaults => ({
             ...defaults, ttsBackend: 'missing-local-engine',

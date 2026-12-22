@@ -905,8 +905,11 @@ async function resolveHostPermissionGranted(apiUrl, ttsBackend, permissionReques
  * to start synchronously in a user-gesture handler. Pass permissionRequestPromise
  * from Save click when a host-permission request was started there.
  *
+ * Autosaves leave the API URL alone: the field may hold a half-typed address.
+ * Only Save passes commitApiUrl.
+ *
  * @param {boolean} [isDebounced]
- * @param {{ permissionRequestPromise?: Promise<boolean>|null }} [options]
+ * @param {{ permissionRequestPromise?: Promise<boolean>|null, commitApiUrl?: boolean }} [options]
  */
 const saveOptions = async (isDebounced = false, options = {}) => {
     if (isDebounced) {
@@ -916,8 +919,6 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     }
 
     const permissionRequestPromise = options.permissionRequestPromise || null;
-    const apiUrl = normalizeApiUrl(document.getElementById('apiUrl').value);
-    document.getElementById('apiUrl').value = apiUrl;
     const mode = document.querySelector('input[name="mode"]:checked').value;
     const ttsBackend = selectedBackendValue();
     const selectionVersion = backendSelectionVersion;
@@ -939,9 +940,14 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     const normalizationOptions = readNormalizationOptionsFromForm();
     const theme = document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light';
     const settings = {
-        apiUrl, mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
         autoplayReader, continuousReader, showFloatingButton, normalizationOptions, theme,
     };
+    if (options.commitApiUrl) {
+        const apiUrlInput = document.getElementById('apiUrl');
+        settings.apiUrl = normalizeApiUrl(apiUrlInput.value);
+        apiUrlInput.value = settings.apiUrl;
+    }
     attachVoicePreference(settings, ttsBackend);
 
     try {
@@ -978,7 +984,8 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         });
 
         // 2. Host permission for non-local URL (never call request() here after awaits)
-        const hasPerm = await resolveHostPermissionGranted(apiUrl, ttsBackend, permissionRequestPromise);
+        const hasPerm = !options.commitApiUrl || await resolveHostPermissionGranted(
+            settings.apiUrl, ttsBackend, permissionRequestPromise);
         if (!hasPerm) {
             showPermissionDeniedToast();
             return { ok: false, permissionDenied: true };
@@ -1378,7 +1385,9 @@ document.addEventListener('DOMContentLoaded', () => {
         // Must call permissions.request before any await (Firefox user-action).
         const backend = document.querySelector('input[name="ttsBackend"]:checked')?.value;
         const permissionRequestPromise = backend === 'fastapi' ? beginHostPermissionRequest(url) : null;
-        const saveResult = await saveOptions(false, { permissionRequestPromise });
+        const saveResult = await saveOptions(false, {
+            permissionRequestPromise, commitApiUrl: true,
+        });
         if (!saveResult?.ok || backend !== 'fastapi') {
             // Never probe a server when the selected backend is local or invalid.
             return;
@@ -1396,6 +1405,10 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('apiUrl').value = url;
             // User gesture: start request synchronously before any await.
             const permissionRequestPromise = beginHostPermissionRequest(url);
+            // Playback must use the server that this status describes.
+            void persistPopupSettings({ apiUrl: url }).catch(error => {
+                console.error('Error saving API URL', error);
+            });
             await refreshBackendStatus(url, {
                 hideOkAfterMs: 3000,
                 permissionRequestPromise,
