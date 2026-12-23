@@ -10,6 +10,7 @@ import {
 } from './audio-export.js';
 
 const statusEl = document.getElementById('status');
+const skipNoticeEl = document.getElementById('skipNotice');
 const audioEl = document.getElementById('audio');
 const titleEl = document.getElementById('pageTitle');
 const backendBadgeEl = document.getElementById('backendBadge');
@@ -713,6 +714,54 @@ function resolveExportBackend(settingsSnapshot) {
         : 'fastapi';
 }
 
+const ONNX_NOTHING_TO_READ =
+    "The ONNX backend reads only English and can't read this text. " +
+    'Choose another backend in the popup.';
+
+/** ONNX is English-only: one sentence in another script would stop it. */
+function processContentForBackend(blocks, segmenter, settingsSnapshot) {
+    return resolveExportBackend(settingsSnapshot) === 'onnx'
+        ? processContent(blocks, segmenter, { latinOnly: true })
+        : processContent(blocks, segmenter);
+}
+
+function skippedSentencesNotice(count) {
+    return count > 0
+        ? `Skipped ${count} ${count === 1 ? 'sentence' : 'sentences'} ONNX can't read`
+        : '';
+}
+
+function showSkipNotice(count) {
+    if (!skipNoticeEl) return;
+    skipNoticeEl.textContent = skippedSentencesNotice(count);
+    skipNoticeEl.hidden = count === 0;
+}
+
+/** Whole-document sentences, plus how many the backend could not read. */
+function documentExportSentences(chapters, settingsSnapshot) {
+    let skippedCount = 0;
+    let readableCount = 0;
+    try {
+        const exported = flattenDocumentExportSentences({
+            chapters,
+            processContent: (blocks, segmenter) => {
+                const result = processContentForBackend(
+                    blocks, segmenter, settingsSnapshot);
+                skippedCount += result.skippedCount || 0;
+                readableCount += result.sentences.length;
+                return result;
+            },
+            segmenter: new Intl.Segmenter('en', { granularity: 'sentence' }),
+        });
+        return { exported, skippedCount };
+    } catch (error) {
+        if (skippedCount > 0 && readableCount === 0) {
+            throw new Error(ONNX_NOTHING_TO_READ, { cause: error });
+        }
+        throw error;
+    }
+}
+
 /** False when Save should not start (busy, budget full, or empty content). */
 function canStartSaveAudioExport() {
     if (exportInFlight) return false;
@@ -745,9 +794,10 @@ function makeExportDownloadFile(controller, exportGeneration) {
     };
 }
 
-function reportSaveAudioExportResult(error, controller) {
+function reportSaveAudioExportResult(error, controller, skippedCount) {
     if (!error) {
-        statusEl.textContent = 'Download started';
+        statusEl.textContent = ['Download started', skippedSentencesNotice(skippedCount)]
+            .filter(Boolean).join('. ');
         return;
     }
     if (error?.name === 'AbortError' || controller.signal.aborted) {
@@ -853,6 +903,7 @@ async function executeScopedSaveAudioExport({
     let sentencesForExport = exportSentences;
     let indexForExport = exportCurrentIndex;
     let titleForExport = titleEl?.textContent || 'kokoro';
+    let skippedInDocument = 0;
 
     if (scope === EXPORT_SCOPE.DOCUMENT) {
         // Keep the playback sentence list / index cache intact. Document
@@ -870,12 +921,10 @@ async function executeScopedSaveAudioExport({
             controller.signal.aborted) {
             throwIfExportCancelled();
         }
-        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-        sentencesForExport = flattenDocumentExportSentences({
-            chapters: documentParts.chapters,
-            processContent,
-            segmenter,
-        });
+        const { exported, skippedCount } = documentExportSentences(
+            documentParts.chapters, settingsSnapshot);
+        sentencesForExport = exported;
+        skippedInDocument = skippedCount;
         assertExportBounds({
             indices: sentencesForExport.map((_, i) => i),
             sentences: sentencesForExport,
@@ -962,6 +1011,7 @@ async function executeScopedSaveAudioExport({
         audioManager.generation !== exportGeneration) {
         throwIfExportCancelled();
     }
+    return skippedInDocument;
 }
 
 /** Run one Save Audio click: fence generation, synthesize, download. */
@@ -984,8 +1034,9 @@ async function handleSaveAudioExportClick() {
     });
 
     let error = null;
+    let skippedCount = 0;
     try {
-        await executeScopedSaveAudioExport({
+        skippedCount = await executeScopedSaveAudioExport({
             controller,
             exportGeneration,
             scope,
@@ -995,7 +1046,7 @@ async function handleSaveAudioExportClick() {
     } catch (caught) {
         error = caught;
     }
-    reportSaveAudioExportResult(error, controller);
+    reportSaveAudioExportResult(error, controller, skippedCount);
     clearSaveAudioExportSession(controller);
 }
 
@@ -1225,6 +1276,7 @@ async function initialize() {
     activeReaderRevision = null;
     documentExportAvailable = false;
     sessionAudioSettings = null;
+    showSkipNotice(0);
     audioManager.clear();
     textDisplay.textContent = '';
 
@@ -1316,9 +1368,10 @@ async function initialize() {
     // Process Content
     // Need segmenter
     const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-    const result = processContent(content, segmenter);
+    const result = processContentForBackend(content, segmenter, sessionAudioSettings);
 
     sentences = result.sentences;
+    showSkipNotice(result.skippedCount || 0);
     window.renderData = result.renderData; // Legacy global or just pass? renderText depends on it.
 
     audioManager.setSentences(sentences);
@@ -1347,6 +1400,9 @@ async function initialize() {
     // but respect the EPUB reader's preference if provided.
     const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested;
     navigate(initialIndex, shouldAutoplay);
+    if (sentences.length === 0 && result.skippedCount > 0) {
+        statusEl.textContent = ONNX_NOTHING_TO_READ;
+    }
 }
 
 function appendOverlayImageBlock(block) {
