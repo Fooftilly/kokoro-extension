@@ -5,9 +5,9 @@ import {
 
 // Entries copied from the pinned CMUdict revision.
 const dictionary = parseEnglishLexicon([
-    "'em AH0 M", "'n AH0 N", "'s EH1 S", 'a AH0', 'are AA1 R', 'as AE1 Z', 'big B IH1 G',
-    'books B UH1 K S', 'budget B AH1 JH IH0 T', 'c S IY1', 'good G UH1 D',
-    'he HH IY1', 'hello HH AH0 L OW1', 'i AY1', 'is IH1 Z', 'left L EH1 F T',
+    "'em AH0 M", "'n AH0 N", "'s EH1 S", 'a AH0', 'an AH0 N', 'are AA1 R', 'as AE1 Z', 'big B IH1 G',
+    'books B UH1 K S', 'budget B AH1 JH IH0 T', 'c S IY1', 't T IY1', 'good G UH1 D',
+    'he HH IY1', 'hello HH AH0 L OW1', 'i AY1', 'is IH1 Z', 'left L EH1 F T', 'shirt SH ER1 T',
     "man's M AE1 N Z", 'many M EH1 N IY0', 'ms M IH1 Z', "o'brien OW0 B R AY1 AH0 N",
     'said S EH1 D', 'students S T UW1 D AH0 N T S', "students' S T UW1 D AH0 N T S",
     'the DH AH0', 'then DH EH1 N', 'us AH1 S', 'vitamin V AY1 T AH0 M AH0 N',
@@ -75,7 +75,22 @@ describe('ONNX English G2P punctuation and letters', () => {
         expect(listUnsupportedEnglishWords(text, dictionary)).toEqual([]);
     });
 
+    test('plural initialisms before an apostrophe (#271, #272)', () => {
+        expect(ipa("The M Ps' budget.")).toBe('ðə ˈɛm pˈiz bˈʌʤɪt.');
+        expect(ipa("The C E Os' budget.")).toBe('ðə sˈi ˈi ˈoʊz bˈʌʤɪt.');
+        expect(ipa("He said 'many P Cs' then.")).toBe('hˈi sˈɛd “mˈɛni pˈi sˈiz” ðˈɛn.');
+        expect(ipa("The 'good U R Ls' are big.")).toBe('ðə “ɡˈʊd jˈu ˈɑɹ ˈɛlz” ˈɑɹ bˈɪɡ.');
+    });
+
+    test('"A" before a single letter is the article', () => {
+        expect(ipa('A T shirt is big.')).toBe('ə tˈi ʃˈɚt ˈɪz bˈɪɡ.');
+        expect(ipa("An A I 's budget.")).toBe('ən ˈeɪ ˈaɪz bˈʌʤɪt.');
+        expect(ipa('A B C is big.')).toBe('ˈeɪ bˈi sˈi ˈɪz bˈɪɡ.');
+    });
+
     test('title-case words after a single letter are still words', () => {
+        expect(ipa('Vitamin C Is the Budget')).toBe('vˈaɪtəmən sˈi ˈɪz ðə bˈʌʤɪt');
+        expect(ipa('Vitamin C Is a Budget')).toBe('vˈaɪtəmən sˈi ˈɪz ə bˈʌʤɪt');
         expect(ipa('Vitamin C Is Good')).toBe('vˈaɪtəmən sˈi ˈɪz ɡˈʊd');
         expect(ipa('A man\'s')).toBe('ə mˈænz');
     });

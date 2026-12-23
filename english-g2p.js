@@ -15,7 +15,7 @@ const PHONES = Object.freeze({
 });
 const VALID_WORD = /^'?[a-z]+(?:['-][a-z]+)*'?$/;
 const WORD = /[a-z]+(?:['-][a-z]+)*/iy;
-const INITIALISM = /[A-Z](?:\s+[A-Z])*\s+[A-Z]s?(?![A-Za-z'-])/y;
+const INITIALISM = /[A-Z](?:\s+[A-Z])*\s+[A-Z]s?(?!'?[A-Za-z]|-)/y;
 const CLOSING = '.,!?;:)”—…';
 const OPENING = '(“';
 
@@ -89,9 +89,13 @@ export function discloseOnnxEnglishG2pLimits() {
 function matchInitialism(input, offset) {
     INITIALISM.lastIndex = offset;
     const run = INITIALISM.exec(input)?.[0] || '';
-    // "Vitamin C Is Good": a title-case word after one letter is not a plural.
+    const rest = input.slice(offset + run.length);
+    // "Vitamin C Is Good", "Vitamin C Is the Answer": a title-case word after
+    // one letter is not a plural.
     if (/^[A-Z]\s+(?:As|Is|Ms|Us)$/.test(run) &&
-        /^\s+[A-Z]/.test(input.slice(offset + run.length))) return '';
+        /^\s+(?:[A-Z]|(?:an?|the)\b)/.test(rest)) return '';
+    // "A T shirt": the article, unlike "A I 's".
+    if (/^A\s+[A-Z]$/.test(run) && !/^\s's\b/.test(rest)) return '';
     return run;
 }
 
