@@ -2714,6 +2714,27 @@ window.addEventListener('message', (event) => {
             event.data.readerSessionId,
         );
     }
+});
+
+/** The player shows the last published chapter, so earlier books can go. */
+function commitRenderedChapter() {
+    const { sourceBook } = lastPublishedReload;
+    if (lastPublishedReload.requestId === chapterRequestId) {
+        renderedChapterRevision = lastPublishedReload.revision;
+        renderedChapterRequestId = chapterRequestId;
+        renderedChapterContinuous = lastPublishedReload.continuousReader;
+        renderedChapterHref = lastPublishedReload.chapterHref;
+        renderedChapterSourceBook = sourceBook;
+        renderedTextDocument = sourceBook ? null : textDocument;
+        renderedPdfDocument = sourceBook || textDocument ? null : pdfDocument;
+        renderedChapterItem = lastPublishedReload.chapterItem;
+        renderedNextChapter = lastPublishedReload.nextChapter;
+    }
+    lastPublishedReload = null;
+    releaseRetiredBooks();
+}
+
+window.addEventListener('message', (event) => {
     // Accept a successful reload only from our own extension iframe and
     // only for the latest published chapter of the currently selected book.
     // Earlier acknowledgements must not free images still in use by the player.
@@ -2722,23 +2743,7 @@ window.addEventListener('message', (event) => {
         event.data.readerSessionId === readerSessionId &&
         lastPublishedReload?.revision === event.data.revision &&
         lastPublishedReload.sourceBook === book) {
-        if (lastPublishedReload.requestId === chapterRequestId) {
-            renderedChapterRevision = event.data.revision;
-            renderedChapterRequestId = chapterRequestId;
-            renderedChapterContinuous = lastPublishedReload.continuousReader;
-            renderedChapterHref = lastPublishedReload.chapterHref;
-            renderedChapterSourceBook = lastPublishedReload.sourceBook;
-            renderedTextDocument = lastPublishedReload.sourceBook
-                ? null
-                : textDocument;
-            renderedPdfDocument = lastPublishedReload.sourceBook
-                ? null
-                : (textDocument ? null : pdfDocument);
-            renderedChapterItem = lastPublishedReload.chapterItem;
-            renderedNextChapter = lastPublishedReload.nextChapter;
-        }
-        lastPublishedReload = null;
-        releaseRetiredBooks();
+        commitRenderedChapter();
     }
     // Only the current EPUB iframe can request continuity; preserve valid
     // completions while a replacement picker is open, then handle them on
