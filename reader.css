@@ -493,3 +493,19 @@ body {
 }
 .paste-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .paste-note { margin: 0; font-size: 12px; }
+
+/* Reading list (#201) */
+.read-later-heading { margin: 0 0 6px; font-size: 1rem; }
+.read-later-list { margin: 0; padding: 0; list-style: none; }
+.read-later-list li { padding: 8px 0; border-top: 1px solid var(--border-color); }
+.read-later-title { overflow-wrap: anywhere; font-weight: 600; }
+.read-later-list .nav-btn {
+    flex: 0 1 auto;
+    padding: 3px 9px;
+    font-size: 12px;
+    color: inherit;
+    background: transparent;
+    border: 1px solid var(--border-color);
+}
+.read-later-list .nav-btn:hover:not(:disabled) { background: var(--hover-color); }
+.read-later-list .nav-btn:disabled { opacity: 0.45; }

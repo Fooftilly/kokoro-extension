@@ -55,6 +55,10 @@ import {
 } from './reader-progress.js';
 import './tts-providers.js';
 import './local-voice-mixing.js';
+import './read-later.js';
+import { setUpReadLaterPanel } from './read-later-panel.js';
+
+const ReadLater = globalThis.KokoroReadLater;
 
 const fileInput = document.getElementById('fileInput');
 const filePickerOverlay = document.getElementById('filePickerOverlay');
@@ -479,10 +483,14 @@ async function clearCurrentDocumentProgress() {
             progressRevision: (currentDocumentMeta.progressRevision || 0) + 1,
         };
     }
+    await removeStoredProgress(id);
+}
+
+async function removeStoredProgress(documentId) {
     try {
         await runExclusiveProgressMutation(async () => {
             const stored = await browser.storage.local.get(null);
-            const plan = planProgressRemove(stored || {}, id);
+            const plan = planProgressRemove(stored || {}, documentId);
             if (plan.set && Object.keys(plan.set).length) {
                 await browser.storage.local.set(plan.set);
             }
@@ -903,7 +911,17 @@ filePickerOverlay.addEventListener('drop', (e) => {
     if (file) handleFile(file);
 }, false);
 
-async function handleFile(file, { pasted = false } = {}) {
+function handleFile(file, { pasted = false } = {}) {
+    return replaceDocument(file.name, async (requestId) => {
+        const format = detectDocumentFormat(file);
+        if (format === 'epub') await loadEpub(file, requestId);
+        else if (format === 'pdf') await loadPdfDocument(file, requestId);
+        else await loadTextDocument(file, format, requestId, pasted);
+    });
+}
+
+/** Load another document, and close the picker once it has taken over. */
+async function replaceDocument(name, load) {
     const requestId = ++fileRequestId;
     // Aborting abandoned reads prevents large EPUB buffers from accumulating
     // when a second file is selected before the first read completes.
@@ -916,13 +934,10 @@ async function handleFile(file, { pasted = false } = {}) {
     loadingStatus.textContent = 'Loading document...';
     loadingStatus.style.display = 'block';
 
-    if (fileNameDisplay) fileNameDisplay.textContent = file.name;
+    if (fileNameDisplay) fileNameDisplay.textContent = name;
 
     try {
-        const format = detectDocumentFormat(file);
-        if (format === 'epub') await loadEpub(file, requestId);
-        else if (format === 'pdf') await loadPdfDocument(file, requestId);
-        else await loadTextDocument(file, format, requestId, pasted);
+        await load(requestId);
         // Only a successfully parsed and current document may hide the picker.
         if (requestId === fileRequestId) {
             clearPickerDragState();
@@ -1155,23 +1170,8 @@ async function loadTextDocument(file, format, requestId, pasted = false) {
     if (!commitOrSkipDocumentIdentity(
         identity, priorProgressRevision, identityGeneration)) return;
 
-    // Preserve the existing EPUB if reading/parsing fails, and hand its image
-    // URLs over only after the text chapter has rendered in the iframe.
-    const oldBook = book;
-    const oldPdf = pdfDocument;
-    chapterRequestId++;
-    book = null;
-    textDocument = { blocks, title: file.name, pasted };
-    pdfDocument = null;
-    deferredChapterEndRevision = null;
-    if (oldBook) retiringBooks.add(oldBook);
-    if (oldPdf) void disposePdfDocument(oldPdf);
-    currentChapterBlocks = blocks;
-    currentChapterCanonicalBlocks = blocks;
-    currentActiveItem = null;
-    currentToc = [{ href: 'document:0', label: file.name }];
-    resumeAutoplayForNewDocument();
-    renderChapterList(currentToc, { autoActivate: false });
+    commitTextDocument({ blocks, title: file.name, pasted },
+        [{ href: 'document:0', label: file.name }]);
     resetBookmarkProgressFence();
     await offerResumeOrStart();
     await refreshBookmarksPanel();
@@ -1180,6 +1180,185 @@ async function loadTextDocument(file, format, requestId, pasted = false) {
     // Subsequent storage failures are reported by startTextChapterLoad() in
     // the reader's visible alert, without rolling back a committed document.
 }
+
+function commitTextDocument(source, toc) {
+    // Preserve the existing EPUB if reading/parsing fails, and hand its image
+    // URLs over only after the text chapter has rendered in the iframe.
+    const oldBook = book;
+    const oldPdf = pdfDocument;
+    chapterRequestId++;
+    book = null;
+    textDocument = source;
+    pdfDocument = null;
+    deferredChapterEndRevision = null;
+    if (oldBook) retiringBooks.add(oldBook);
+    if (oldPdf) void disposePdfDocument(oldPdf);
+    currentChapterBlocks = source.blocks;
+    currentChapterCanonicalBlocks = source.blocks;
+    currentActiveItem = null;
+    currentToc = toc;
+    resumeAutoplayForNewDocument();
+    renderChapterList(currentToc, { autoActivate: false });
+}
+
+// --- Reading list (#201) ---
+// The queue is one document whose chapters are the articles.
+
+const articleHref = (id) => 'article:' + id;
+const articleId = (item) => item.href.slice('article:'.length);
+/** A backend that is down fails for every article; do not go through them all. */
+const MAX_FAILURES_IN_A_ROW = 3;
+
+/** The queue, and the current article even if it is not queued any more. */
+function articleToc(list, currentItem = null) {
+    const known = new Map(currentToc.map((item) => [item.href, item]));
+    const toc = list
+        .filter((article) => article.status === 'queued' || articleHref(article.id) === currentItem?.href)
+        .map((article) => known.get(articleHref(article.id)) ||
+            { href: articleHref(article.id), label: article.title });
+    if (currentItem && !toc.includes(currentItem)) {
+        toc.splice(Math.min(textDocument.position, toc.length), 0, currentItem);
+    }
+    return toc;
+}
+
+function playArticle(id) {
+    return replaceDocument('Reading list', async (requestId) => {
+        const list = await ReadLater.readList(browser.storage.local);
+        if (requestId !== fileRequestId) return;
+        const article = list.find((candidate) => candidate.id === id);
+        if (!article) throw new Error('The article is no longer in the reading list.');
+        commitOrSkipDocumentIdentity(null, 0, ++documentIdentityGeneration);
+        const item = { href: articleHref(id), label: article.title };
+        currentToc = [item];
+        commitTextDocument({
+            blocks: [], title: 'Reading list', isReadingList: true,
+            position: 0, // of the current article in the stored list
+            failuresInARow: 0,
+        }, articleToc(list, item));
+        hideResumeBanner();
+        hideBookmarksPanel();
+        activateChapter(item);
+    });
+}
+
+/** Where to start: at the saved position of an article that is not finished. */
+async function articleStartBlock(documentId, article, blocks) {
+    if (article?.status === 'done') return 0;
+    const stored = await browser.storage.local.get(null);
+    const saved = readProgressRecord(stored || {}, documentId)?.blockIndex;
+    return Number.isInteger(saved) && saved < blocks.length ? saved : 0;
+}
+
+async function startArticleLoad(item) {
+    const source = textDocument;
+    const requestId = ++chapterRequestId;
+    const isCurrent = () => source === textDocument && requestId === chapterRequestId;
+    clearProgressSaveTimer();
+    resetBookmarkProgressFence();
+    chapterErrorMsg.hidden = true;
+    chapterErrorMsg.textContent = '';
+    const id = articleId(item);
+    try {
+        const [list, stored] = await Promise.all([
+            ReadLater.readList(browser.storage.local), ReadLater.readBlocks(browser.storage.local, id),
+        ]);
+        if (!isCurrent()) return;
+        if (!stored) throw new Error('its text is no longer stored in this browser.');
+        const blocks = stored.map((block) => (
+            { ...block, html: escapePlainTextAsHtml(block.content), ids: [] }));
+        const documentId = documentIdFromDigest(id);
+        const position = list.findIndex((article) => article.id === id);
+        const startIndex = await articleStartBlock(documentId, list[position], blocks);
+        if (!isCurrent()) return;
+        if (position !== -1) source.position = position;
+        source.blocks = blocks;
+        source.title = item.label;
+        currentChapterBlocks = blocks;
+        currentChapterCanonicalBlocks = blocks;
+        currentDocumentMeta = {
+            documentId, name: item.label, size: 0, format: 'article',
+            progressRevision: (currentDocumentMeta?.progressRevision || 0) + 1,
+            openGeneration: documentOpenGeneration,
+        };
+        await sendToPlayer(blocks, item.label, blocks[0].content.slice(0, 100), startIndex,
+            requestId, null, true, item.href, { keepOutOfStorage: true, reportsEnd: true });
+    } catch (error) {
+        if (!isCurrent()) return;
+        chapterErrorMsg.textContent = `Cannot read "${item.label}": ` + String(error.message || error);
+        chapterErrorMsg.hidden = false;
+        await articleFailed(item);
+    }
+}
+
+/** Store the outcome of the current article, and go on if that was chosen. */
+async function leaveArticle(item, status, mayContinue) {
+    const source = textDocument;
+    const requestId = chapterRequestId;
+    const id = articleId(item);
+    const settings = await ReadLater.readSettings(browser.storage.local);
+    const list = await ReadLater.setStatus(browser.storage.local, id, status);
+    const isCurrent = () => source === textDocument && requestId === chapterRequestId;
+    if (isCurrent() && !readerPausedForPicker && mayContinue(settings)) {
+        const next = ReadLater.nextQueued(list, id, source.position);
+        if (next) {
+            currentToc = articleToc(list, item);
+            renderChapterList(currentToc, { autoActivate: false });
+            activateChapter(currentToc.find(({ href }) => href === articleHref(next.id)));
+            return true;
+        }
+    }
+    return !isCurrent();
+}
+
+async function articleEnded(item, revision) {
+    textDocument.failuresInARow = 0;
+    // A finished article starts from the top again.
+    void clearCurrentDocumentProgress();
+    let hasLeft = false;
+    try {
+        hasLeft = await leaveArticle(item, 'done', (settings) => settings.continueToNext);
+    } catch (error) {
+        console.warn('Cannot update the reading list', error);
+    }
+    if (hasLeft) return;
+    playerFrame.contentWindow.postMessage(
+        { type: 'KOKORO_READER_LAST_CHAPTER', revision }, window.location.origin);
+}
+
+async function articleFailed(item) {
+    const failures = ++textDocument.failuresInARow;
+    try {
+        await leaveArticle(item, 'failed', (settings) => (
+            settings.onFailure === 'skip' && failures < MAX_FAILURES_IN_A_ROW));
+    } catch (error) {
+        console.warn('Cannot update the reading list', error);
+    }
+}
+
+const readLaterPanel = setUpReadLaterPanel({
+    play: (id) => { void playArticle(id); },
+    removed: (ids) => {
+        for (const id of ids) void removeStoredProgress(documentIdFromDigest(id));
+    },
+});
+
+browser.storage.onChanged?.addListener((changes, area) => {
+    const change = area === 'local' && changes[ReadLater.LIST_KEY];
+    if (!change) return;
+    const list = change.newValue || [];
+    readLaterPanel?.render(list);
+    if (!textDocument?.isReadingList || !currentActiveItem) return;
+    const id = articleId(currentActiveItem);
+    const position = list.findIndex((article) => article.id === id);
+    if (position !== -1) textDocument.position = position;
+    const toc = articleToc(list, currentActiveItem);
+    if (toc.length === currentToc.length && toc.every((item, i) => item === currentToc[i])) return;
+    currentToc = toc;
+    renderChapterList(currentToc, { autoActivate: false });
+    selectActiveChapter(currentActiveItem);
+    updateNavButtons();
+});
 
 async function loadPdfDocument(file, requestId) {
     if (Number.isFinite(file.size) && file.size > MAX_PDF_DOCUMENT_BYTES) {
@@ -1506,6 +1685,8 @@ function selectActiveChapter(item) {
 
 function renderChapterList(toc, options = {}) {
     const autoActivate = options.autoActivate !== false;
+    const heading = document.getElementById('sidebarHeading');
+    if (heading) heading.textContent = textDocument?.isReadingList ? 'Articles' : 'Chapters';
     chapterList.innerHTML = '';
     flatToc = [];
     let subListId = 0;
@@ -1618,6 +1799,8 @@ function activateChapter(item, continuePlaying = false, forcedStartIndex = null,
             item.href, item.label, forcedStartIndex,
             options.resumeCandidate || null, options.bookmarkJump || null);
         void activeTextChapterWrite.catch(() => {});
+    } else if (textDocument?.isReadingList) {
+        activeTextChapterWrite = startArticleLoad(item);
     } else if (textDocument) {
         activeTextChapterWrite = startTextChapterLoad(
             item.label, forcedStartIndex, options.resumeCandidate || null,
@@ -2246,7 +2429,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         pendingAutoplay: options.suppressAutoplay
             ? false
             : (continuePlaying || settings.autoplayReader === true),
-        pendingContinuousReader: Boolean(requestedBook && settings.continuousReader === true),
+        pendingContinuousReader: Boolean(options.reportsEnd ||
+            (requestedBook && settings.continuousReader === true)),
         // Entire-document export is available for EPUB, text, and local-text PDFs.
         pendingDocumentExportAvailable: Boolean(book || textDocument || pdfDocument),
     };
@@ -2317,7 +2501,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
 }
 
 function continueAfterChapter(revision) {
-    if (!book || !renderedChapterContinuous || readerPausedForPicker ||
+    const isArticle = Boolean(textDocument?.isReadingList);
+    if (!(book || isArticle) || !renderedChapterContinuous || readerPausedForPicker ||
         revision !== renderedChapterRevision ||
         renderedChapterRequestId !== chapterRequestId ||
         lastContinuedRevision === revision) {
@@ -2330,6 +2515,10 @@ function continueAfterChapter(revision) {
     }
     deferredChapterEndRevision = null;
     lastContinuedRevision = revision;
+    if (isArticle) {
+        void articleEnded(renderedChapterItem, revision);
+        return;
+    }
     // Sidebar progress may have moved since this chapter was published.
     if (!renderedNextChapter) {
         playerFrame.contentWindow.postMessage({
@@ -2840,6 +3029,13 @@ window.addEventListener('message', (event) => {
         event.origin === window.location.origin &&
         event.data?.type === 'KOKORO_READER_CHAPTER_ENDED') {
         continueAfterChapter(event.data.revision);
+    }
+    if (event.source === playerFrame.contentWindow &&
+        event.origin === window.location.origin &&
+        event.data?.type === 'KOKORO_READER_PLAYBACK_FAILED' && textDocument?.isReadingList &&
+        event.data.revision === renderedChapterRevision &&
+        renderedChapterRequestId === chapterRequestId) {
+        void articleFailed(renderedChapterItem);
     }
     // Explicit Play after Close/Cancel resumes the existing document and
     // re-enables continuous handoff. Never clear the latch for an unknown

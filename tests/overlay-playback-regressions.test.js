@@ -474,6 +474,19 @@ describe('overlay playback with the real audio manager', () => {
             delete window.hasReceivedData;
         });
 
+        test('the reader hears about a failure during playback, not while paused (#201)', async () => {
+            const failures = () => window.postMessage.mock.calls
+                .filter(([message]) => message?.type === 'KOKORO_READER_PLAYBACK_FAILED')
+                .map(([message]) => message.revision);
+            failSynthesis = true;
+            await openChapter(2, 'Chapter two text.');
+            expect(failures()).toEqual([2]);
+            Object.assign(local, { pendingAutoplay: false, pendingReaderReloadRevision: 3 });
+            fromReader('RELOAD_DATA');
+            await flush();
+            expect(failures()).toEqual([2]);
+        });
+
         test('Pause while the next chapter loads opens that chapter paused (#257)', async () => {
             button('playPause').click();
             await openChapter(2, 'Chapter two text.');

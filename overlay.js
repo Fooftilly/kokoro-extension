@@ -2061,6 +2061,7 @@ async function navigate(index, forcePlay = null) {
         spinnerEl.style.display = 'none';
         if (e.name === 'AbortError') return;
         console.error("Playback error", e);
+        const wasPlaying = !isPaused;
         // Do not let Play resume the preceding sentence under the failed one's
         // highlight. Clear the stale media source and expose the recovery action.
         isPaused = true;
@@ -2072,6 +2073,10 @@ async function navigate(index, forcePlay = null) {
         statusEl.textContent = playbackErrorStatus();
         retryBtn.style.display = 'inline-flex';
         clearOriginPageHighlight();
+        // The reading list can go on to its next article (#201).
+        if (wasPlaying && Number.isSafeInteger(activeReaderRevision)) {
+            postToHostPage({ type: 'KOKORO_READER_PLAYBACK_FAILED', revision: activeReaderRevision });
+        }
     }
 }
 

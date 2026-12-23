@@ -286,6 +286,50 @@ describe('background.js logic', () => {
         expect(getArg.mediaPipeVoice).toBe('');
     });
 
+    describe('reading list (#201)', () => {
+        const page = { id: 31, title: 'Story', url: 'https://news.example.com/a?id=1' };
+        let stored;
+
+        beforeEach(() => {
+            globalThis.TextEncoder ??= require('node:util').TextEncoder; // jsdom has none
+            Object.defineProperty(globalThis, 'crypto', {
+                value: require('node:crypto').webcrypto, configurable: true,
+            });
+            stored = {};
+            browser.storage.local.get.mockImplementation(async (defaults) => ({ ...defaults, ...stored }));
+            browser.storage.local.set.mockImplementation(async (values) => {
+                Object.assign(stored, values);
+            });
+            browser.tabs.sendMessage.mockResolvedValue({
+                text: 'One. Two.', content: [{ type: 'text', content: 'One.', html: '<b>One.</b>' },
+                    { type: 'image', src: 'https://x.test/i.png' }, { type: 'text', content: 'Two.' }],
+            });
+        });
+
+        test.each([['queue-article', 'queued'], ['save-article', 'saved']])(
+            '%s keeps the text and opens no player', async (menuItemId, status) => {
+                await browser.contextMenus.onClicked.addListener.mock.calls[0][0]({ menuItemId }, page);
+                const [item] = stored.readLaterList;
+                expect(item).toMatchObject({ title: 'Story', url: page.url, status, characters: 8 });
+                expect(stored['readLaterText:' + item.id]).toEqual(
+                    [{ type: 'text', content: 'One.' }, { type: 'text', content: 'Two.' }]);
+                expect(stored.pendingText).toBeUndefined();
+            });
+
+        test('the popup can add the open page, but a web page cannot', async () => {
+            browser.tabs.query.mockResolvedValue([page]);
+            const listener = browser.runtime.onMessage.addListener.mock.calls[0][0];
+            await listener({ action: 'SAVE_ARTICLE', queue: true }, { tab: page });
+            expect(stored.readLaterList).toBeUndefined();
+            expect(await listener({ action: 'SAVE_ARTICLE', queue: true }, {}))
+                .toEqual({ success: true, message: 'Added to the queue.' });
+            browser.tabs.sendMessage.mockResolvedValue({ text: '' });
+            expect(await listener({ action: 'SAVE_ARTICLE', queue: true }, {}))
+                .toMatchObject({ success: false });
+            expect(stored.readLaterList).toHaveLength(1);
+        });
+    });
+
     describe('site profiles (#205)', () => {
         const site = 'https://news.example.com';
         const read = async (url, { backend = 'mediapipe', enabled = true } = {}) => {

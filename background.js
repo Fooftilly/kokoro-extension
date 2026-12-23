@@ -4,6 +4,7 @@ try {
         importScripts('tts-providers.js');
         importScripts('local-voice-mixing.js');
         importScripts('site-profiles.js');
+        importScripts('read-later.js');
         importScripts('toolbar-status.js');
         // Classic catalog lite + readiness (Chrome SW cannot dynamic-import ES modules).
         importScripts('model-catalog-lite.js');
@@ -21,6 +22,9 @@ const TtsProviders = typeof require === 'function'
 const SiteProfiles = typeof require === 'function'
     ? require('./site-profiles.js')
     : globalThis.KokoroSiteProfiles;
+const ReadLater = typeof require === 'function'
+    ? require('./read-later.js')
+    : globalThis.KokoroReadLater;
 const LocalVoice = typeof require === 'function'
     ? require('./local-voice-mixing.js')
     : globalThis.KokoroLocalVoiceMixing;
@@ -40,6 +44,16 @@ browser.runtime.onInstalled.addListener(() => {
     browser.contextMenus.create({
         id: "read-article-kokoro",
         title: "Read Article with Kokoro TTS",
+        contexts: ["page"]
+    });
+    browser.contextMenus.create({
+        id: "queue-article",
+        title: "Add Article to Queue",
+        contexts: ["page"]
+    });
+    browser.contextMenus.create({
+        id: "save-article",
+        title: "Save Article for Later",
         contexts: ["page"]
     });
 });
@@ -387,41 +401,55 @@ async function siteSettingsForPage(url) {
     }
 }
 
+/** Ask the page for its article. Reports a problem itself and returns null then. */
+async function extractArticle(tab) {
+    const parse = () => browser.tabs.sendMessage(tab.id, { action: "PARSE_ARTICLE" });
+    try {
+        // Robust Send: Try once, if fail, inject and retry
+        try {
+            const response = await parse();
+            if (!response?.text) throw new Error("No text returned");
+            return response;
+        } catch (e) {
+            console.log("Initial parse failed, trying to inject...", e);
+            await ensureContentScript(tab.id);
+            const response = await parse();
+            if (response?.text) return response;
+            notify("Kokoro TTS", "Could not extract article text.");
+        }
+    } catch (e) {
+        console.error("Parse failed after retry:", e);
+        notify("Kokoro TTS Error", "Reload the page to use this feature.");
+    }
+    return null;
+}
+
+/** Keep a copy of the page's article in the reading list (#201). */
+async function saveArticle(tab, status) {
+    const article = await extractArticle(tab);
+    if (!article) return { success: false, reported: true, error: 'This page could not be read.' };
+    try {
+        const { replaced } = await ReadLater.addArticle(browser.storage.local, {
+            title: tab.title, url: tab.url, content: article.content, text: article.text,
+        }, status);
+        const place = status === 'queued' ? 'Added to the queue.' : 'Saved for later.';
+        return { success: true, message: replaced ? place + ' It replaces the earlier copy.' : place };
+    } catch (error) {
+        console.error('Cannot save the article', error);
+        return { success: false, error: String(error?.message || error) };
+    }
+}
+
 async function handleTtsAction(tab, actionType, selectionText = "") {
     let text = "";
     let structuredContent = null;
     const isArticleMode = actionType === "read-article-kokoro" || actionType === "read-article";
 
     if (isArticleMode) {
-        // We need to ask the content script to parse the page
-        try {
-            // Robust Send: Try once, if fail, inject and retry
-            try {
-                const response = await browser.tabs.sendMessage(tab.id, { action: "PARSE_ARTICLE" });
-                if (response && response.text) {
-                    text = response.text;
-                    structuredContent = response.content;
-                } else {
-                    throw new Error("No text returned");
-                }
-            } catch (e) {
-                // Retry logic
-                console.log("Initial parse failed, trying to inject...", e);
-                await ensureContentScript(tab.id);
-                const response = await browser.tabs.sendMessage(tab.id, { action: "PARSE_ARTICLE" });
-                if (response && response.text) {
-                    text = response.text;
-                    structuredContent = response.content;
-                } else {
-                    notify("Kokoro TTS", "Could not extract article text.");
-                    return;
-                }
-            }
-        } catch (e) {
-            console.error("Parse failed after retry:", e);
-            notify("Kokoro TTS Error", "Reload the page to use this feature.");
-            return;
-        }
+        const article = await extractArticle(tab);
+        if (!article) return;
+        text = article.text;
+        structuredContent = article.content;
     } else {
         text = selectionText;
     }
@@ -572,6 +600,12 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
 }
 
 browser.contextMenus.onClicked.addListener(async (info, tab) => {
+    if (info.menuItemId === "queue-article" || info.menuItemId === "save-article") {
+        const result = await saveArticle(
+            tab, info.menuItemId === "queue-article" ? 'queued' : 'saved');
+        if (!result.reported) notify("Kokoro TTS", result.message || result.error);
+        return;
+    }
     if (info.menuItemId === "send-to-kokoro" || info.menuItemId === "read-article-kokoro") {
         await handleTtsAction(tab, info.menuItemId, info.selectionText);
     }
@@ -684,6 +718,11 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
         } catch (error) {
             return { success: false, error: String(error?.message || error) };
         }
+    }
+    if (request.action === "SAVE_ARTICLE" && !sender?.tab) {
+        const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+        return tab ? saveArticle(tab, request.queue === true ? 'queued' : 'saved')
+            : { success: false, error: 'No page is open.' };
     }
     if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
         return ttsBackendCapabilitiesResponse(request);
