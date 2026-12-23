@@ -1569,7 +1569,7 @@ async function initialize({ retry = false } = {}) {
     // A file can hold several chapters: do not go back to the one before a skipped
     // one. "Skip again" does go back, to the last sentence that is read.
     nothingFromStart = !retry && startSentenceIndex === -1 &&
-        result.renderData.some((block, index) => index >= startBlock && block.skipped);
+        result.renderData.some((block) => block.skipped && block.blockIndex >= startBlock);
     if (nothingFromStart) {
         currentIndex = initialIndex;
         showPlaybackEnd();
