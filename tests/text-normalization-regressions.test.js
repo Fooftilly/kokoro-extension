@@ -93,6 +93,10 @@ describe('text normalization regressions', () => {
             ['John Smith Sr. arrived.', /Smith Senior arrived/],
             ['Plan for Mon. and Tue.', /Monday and Tuesday/],
             ['Closed Sat., Jan 3', /Saturday, January third/],
+            ['The Fri. deadline moved.', /The Friday deadline/],
+            ['The Tues. and Thurs. classes.', /The Tuesday and Thursday classes/],
+            ['Team A Vs. Team B tonight.', /Team A versus Team B/],
+            ['Plan A Vs Plan B compared.', /Plan A versus Plan B/],
         ])('still expands "%s"', (input, expected) => {
             expect(speak(input)).toMatch(expected);
         });
@@ -127,9 +131,26 @@ describe('text normalization regressions', () => {
             ['It is 12 in. long.', 'It is 12 inches long.'],
             ['It measures 12 in, roughly.', 'It measures 12 inches, roughly.'],
             ['Size 5 in x 7 in', 'Size 5 inches by 7 inches'],
+            ['A 27in monitor.', 'A 27 inches monitor.'],
+            ['A 5in by 7in card.', 'A 5 inches by 7 inches card.'],
+            ['He said "it is 12 in" today.', 'He said "it is 12 inches" today.'],
+            ['The 6 in/15 cm pipe.', 'The 6 inches/15 centimeters pipe.'],
+            ['The pipe is 12 in…', 'The pipe is 12 inches…'],
         ])('still expands "%s"', (input, expected) => {
             expect(speak(input)).toBe(expected);
         });
+    });
+
+    test('a dictionary word after "in" keeps it a preposition', () => {
+        require('../pronunciation-dictionary.js');
+        window.kokoroCustomPronunciations = {
+            version: 1, rules: [{ match: 'stock', replacement: 'stawk', enabled: true }],
+        };
+        try {
+            expect(speak('Only 2 in stock.')).toBe('Only 2 in stawk.');
+        } finally {
+            delete window.kokoroCustomPronunciations;
+        }
     });
 
     describe('numeric dates (#254)', () => {
@@ -139,6 +160,10 @@ describe('text normalization regressions', () => {
             ['Born 07-04-1990', 'Born the fourth of July, 1990'],
             ['Due 25.12.2023 at noon.', 'Due the twenty fifth of December, 2023 at noon.'],
             ['From 1990-2000 it grew.', 'From 1990 to 2 thousand it grew.'],
+            ['Open 12/25-12/31/2023.', 'Open December twenty fifth to the thirty first of December, 2023.'],
+            ['Open 1/5-1/10/2024.', 'Open January fifth to the tenth of January, 2024.'],
+            ['Open 12/25 - 12/31/2023.', 'Open December twenty fifth to the thirty first of December, 2023.'],
+            ['Open 24.12-31.12.2023.', 'Open 24.12 to the thirty first of December, 2023.'],
         ])('"%s" becomes "%s"', (input, expected) => {
             expect(speak(input)).toBe(expected);
         });
@@ -149,6 +174,8 @@ describe('text normalization regressions', () => {
         ['Чаша', 'Čaša'],
         ['Ђурђевак', 'Đurđevak'],
         ['Џип', 'Džip'],
+        ['Ауто-пут', 'Auto-put'],
+        ['Шест-седам', 'Šest-sedam'],
     ])('speaks %s the same as %s (#255)', (cyrillic, latin) => {
         expect(speak(`Hello ${cyrillic} here.`)).toBe(speak(`Hello ${latin} here.`));
     });

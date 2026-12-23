@@ -217,6 +217,9 @@ export function processContent(blocks, segmenter) {
                 const pronunciations = protectPronunciations(segText);
                 let spokenText = pronunciations.text;
 
+                // An attached "27in" is always a measurement; compromise would split it.
+                spokenText = spokenText.replace(/\b(\d+)in\b/g, '$1 inches');
+
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
                 if (window.nlp) {
@@ -460,6 +463,8 @@ export function processContent(blocks, segmenter) {
                     "January", "February", "March", "April", "May", "June",
                     "July", "August", "September", "October", "November", "December"
                 ];
+                const spokenDate = (month, day, year) =>
+                    `the ${numberToOrdinal(parseInt(day, 10))} of ${months[parseInt(month, 10) - 1]}, ${year}`;
                 const fullMonthNames = Object.keys(monthMap).sort((a, b) => b.length - a.length).join('|');
 
                 // Date normalization: 2023-12-25 -> the 25th of December, 2023
@@ -484,20 +489,10 @@ export function processContent(blocks, segmenter) {
                     return `the ${ordinal} of ${fullMonth}, ${year}`;
                 });
 
-                // Numeric Date: MM/DD/YYYY or MM-DD-YYYY (US)
+                // Numeric Date: MM-DD-YYYY (US)
                 // Like the ISO form above, must run before the range rule consumes "12-25".
-                spokenText = spokenText.replace(/(?<!\d[\/\-])\b(0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])[\/\-](\d{4})\b/g, (match, mStr, dStr, year) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
-                });
-
-                // Numeric Date: DD.MM.YYYY (Euro)
-                spokenText = spokenText.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{4})\b/g, (match, dStr, mStr, year) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
-                });
+                spokenText = spokenText.replace(/(?<!\d[/-])\b(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])-(\d{4})\b/g,
+                    (match, m, d, year) => spokenDate(m, d, year));
 
                 // Year Pronunciation: 1805 -> eighteen o five
                 // Pattern: 1101-1909 (XX0X format, where middle is 0 and last is non-zero)
@@ -522,6 +517,13 @@ export function processContent(blocks, segmenter) {
                     }
                     return `${p1} to ${p2}`;
                 });
+
+                // Numeric Date: MM/DD/YYYY (US) and DD.MM.YYYY (Euro)
+                // After the range rule, which needs the digits of "12/25-12/31/2023".
+                spokenText = spokenText.replace(/\b(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(\d{4})\b/g,
+                    (match, m, d, year) => spokenDate(m, d, year));
+                spokenText = spokenText.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{4})\b/g,
+                    (match, d, m, year) => spokenDate(m, d, year));
 
                 const ordinalRomanMap = {
                     "I": "first", "II": "second", "III": "third", "IV": "fourth", "V": "fifth", "VI": "sixth", "VII": "seventh", "VIII": "eighth", "IX": "ninth", "X": "tenth",
@@ -649,6 +651,9 @@ export function processContent(blocks, segmenter) {
                     return val ? `${val}${suffix || ''}` : match;
                 });
 
+                // Before the plural rule below, which leaves a "Vs" of its own ("TVs" -> "T Vs").
+                spokenText = spokenText.replace(/\bVs\b\.?/g, 'versus');
+
                 // Acronyms with plural or possessive 's' (LMs, LLMs, MIT’s) — after contractions (#7/#8).
                 // Plural suffix stays glued to the last letter ("M M Cs"); possessive keeps a space ("M M C 's").
                 spokenText = spokenText.replace(
@@ -727,7 +732,7 @@ export function processContent(blocks, segmenter) {
                     return `the ${numberToOrdinal(d)} of ${fullMonth}`;
                 });
 
-                spokenText = spokenText.replace(/([a-zA-Z0-9.])-(?=[a-zA-Z0-9.])/g, '$1 ');
+                spokenText = spokenText.replace(/([\p{L}\p{N}.])-(?=[\p{L}\p{N}.])/gu, '$1 ');
                 spokenText = spokenText.replace(/\b(\d)000\b/g, '$1 thousand');
                 spokenText = spokenText.replace(/\b(\d{2})00\b/g, '$1 hundred');
 
@@ -739,8 +744,8 @@ export function processContent(blocks, segmenter) {
                     { regex: /\bet\s+al\./gi, replacement: "and others" },
                     { regex: /\bibid\./gi, replacement: "ibidem" },
                     { regex: /\bfl\./gi, replacement: "flourished" },
-                    // Not the software names "VS"/"VSCode", nor "Vs" from a spelled plural ("T Vs").
-                    { regex: /\bvs\b\.?|(?<!\b[A-Z] )\bVs\b\.?|\bVS\./g, replacement: "versus" },
+                    // Not the software names "VS"/"VSCode". "Vs" was expanded above.
+                    { regex: /\bvs\b\.?|\bVS\./g, replacement: "versus" },
                     { regex: /\bv\./g, replacement: "versus" }, // Lowercase v. only, avoids "John V. Smith"
                     { regex: /\betc\./gi, replacement: "et cetera" },
                     { regex: /\bapprox\./gi, replacement: "approximately" },
@@ -773,7 +778,7 @@ export function processContent(blocks, segmenter) {
                     "Fri": "Friday", "Sat": "Saturday"
                 };
                 // Capitalised only, and not "the Sun.": "sun.", "sat." and "wed." are ordinary words.
-                spokenText = spokenText.replace(/(?<!\b[Tt]he )\b(Sun|Mon|Tues?|Wed|Thurs?|Fri|Sat)\./g, (match, d1) => dayMap[d1]);
+                spokenText = spokenText.replace(/\b((?<!\b[Tt]he )Sun|Mon|Tues?|Wed|Thurs?|Fri|Sat)\./g, (match, d1) => dayMap[d1]);
 
 
                 spokenText = spokenText.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\./gi, (match, m1) => {
@@ -842,8 +847,9 @@ export function processContent(blocks, segmenter) {
                     if (isYear || startsWithUpper) return match;
 
                     // Without a dot, "in" is a preposition ("1 in 10", "5 in total")
-                    // unless the measurement ends there or a dimension follows.
-                    if (following && !/^(?:[.,;:!?)\]×–-]|(?:x|by)\b)/.test(following)) return match;
+                    // when a word or number follows, other than the "x"/"by" of a dimension.
+                    // Private-use characters stand for words from the user's dictionary.
+                    if (/^(?!(?:x|by)\b)[\p{L}\p{N}\uE000-\uF8FF]/u.test(following)) return match;
 
                     return `${num} inches`;
                 });
