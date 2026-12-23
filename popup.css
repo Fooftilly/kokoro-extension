@@ -16,6 +16,7 @@
     --hover-bg: #007bff;
     --hover-text: #fff;
     --footer-bg: #fff;
+    --link-color: #0056b3;
     --status-success: green;
     --status-error: red;
     --header-height: 35px;
@@ -35,6 +36,7 @@
     --row-border: #333;
     --dropdown-bg: #2d2d2d;
     --footer-bg: #1e1e1e;
+    --link-color: #8ab4f8;
     --status-success: #4caf50;
     --status-error: #f44336;
 }
@@ -937,4 +939,17 @@ button:hover {
 #pronunciationReplacement {
     width: 100%;
     box-sizing: border-box;
+}
+
+/* About (#211) */
+#about p { margin: 8px 0; }
+.about-links { margin: 8px 0; padding: 0; list-style: none; }
+.about-links a {
+    display: inline-block;
+    padding: 5px 0;
+    color: var(--link-color);
+}
+.about-links a:focus-visible {
+    outline: 2px solid var(--text-color);
+    outline-offset: 2px;
 }

@@ -17,6 +17,8 @@
                 aria-controls="normalization" aria-selected="false" tabindex="-1">Normalization</button>
             <button type="button" class="tab" role="tab" id="tab-pronunciation" data-tab="pronunciation"
                 aria-controls="pronunciation" aria-selected="false" tabindex="-1">Pronunciation</button>
+            <button type="button" class="tab" role="tab" id="tab-about" data-tab="about"
+                aria-controls="about" aria-selected="false" tabindex="-1">About</button>
         </div>
         <button type="button" id="theme-toggle" title="Toggle Theme" aria-label="Switch to dark theme">
             <!-- Sun icon (shown in light mode) -->
@@ -310,6 +312,27 @@
                     <button type="button" id="pronunciationImportBtn" class="secondary-btn">Import JSON</button>
                 </div>
                 <p id="pronunciationImportStatus" class="note" role="status" aria-live="polite"></p>
+            </section>
+        </div>
+
+        <div id="about" class="content" role="tabpanel" aria-labelledby="tab-about" hidden>
+            <section class="settings-block" aria-labelledby="aboutHeading">
+                <h2 id="aboutHeading" class="section-heading">Kokoro TTS Sender</h2>
+                <p>Version <span id="aboutVersion">unknown</span></p>
+                <p>Free and open source under the MIT license.</p>
+                <ul class="about-links">
+                    <li><a href="https://github.com/Fooftilly/kokoro-extension"
+                        target="_blank" rel="noopener noreferrer">Source code</a></li>
+                    <li><a href="https://github.com/Fooftilly/kokoro-extension/issues/new?template=bug-report.yml"
+                        target="_blank" rel="noopener noreferrer">Report a bug</a></li>
+                    <li><a href="https://github.com/Fooftilly/kokoro-extension/issues/new?template=feature-request.yml"
+                        target="_blank" rel="noopener noreferrer">Request a feature</a></li>
+                    <li><a href="https://github.com/Fooftilly/kokoro-extension/releases"
+                        target="_blank" rel="noopener noreferrer">Release history</a></li>
+                </ul>
+                <p class="note">
+                    The links open GitHub in a new tab, and only when you click one.
+                </p>
             </section>
         </div>
     </div>

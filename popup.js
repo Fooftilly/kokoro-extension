@@ -1583,6 +1583,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
         const manifest = browser.runtime.getManifest();
         document.getElementById('version').textContent = `v${manifest.version}`;
+        document.getElementById('aboutVersion').textContent = manifest.version;
     } catch (e) {
         console.error("Error getting manifest version:", e);
     }
