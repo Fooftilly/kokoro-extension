@@ -24,7 +24,7 @@ const ROLE_FOR_SEMANTICS = Object.freeze({
     pagebreak: 'navigation', 'doc-pagebreak': 'navigation',
 });
 
-const URL_ONLY = /^(?:<?(?:https?:\/\/|www\.)[^\s<>]+>?[\s,;]*)+$/i;
+const WEB_ADDRESS = /^<?(?:https?:\/\/|www\.)[^\s<>]+>?[,;]*$/i;
 const REFERENCES_HEADING =
     /^(?:(?:\d+|[IVX]+)[.)]?\s+)?(?:references|bibliography|works cited|literature cited|reference list|list of references)\s*:?$/i;
 const FOOTNOTES_HEADING = /^(?:footnotes|endnotes)\s*:?$/i;
@@ -78,6 +78,10 @@ function headingLevel(block) {
     return /^h[1-6]$/.test(block.type) ? Number(block.type[1]) : 0;
 }
 
+function isOnlyLinks(text) {
+    return text.split(/\s+/).every((word) => WEB_ADDRESS.test(word));
+}
+
 function sectionRule(heading) {
     if (REFERENCES_HEADING.test(heading)) return 'references';
     return FOOTNOTES_HEADING.test(heading) ? 'citations' : null;
@@ -101,7 +105,7 @@ export function findSkippedBlocks(blocks, rules) {
             section = rule ? { level, rule } : null;
         }
         const rule = RULE_FOR_ROLE[block.role] || section?.rule ||
-            (URL_ONLY.test(text) ? 'links' : null);
+            (isOnlyLinks(text) ? 'links' : null);
         if (rule === 'references') hasReferences = true;
         if (rule && rules[rule] && blocks.length > 1) skipped.set(index, rule);
     });
@@ -140,7 +144,7 @@ function noteMarkRanges(body) {
 
 function bracketedRanges(text) {
     return [...text.matchAll(BRACKETED)].filter((match) => {
-        const before = text.slice(0, match.index);
+        const before = text.slice(Math.max(0, match.index - 40), match.index);
         const after = text.slice(match.index + match[0].length);
         // Attached to a longer word or punctuation, or after a space.
         return /(?:\p{L}{3}|[.,;:!?)\]”"’']|\s)$/u.test(before) &&

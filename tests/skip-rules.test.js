@@ -3,7 +3,7 @@
  */
 import { processContent } from '../text-processor.js';
 import {
-    SKIP_RULES, findSkippedBlocks, normalizeSkipRules, skipRoleForElement,
+    SKIP_RULES, blankCitations, findSkippedBlocks, normalizeSkipRules, skipRoleForElement,
 } from '../skip-rules.js';
 import { parseTextDocument } from '../document-formats.js';
 import { blocksFromPdfTextContent } from '../pdf-reader.js';
@@ -121,6 +121,17 @@ describe('skip rules (#203)', () => {
         const blocks = [text('https://example.com/a?b=1'), text('www.example.com, https://b.org'),
             text('Visit https://example.com today.')];
         expect(read(blocks).sentences.map((s) => s.blockIndex)).toEqual([2]);
+    });
+
+    test('hostile text does not slow the rules down', () => {
+        const blocks = ['www.'.repeat(20000) + ' <', '(' + 'Aaa Bbb, '.repeat(5000),
+            '(' + 'Smith, 2020; '.repeat(5000), 'word [1'.repeat(5000), '(Aa '.repeat(5000)];
+        const started = performance.now();
+        for (const content of blocks) {
+            findSkippedBlocks([text(content), text('End.')], ALL);
+            blankCitations(content, document.createElement('p'), { hasReferences: true });
+        }
+        expect(performance.now() - started).toBeLessThan(2000);
     });
 
     test('a passage that was selected on its own is always read', () => {
