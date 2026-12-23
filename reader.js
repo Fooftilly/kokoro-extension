@@ -1944,6 +1944,13 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 } = {}) {
     if (!bodyElement) return [];
 
+    // Sanitizing the block HTML later keeps role, but not epub:type.
+    for (const link of bodyElement.querySelectorAll('a')) {
+        if (/(?:^|\s)noteref(?:\s|$)/.test(link.getAttribute('epub:type') || '')) {
+            link.setAttribute('role', 'doc-noteref');
+        }
+    }
+
     // Playback needs displayable image URLs. Entire-document audio export only
     // needs speakable text — skip archive.createUrl to avoid retaining blobs.
     if (resolveImages) {
