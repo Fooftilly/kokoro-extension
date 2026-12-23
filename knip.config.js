@@ -29,6 +29,8 @@ module.exports = {
     // "!" marks what is shipped, for `knip --production`, which leaves out the tests.
     entry: [
         ...browserEntries.map((file) => file + '!'),
+        // Shipped for the acceptance scripts, which import it from the packaged extension.
+        'broader-g2p-disclosure.js!',
         'build.js',
         'scripts/*.{js,mjs}', // Run by hand, by a workflow, or from a Python script.
     ],

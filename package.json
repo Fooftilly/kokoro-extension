@@ -7,6 +7,7 @@
     "test": "jest",
     "lint": "eslint .",
     "knip": "knip --no-config-hints",
+    "knip:shipped": "knip --production --include files,dependencies --no-config-hints",
     "build": "node build.js",
     "package": "node build.js --package",
     "package:ci": "node build.js --package --skip-tests"

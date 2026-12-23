@@ -75,8 +75,8 @@ npm run package        # build + zip packages (Chrome zip + web-ext Firefox zip)
 
 - `knip.config.js` reads the entry points from the HTML pages, `importScripts` in `background.js`, and the content scripts and copied packages in `build.js`. A new page or script needs no change there.
 - A finding is a hint, not a reason to delete. Check both browser builds and `scripts/` first, and remove code in a reviewed change. Never use `knip --fix`.
-- `npx knip --production` leaves out the tests and scripts, and so also lists shipped code that only those use.
-- `node scripts/verify-knip.mjs` checks that Knip still finds an unused file and dependency.
+- `npm run knip:shipped` leaves out the tests and scripts, and so also reports shipped files and dependencies that only those use. CI runs both. `npx knip --production` adds exports, some of which exist for the tests.
+- `node scripts/verify-knip.mjs` checks that Knip still finds unused files and dependencies, also those that only a test uses.
 
 ## Regression expectations before a PR
 

@@ -40,5 +40,9 @@ jobs:
       - name: Report unused files, exports and dependencies
         run: npm run knip -- --reporter github-actions --no-exit-code
 
-      - name: Check that Knip finds a controlled unused file and dependency
+      # The run above counts the tests as users, and almost everything has a test.
+      - name: Report shipped files and dependencies that only tests or scripts use
+        run: npm run knip:shipped -- --reporter github-actions --no-exit-code
+
+      - name: Check that Knip finds controlled unused files and dependencies
         run: node scripts/verify-knip.mjs

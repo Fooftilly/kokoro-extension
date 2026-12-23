@@ -101,6 +101,7 @@ Other commands:
 | `npm test` | Jest unit tests |
 | `npm run lint` | ESLint |
 | `npm run knip` | Unused files, exports and dependencies |
+| `npm run knip:shipped` | Shipped files and dependencies that only tests or scripts use |
 | `npm run package` | Build + zip packages for store upload |
 
 `package.json` `version` is the single source of truth for extension manifests and package filenames.
