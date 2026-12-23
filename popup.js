@@ -928,6 +928,18 @@ async function resolveHostPermissionGranted(apiUrl, ttsBackend, permissionReques
     }
 }
 
+/** Take back an ONNX voice choice, unless a preset has filled in the form since. */
+async function showStoredOnnxVoice(formRevision) {
+    const stored = await browser.storage.sync.get({
+        onnxVoiceAsset: POPUP_SYNC_DEFAULTS.onnxVoiceAsset,
+    });
+    const onnxInput = document.getElementById('onnxVoiceAsset');
+    if (!onnxInput || formRevision !== voiceFormRevision) return;
+    onnxInput.value = LocalVoice.normalizeOnnxVoiceAsset
+        ? LocalVoice.normalizeOnnxVoiceAsset(stored.onnxVoiceAsset)
+        : (LocalVoice.ONNX_FIXED_VOICE_ASSET || 'voices/af.bin');
+}
+
 /**
  * Persist settings. Does not call permissions.request() — Firefox requires that
  * to start synchronously in a user-gesture handler. Pass permissionRequestPromise
@@ -991,15 +1003,7 @@ const saveOptions = async (isDebounced = false, options = {}) => {
                 // Never persist an uninstalled optional ONNX voice selection.
                 if (Object.hasOwn(settings, 'onnxVoiceAsset')) {
                     delete settings.onnxVoiceAsset;
-                    const stored = await browser.storage.sync.get({
-                        onnxVoiceAsset: POPUP_SYNC_DEFAULTS.onnxVoiceAsset,
-                    });
-                    const onnxInput = document.getElementById('onnxVoiceAsset');
-                    if (onnxInput && formRevision === voiceFormRevision) {
-                        onnxInput.value = LocalVoice.normalizeOnnxVoiceAsset
-                            ? LocalVoice.normalizeOnnxVoiceAsset(stored.onnxVoiceAsset)
-                            : (LocalVoice.ONNX_FIXED_VOICE_ASSET || 'voices/af.bin');
-                    }
+                    await showStoredOnnxVoice(formRevision);
                 }
                 localValidationError = error;
             }
