@@ -62,12 +62,20 @@ Canonical commands (Node **`^20.19.0 || ^22.13.0 || >=24`**; CI uses Node 22):
 npm ci                 # clean install from package-lock.json
 npm test               # full Jest suite
 npm run lint           # ESLint on source + tests
+npm run knip           # unused files, exports and dependencies (advisory)
 npm run build          # tests + write dist/chrome and dist/firefox
 npm run package        # build + zip packages (Chrome zip + web-ext Firefox zip)
 ```
 
 - Prefer `npm ci` over `npm install` for CI and agent clean installs.
 - `package.json` `version` is the **single source of truth**; `build.js` reads it for manifests and zip names. Do not bump the public extension version for housekeeping alone.
+
+### Unused code (Knip)
+
+- `knip.config.js` reads the entry points from the HTML pages, `importScripts` in `background.js`, and the content scripts and copied packages in `build.js`. A new page or script needs no change there.
+- A finding is a hint, not a reason to delete. Check both browser builds and `scripts/` first, and remove code in a reviewed change. Never use `knip --fix`.
+- `npx knip --production` leaves out the tests and scripts, and so also lists shipped code that only those use.
+- `node scripts/verify-knip.mjs` checks that Knip still finds an unused file and dependency.
 
 ## Regression expectations before a PR
 
