@@ -40,23 +40,27 @@ describe('popup tab a11y + hierarchy (#194 9+10)', () => {
 
         expect(list).toBeTruthy();
         expect(list.getAttribute('aria-label')).toMatch(/settings/i);
-        expect(tabs).toHaveLength(2);
+        expect(tabs).toHaveLength(3);
         expect(list.contains(theme)).toBe(false);
         expect(tabs[0].getAttribute('aria-selected')).toBe('true');
         expect(tabs[0].tabIndex).toBe(0);
         expect(tabs[1].getAttribute('aria-selected')).toBe('false');
         expect(tabs[1].tabIndex).toBe(-1);
+        expect(tabs[2].getAttribute('aria-selected')).toBe('false');
+        expect(tabs[2].tabIndex).toBe(-1);
         expect(general.getAttribute('role')).toBe('tabpanel');
         expect(general.hidden).toBe(false);
         expect(normalization.getAttribute('role')).toBe('tabpanel');
         expect(normalization.hidden).toBe(true);
+        expect(document.getElementById('pronunciation').getAttribute('role')).toBe('tabpanel');
+        expect(document.getElementById('pronunciation').hidden).toBe(true);
         expect(document.getElementById('voiceSearch').getAttribute('aria-label')).toMatch(/search/i);
         expect(document.getElementById('statusLive').getAttribute('role')).toBe('status');
         expect(document.getElementById('status').getAttribute('aria-hidden')).toBe('true');
     });
 
     test('arrow keys move focus and selection between tabs', () => {
-        const [generalTab, normTab] = document.querySelectorAll('[role="tab"]');
+        const [generalTab, normTab, pronunciationTab] = document.querySelectorAll('[role="tab"]');
         generalTab.focus();
         generalTab.dispatchEvent(new KeyboardEvent('keydown', {
             key: 'ArrowRight', bubbles: true, cancelable: true,
@@ -71,6 +75,14 @@ describe('popup tab a11y + hierarchy (#194 9+10)', () => {
         expect(document.getElementById('normalizationHeading')).toBeTruthy();
 
         normTab.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'ArrowRight', bubbles: true, cancelable: true,
+        }));
+        expect(document.activeElement).toBe(pronunciationTab);
+        expect(pronunciationTab.getAttribute('aria-selected')).toBe('true');
+        expect(document.getElementById('pronunciation').hidden).toBe(false);
+        expect(document.getElementById('pronunciationHeading')).toBeTruthy();
+
+        pronunciationTab.dispatchEvent(new KeyboardEvent('keydown', {
             key: 'Home', bubbles: true, cancelable: true,
         }));
         expect(document.activeElement).toBe(generalTab);

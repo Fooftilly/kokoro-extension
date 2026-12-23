@@ -49,11 +49,12 @@ document.querySelectorAll('[role="tab"]').forEach((tab) => {
 });
 
 // Save/Load Logic
-// Helper to check if URL is localhost
+// Loopback URLs covered by the default host permissions, which are http: only.
 const isLocalhost = (url) => {
     try {
         const u = new URL(url);
-        return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+        return u.protocol === 'http:' &&
+            (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
     } catch {
         return false;
     }
@@ -105,6 +106,15 @@ const LocalVoice = globalThis.KokoroLocalVoiceMixing || {
         settings && settings.onnxVoiceAsset),
     localVoiceLimitationNote: () => '',
 };
+
+// Loaded via popup.html (Jest assigns KokoroPronunciationDictionary).
+const PronunciationDict = globalThis.KokoroPronunciationDictionary;
+if (!PronunciationDict) {
+    throw new Error('KokoroPronunciationDictionary required (load pronunciation-dictionary.js first)');
+}
+
+/** In-memory pronunciation rules (#200); persisted under customPronunciations. */
+let pronunciationRules = [];
 
 /** Sticky banner after a failed local-backend switch (#194 item 3). */
 let stickyLocalSetupFailure = null;
@@ -239,7 +249,11 @@ function hostPermissionOriginInfo(apiUrl) {
         return { origin: null, invalidUrl: false };
     }
     try {
-        return { origin: `${new URL(apiUrl).origin}/*`, invalidUrl: false };
+        const { origin, protocol, hostname } = new URL(apiUrl);
+        // Firefox accepts a match pattern with a port, but it never matches.
+        const isFirefox = browser.runtime.getURL('/').startsWith('moz-extension:');
+        const base = isFirefox ? `${protocol}//${hostname}` : origin;
+        return { origin: `${base}/*`, invalidUrl: false };
     } catch {
         return { origin: null, invalidUrl: true };
     }
@@ -1019,6 +1033,7 @@ const POPUP_SYNC_DEFAULTS = {
         phone_normalization: true,
         replace_remaining_symbols: true
     },
+    customPronunciations: { version: 1, rules: [] },
     theme: 'light'
 };
 
@@ -1146,10 +1161,338 @@ const restoreOptions = async () => {
         }
 
         applyGeneralFormFields(items);
+        applyPronunciationFromSettings(items.customPronunciations);
+        refreshPronunciationBackendNote(items.ttsBackend);
     } catch (e) {
         console.error("Error restoring options", e);
     }
 };
+
+function refreshPronunciationBackendNote(backend) {
+    const note = document.getElementById('pronunciationBackendNote');
+    if (!note) return;
+    note.textContent = PronunciationDict.backendSupportNote(backend || selectedBackendValue() || 'fastapi');
+}
+
+function applyPronunciationFromSettings(stored) {
+    pronunciationRules = PronunciationDict.normalizeStored(stored).rules;
+    renderPronunciationRules();
+    updatePronunciationPreview();
+}
+
+function setPronunciationEditorStatus(message, isError) {
+    const el = document.getElementById('pronunciationEditorStatus');
+    if (!el) return;
+    el.textContent = message || '';
+    el.style.color = isError ? 'var(--status-error)' : 'var(--note-color)';
+}
+
+function clearPronunciationEditor() {
+    const idEl = document.getElementById('pronunciationEditId');
+    const matchEl = document.getElementById('pronunciationMatch');
+    const replacementEl = document.getElementById('pronunciationReplacement');
+    const enabledEl = document.getElementById('pronunciationEnabled');
+    const caseEl = document.getElementById('pronunciationCaseSensitive');
+    const boundaryEl = document.getElementById('pronunciationWordBoundary');
+    if (idEl) idEl.value = '';
+    if (matchEl) matchEl.value = '';
+    if (replacementEl) replacementEl.value = '';
+    if (enabledEl) enabledEl.checked = true;
+    if (caseEl) caseEl.checked = false;
+    if (boundaryEl) boundaryEl.checked = true;
+    setPronunciationEditorStatus('');
+}
+
+function fillPronunciationEditor(rule) {
+    if (!rule) return;
+    document.getElementById('pronunciationEditId').value = rule.id || '';
+    document.getElementById('pronunciationMatch').value = rule.match || '';
+    document.getElementById('pronunciationReplacement').value = rule.replacement || '';
+    document.getElementById('pronunciationEnabled').checked = rule.enabled !== false;
+    document.getElementById('pronunciationCaseSensitive').checked = !!rule.caseSensitive;
+    document.getElementById('pronunciationWordBoundary').checked = rule.wordBoundary !== false;
+    setPronunciationEditorStatus('Editing existing rule.');
+}
+
+function renderPronunciationRules() {
+    const list = document.getElementById('pronunciationRuleList');
+    const empty = document.getElementById('pronunciationEmpty');
+    const searchEl = document.getElementById('pronunciationSearch');
+    if (!list) return;
+    const query = searchEl ? searchEl.value : '';
+    const visible = PronunciationDict.filterRules(pronunciationRules, query);
+    list.textContent = '';
+    if (empty) {
+        if (pronunciationRules.length === 0) {
+            empty.hidden = false;
+            empty.textContent = 'No rules yet. Add one below.';
+        } else if (visible.length === 0) {
+            empty.hidden = false;
+            empty.textContent = 'No rules match this search.';
+        } else {
+            empty.hidden = true;
+        }
+    }
+
+    for (const rule of visible) {
+        const row = document.createElement('div');
+        row.className = 'pronunciation-rule-row' + (rule.enabled ? '' : ' is-disabled');
+        row.setAttribute('role', 'listitem');
+
+        const main = document.createElement('div');
+        main.className = 'pronunciation-rule-main';
+        const match = document.createElement('div');
+        match.className = 'pronunciation-rule-match';
+        match.textContent = rule.match;
+        const replacement = document.createElement('div');
+        replacement.className = 'pronunciation-rule-replacement';
+        replacement.textContent = '→ ' + rule.replacement;
+        const meta = document.createElement('div');
+        meta.className = 'pronunciation-rule-meta';
+        const flags = [];
+        flags.push(rule.enabled ? 'enabled' : 'disabled');
+        if (rule.caseSensitive) flags.push('case-sensitive');
+        if (rule.wordBoundary !== false) flags.push('word-boundary');
+        meta.textContent = flags.join(' · ');
+        main.appendChild(match);
+        main.appendChild(replacement);
+        main.appendChild(meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'pronunciation-rule-actions';
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'secondary-btn';
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', () => fillPronunciationEditor(rule));
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'secondary-btn';
+        toggleBtn.textContent = rule.enabled ? 'Disable' : 'Enable';
+        toggleBtn.addEventListener('click', () => {
+            void togglePronunciationRule(rule.id);
+        });
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'secondary-btn';
+        deleteBtn.textContent = 'Delete';
+        deleteBtn.addEventListener('click', () => {
+            void deletePronunciationRule(rule.id);
+        });
+        actions.appendChild(editBtn);
+        actions.appendChild(toggleBtn);
+        actions.appendChild(deleteBtn);
+
+        row.appendChild(main);
+        row.appendChild(actions);
+        list.appendChild(row);
+    }
+}
+
+function updatePronunciationPreview() {
+    const input = document.getElementById('pronunciationPreviewInput');
+    const output = document.getElementById('pronunciationPreviewOutput');
+    if (!output) return;
+    const sample = input && input.value ? input.value : '';
+    const enabled = pronunciationRules.filter((r) => r.enabled);
+    if (!sample) {
+        output.textContent = enabled.length
+            ? '(Enter sample text to preview replacements.)'
+            : '(No enabled rules.)';
+        return;
+    }
+    output.textContent = PronunciationDict.buildTestSample(sample, pronunciationRules);
+}
+
+let pronunciationWriteTail = Promise.resolve();
+
+/**
+ * Apply one change to the dictionary. Changes run in order, and the active
+ * rules only move forward once storage has accepted them.
+ * @param {(rules: object[]) => { ok: boolean, rules?: object[], error?: string }} change
+ * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+ */
+function commitPronunciationRules(change) {
+    const operation = pronunciationWriteTail.then(async () => {
+        const result = change(pronunciationRules);
+        if (!result.ok) return { ok: false, error: result.error };
+        const payload = PronunciationDict.serializeForStorage(result.rules);
+        if (!PronunciationDict.fitsSyncStorage(payload)) {
+            return {
+                ok: false,
+                error: PronunciationDict.TOO_LARGE_MESSAGE,
+            };
+        }
+        try {
+            await browser.storage.sync.set({ customPronunciations: payload });
+        } catch (error) {
+            return {
+                ok: false,
+                error: 'Could not save the dictionary: ' + (error?.message || error),
+            };
+        }
+        pronunciationRules = payload.rules;
+        renderPronunciationRules();
+        updatePronunciationPreview();
+        return { ok: true };
+    });
+    pronunciationWriteTail = operation.catch(() => {});
+    return operation;
+}
+
+async function savePronunciationRuleFromEditor() {
+    const partial = {
+        id: document.getElementById('pronunciationEditId').value || undefined,
+        match: document.getElementById('pronunciationMatch').value,
+        replacement: document.getElementById('pronunciationReplacement').value,
+        enabled: document.getElementById('pronunciationEnabled').checked,
+        caseSensitive: document.getElementById('pronunciationCaseSensitive').checked,
+        wordBoundary: document.getElementById('pronunciationWordBoundary').checked,
+    };
+    const validated = PronunciationDict.validateRule(partial);
+    if (!validated.ok) {
+        setPronunciationEditorStatus(validated.error, true);
+        return false;
+    }
+    const result = await commitPronunciationRules(
+        (rules) => PronunciationDict.upsertRule(rules, validated.rule));
+    if (!result.ok) {
+        setPronunciationEditorStatus(result.error, true);
+        return false;
+    }
+    clearPronunciationEditor();
+    setPronunciationEditorStatus('Rule saved.');
+    announceStatusToast('Pronunciation rule saved.');
+    return true;
+}
+
+async function togglePronunciationRule(id) {
+    const result = await commitPronunciationRules((rules) => {
+        const rule = rules.find((r) => r.id === id);
+        if (!rule) return { ok: true, rules };
+        return PronunciationDict.upsertRule(rules, { ...rule, enabled: !rule.enabled });
+    });
+    if (!result.ok) setPronunciationEditorStatus(result.error, true);
+}
+
+async function deletePronunciationRule(id) {
+    const result = await commitPronunciationRules(
+        (rules) => ({ ok: true, rules: PronunciationDict.removeRule(rules, id) }));
+    if (!result.ok) {
+        setPronunciationEditorStatus(result.error, true);
+        return;
+    }
+    const editing = document.getElementById('pronunciationEditId');
+    if (editing && editing.value === id) clearPronunciationEditor();
+    announceStatusToast('Pronunciation rule deleted.');
+}
+
+function downloadPronunciationExport() {
+    const json = PronunciationDict.exportJson(pronunciationRules);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kokoro-pronunciation-dictionary.json';
+    a.click();
+    // Firefox can still be reading the blob after click() returns.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    const status = document.getElementById('pronunciationImportStatus');
+    if (status) status.textContent = 'Exported pronunciation dictionary JSON.';
+}
+
+/**
+ * Open the in-page player with the sample so the active backend speaks it.
+ * The player applies the rules itself, exactly once, as in normal playback.
+ * Reports ONNX fail-closed constraints in the status line; never switches backends.
+ */
+async function testPronunciationWithActiveBackend() {
+    const status = document.getElementById('pronunciationTestStatus');
+    const showStatus = (message) => {
+        if (status) status.textContent = message;
+    };
+    const input = document.getElementById('pronunciationPreviewInput');
+    const backend = selectedBackendValue() || 'fastapi';
+    refreshPronunciationBackendNote(backend);
+    const sample = (input && input.value.trim()) || 'Hegel argued that.';
+    updatePronunciationPreview();
+    showStatus('Opening player with the sample… ' +
+        PronunciationDict.backendSupportNote(backend));
+
+    try {
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const tab = tabs && tabs[0];
+        if (!tab || tab.id == null) {
+            showStatus('No active tab. Preview updated above; open a normal web page to hear TTS.');
+            return false;
+        }
+        const sync = await browser.storage.sync.get({
+            ...POPUP_SYNC_DEFAULTS,
+            voice: POPUP_SYNC_DEFAULTS.voice,
+        });
+        const apiUrl = normalizeApiUrl(sync.apiUrl || POPUP_SYNC_DEFAULTS.apiUrl);
+        await browser.storage.local.set({
+            pendingText: sample,
+            pendingContent: [{ type: 'text', content: sample }],
+            pendingVoice: sync.voice,
+            pendingApiUrl: apiUrl,
+            pendingTtsBackend: backend,
+            pendingMediaPipeVariant: sync.mediaPipeVariant || 'cpu',
+            pendingLocalVoice: LocalVoice.mediaPipeVoiceFromSettings(sync),
+            pendingOnnxVoiceAsset: LocalVoice.onnxVoiceAssetFromSettings(sync),
+            pendingTitle: 'Pronunciation test',
+            pendingNormalizationOptions: sync.normalizationOptions || POPUP_SYNC_DEFAULTS.normalizationOptions,
+            pendingCustomPronunciations: PronunciationDict.serializeForStorage(pronunciationRules),
+            pendingAutoplay: true,
+        });
+        const opened = await browser.runtime.sendMessage({
+            action: 'SHOW_PLAYER_IN_TAB', tabId: tab.id,
+        });
+        if (!opened?.success) {
+            showStatus('Could not open the player on this tab (try a normal http(s) page). ' +
+                'Rewritten preview is shown above. ' +
+                PronunciationDict.backendSupportNote(backend));
+            return false;
+        }
+        showStatus('Player opened with the sample. ' +
+            PronunciationDict.backendSupportNote(backend));
+        return true;
+    } catch (error) {
+        showStatus('Test failed: ' + (error && error.message ? error.message : error));
+        return false;
+    }
+}
+
+function bindPronunciationUi() {
+    const saveBtn = document.getElementById('pronunciationSaveRule');
+    const clearBtn = document.getElementById('pronunciationClearEditor');
+    const searchEl = document.getElementById('pronunciationSearch');
+    const previewInput = document.getElementById('pronunciationPreviewInput');
+    const testBtn = document.getElementById('pronunciationTestBtn');
+    const exportBtn = document.getElementById('pronunciationExportBtn');
+    const importBtn = document.getElementById('pronunciationImportBtn');
+
+    if (saveBtn) {
+        saveBtn.addEventListener('click', () => { void savePronunciationRuleFromEditor(); });
+    }
+    if (clearBtn) clearBtn.addEventListener('click', () => clearPronunciationEditor());
+    if (searchEl) {
+        searchEl.addEventListener('input', () => renderPronunciationRules());
+    }
+    if (previewInput) {
+        previewInput.addEventListener('input', () => updatePronunciationPreview());
+    }
+    if (testBtn) {
+        testBtn.addEventListener('click', () => { void testPronunciationWithActiveBackend(); });
+    }
+    if (exportBtn) exportBtn.addEventListener('click', () => downloadPronunciationExport());
+    if (importBtn) {
+        // Not a file picker here: Firefox closes the popup when one opens.
+        importBtn.addEventListener('click', () => {
+            browser.tabs.create({ url: 'pronunciation-import.html' });
+        });
+    }
+}
 
 // Search Dropdown Logic
 const searchInput = document.getElementById('voiceSearch');
@@ -1237,13 +1580,17 @@ document.addEventListener('DOMContentLoaded', () => {
         console.error("Error getting manifest version:", e);
     }
 
+    bindPronunciationUi();
+
     // Setup Autosave Listeners
     const inputs = document.querySelectorAll('input, select');
     inputs.forEach(input => {
         if (input.id === 'voiceSearch' || input.id === 'apiUrl' ||
             input.id === 'mediaPipeVoice' || input.id === 'mediaPipeVoiceCustom' ||
             input.id === 'onnxVoiceAsset' ||
-            input.name === 'ttsBackend') return;
+            input.name === 'ttsBackend' ||
+            // Pronunciation editor has its own Save rule / import persistence (#200).
+            (input.id && input.id.startsWith('pronunciation'))) return;
 
         const eventType = (input.type === 'text' || input.type === 'number') ? 'input' : 'change';
         input.addEventListener(eventType, () => {
@@ -1316,16 +1663,21 @@ document.addEventListener('DOMContentLoaded', () => {
         stickyLocalSetupFailure = label + ' is not ready: ' + detail +
             ' Download and test it on Test TTS backends, then select it again.';
         syncVoiceUiForBackend(saved || 'fastapi');
+        refreshPronunciationBackendNote(saved || 'fastapi');
     }
 
     async function applySelectedBackendUi(radio, explanation) {
         explanation.textContent = BackendDisclosure.backendDisclosure(radio.value);
+        refreshPronunciationBackendNote(radio.value);
         if (radio.value === 'fastapi') {
             stickyLocalSetupFailure = null;
             localActiveSetupIssue = null;
             localSetupHealthVersion++;
             syncVoiceUiForBackend('fastapi');
-            await refreshBackendStatus(document.getElementById('apiUrl').value);
+            // The refresh drops results whose URL no longer matches the field.
+            const apiUrlInput = document.getElementById('apiUrl');
+            apiUrlInput.value = normalizeApiUrl(apiUrlInput.value);
+            await refreshBackendStatus(apiUrlInput.value);
             return;
         }
         // Cancel any in-flight remote status/voice fetch when switching to local.
@@ -1525,6 +1877,16 @@ if (typeof module !== 'undefined' && module.exports) {
         syncThemeToggleLabel,
         showSaveStatusToast,
         announceStatusToast,
+        applyPronunciationFromSettings,
+        renderPronunciationRules,
+        updatePronunciationPreview,
+        savePronunciationRuleFromEditor,
+        testPronunciationWithActiveBackend,
+        refreshPronunciationBackendNote,
+        getPronunciationRulesForTests: () => pronunciationRules.slice(),
+        setPronunciationRulesForTests: (rules) => {
+            pronunciationRules = Array.isArray(rules) ? rules.slice() : [];
+        },
         getStickyLocalSetupFailure: () => stickyLocalSetupFailure,
         setStickyLocalSetupFailureForTests: (value) => { stickyLocalSetupFailure = value; },
         getLocalActiveSetupIssue: () => localActiveSetupIssue,

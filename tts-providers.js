@@ -83,9 +83,10 @@
         }
         return {
             success: false,
-            kind: 'local-backend-not-installed',
+            kind: 'local-backend-selected',
             backend,
-            error: LABELS[backend] + ' is not yet installed in this extension build. No text was sent to a server.',
+            error: LABELS[backend] + ' is now selected, so the server request was skipped. ' +
+                'Reload the page or document to use it. No text was sent to a server.',
         };
     }
 
