@@ -26,7 +26,10 @@ describe('reading list storage (#201)', () => {
     test('a new copy of a page takes the place of an unfinished one', async () => {
         await add('A');
         await add('B');
+        const [{ id }] = store.readLaterList;
+        store['readerProgress:sha256:' + id] = {};
         const { replaced } = await add('A', { text: 'changed', status: 'saved' });
+        expect(store['readerProgress:sha256:' + id]).toBeUndefined();
         expect(replaced).toBe(true);
         expect(list()).toEqual(['A:saved', 'B:queued']);
         expect(Object.keys(store).filter((key) => key.startsWith('readLaterText:'))).toHaveLength(2);

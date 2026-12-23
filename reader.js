@@ -1338,9 +1338,6 @@ async function articleFailed(item) {
 
 const readLaterPanel = setUpReadLaterPanel({
     play: (id) => { void playArticle(id); },
-    removed: (ids) => {
-        for (const id of ids) void removeStoredProgress(documentIdFromDigest(id));
-    },
 });
 
 browser.storage.onChanged?.addListener((changes, area) => {
@@ -1358,6 +1355,13 @@ browser.storage.onChanged?.addListener((changes, area) => {
         const left = new Set(list.map((article) => article.id));
         textDocument.position = (change.oldValue || []).slice(0, textDocument.position)
             .filter((article) => left.has(article.id)).length;
+        // It plays on, but its position is not saved again.
+        const documentId = documentIdFromDigest(id);
+        if (currentDocumentMeta?.documentId === documentId) {
+            clearProgressSaveTimer();
+            currentDocumentMeta = null;
+            void removeStoredProgress(documentId); // after a save that is under way
+        }
     }
     const toc = articleToc(list, currentActiveItem);
     if (toc.length === currentToc.length && toc.every((item, i) => item === currentToc[i])) return;

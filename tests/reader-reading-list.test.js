@@ -237,6 +237,19 @@ describe('reading list in the reader (#201)', () => {
         expect(snapshots().at(-1).pendingStartIndex).toBe(0);
     });
 
+    test('a removed article leaves no position behind, also while it plays', async () => {
+        const positions = () => Object.keys(store).filter((key) => key.startsWith('readerProgress'));
+        await press('A', 'Play');
+        await ready();
+        await player('KOKORO_READING_PROGRESS', { blockIndex: 1 });
+        await wait(450);
+        expect(positions()).toHaveLength(1);
+        await press('A', 'Remove');
+        await player('KOKORO_READING_PROGRESS', { blockIndex: 2 });
+        await wait(450);
+        expect(positions()).toEqual([]);
+    });
+
     test('Remove all asks first', async () => {
         window.confirm = jest.fn(() => false);
         byId('readLaterClear').click();

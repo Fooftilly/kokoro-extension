@@ -20,6 +20,8 @@
     const KEPT_FIELDS = ['type', 'content', 'role', 'depth', 'listType', 'isQuote'];
 
     const textKey = (id) => TEXT_KEY_PREFIX + id;
+    /** Where the reader keeps the position in this article (reader-progress.js). */
+    const positionKey = (id) => 'readerProgress:sha256:' + id;
 
     /** Background and reader tabs change the list, so one change at a time. */
     function exclusively(task) {
@@ -104,24 +106,26 @@
             };
             const kept = makeRoom([...others.slice(0, at), item, ...others.slice(at)]);
             await storage.set({ [LIST_KEY]: kept, [textKey(id)]: blocks });
-            await removeTexts(storage, list, kept);
+            await removeStored(storage, list, kept);
             return { item, replaced: place !== -1 };
         });
     }
 
-    async function removeTexts(storage, before, after) {
+    /** Texts and positions of the articles that are not in the list any more. */
+    async function removeStored(storage, before, after) {
         const kept = new Set(after.map((item) => item.id));
-        const keys = before.filter((item) => !kept.has(item.id)).map((item) => textKey(item.id));
+        const keys = before.filter((item) => !kept.has(item.id))
+            .flatMap((item) => [textKey(item.id), positionKey(item.id)]);
         if (keys.length) await storage.remove(keys);
     }
 
-    /** Apply a change to the latest stored list. Texts of removed articles go too. */
+    /** Apply a change to the latest stored list. What is stored for removed articles goes too. */
     function changeList(storage, change) {
         return exclusively(async () => {
             const before = await readList(storage);
             const after = change(before);
             await storage.set({ [LIST_KEY]: after });
-            await removeTexts(storage, before, after);
+            await removeStored(storage, before, after);
             return after;
         });
     }

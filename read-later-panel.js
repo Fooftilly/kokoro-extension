@@ -35,9 +35,9 @@ function sourceLink(url) {
 }
 
 /**
- * @param {{ play: (id: string) => void, removed: (ids: string[]) => void }} handlers
+ * @param {{ play: (id: string) => void }} handlers
  */
-export function setUpReadLaterPanel({ play, removed }) {
+export function setUpReadLaterPanel({ play }) {
     const storage = browser.storage.local;
     const byId = (id) => document.getElementById(id);
     const listElement = byId('readLaterList');
@@ -55,14 +55,8 @@ export function setUpReadLaterPanel({ play, removed }) {
     }
 
     function removeWhere(matches) {
-        return run(async () => {
-            let ids = [];
-            await ReadLater.changeList(storage, (list) => {
-                ids = list.filter(matches).map((item) => item.id);
-                return list.filter((item) => !matches(item));
-            });
-            removed(ids);
-        });
+        return run(() => ReadLater.changeList(storage,
+            (list) => list.filter((item) => !matches(item))));
     }
 
     function row(item, index) {
