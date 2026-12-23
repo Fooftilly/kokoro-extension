@@ -1714,9 +1714,13 @@ try {
         await waitFor(() => !chooseButton('onnx-q8').disabled);
         syncData.onnxVoiceAsset = 'voices/af_bella.bin';
         chooseButton('onnx-q8').click();
-        await waitFor(() => chooseButton('onnx-q8').disabled);
-        expect(rowStatus('onnx-q8')).toContain('selected ONNX voice is not installed');
+        await waitFor(() => rowStatus('onnx-q8').includes('selected ONNX voice is not installed'));
         expect(browser.storage.sync.set).not.toHaveBeenCalled();
+        // The test result is still valid, so downloading the voice is enough.
+        installedOnnxVariants.add('voice-af-bella');
+        chooseButton('onnx-q8').click();
+        await waitFor(() => browser.storage.sync.set.mock.calls.length);
+        expect(browser.storage.sync.set).toHaveBeenCalledWith({ ttsBackend: 'onnx' });
     });
 
     test('removal clears an approval stored while it waited for another tab (#270)', async () => {

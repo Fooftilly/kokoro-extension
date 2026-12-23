@@ -967,9 +967,10 @@ async function approveTestedBackend(entry, ui, validationKey, englishReady) {
 }
 
 /**
- * Why a local backend may not be selected yet, or '' when it may. The enabled
+ * Why a local backend may not be selected yet, or null when it may. The enabled
  * button is not proof of approval: a dictionary removal or another manager tab
  * can clear it after this row was last updated.
+ * @returns {Promise<{ needsTest: boolean, message: string }|null>}
  */
 async function backendSelectionProblem(entry) {
     const key = validationKeyFor(entry);
@@ -981,23 +982,27 @@ async function backendSelectionProblem(entry) {
     if (entry.provider === 'onnx') {
         const dictionaryState = await cacheStore().status(dictionaryManifest());
         if (!model.ready || !dictionaryState.ready) {
-            return 'ONNX q8 or English dictionary is missing. Download and retest before selecting.';
+            return { needsTest: true, message:
+                'ONNX q8 or English dictionary is missing. Download and retest before selecting.' };
         }
     } else if (!model.ready) {
-        return 'This model is no longer installed. Download and test it before selecting.';
+        return { needsTest: true, message:
+            'This model is no longer installed. Download and test it before selecting.' };
     }
     if (approval?.[key] !== manifest.revision) {
-        return 'Test this backend first. Its previous test result is no longer valid.';
+        return { needsTest: true, message:
+            'Test this backend first. Its previous test result is no longer valid.' };
     }
     if (entry.provider === 'onnx') {
         const { onnxVoiceAsset } = await browser.storage.sync.get({ onnxVoiceAsset: '' }) || {};
         const voice = listOnnxVoiceAssets().find(item => item.path === onnxVoiceAsset);
         if (voice?.voiceVariant &&
             !(await cacheStore().status(manifestForOnnxVoiceAsset(voice.path))).ready) {
-            return 'The selected ONNX voice is not installed. Download it on this page first.';
+            return { needsTest: false, message:
+                'The selected ONNX voice is not installed. Download it on this page first.' };
         }
     }
-    return '';
+    return null;
 }
 
 async function testEngine(entry, ui) {
@@ -1321,8 +1326,9 @@ function registerModel(entry) {
             return;
         }
         if (problem) {
-            ui.choose.disabled = true;
-            setMessage(ui.status, problem);
+            // Only a passed test enables the button again.
+            ui.choose.disabled = problem.needsTest;
+            setMessage(ui.status, problem.message);
             return;
         }
         if (entry.provider === 'onnx') {
