@@ -675,6 +675,19 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
                 'Then the members of it left.']);
         });
 
+        test('single-spaced quotations do not split double-spaced text (#281)', () => {
+            expect(lines([
+                ['Body one', 700], ['two', 672], ['three', 644], ['four.', 616, 12, 200],
+                ['Quoted one', 580], ['two', 566], ['three', 552], ['four.', 538, 12, 200],
+            ])).toEqual(['Body one two three four.', 'Quoted one two three four.']);
+        });
+
+        test('keeps a large title apart from the line below it (#281)', () => {
+            expect(lines([
+                ['Annual Report', 700, 60, 350], ['Prepared by the committee', 670, 12, 140],
+            ])).toEqual(['Annual Report', 'Prepared by the committee']);
+        });
+
         test('keeps a heading apart from double-spaced text (#281)', () => {
             expect(lines([
                 ['Methods', 700, 12, 50], ['Body one', 672], ['two', 644], ['three.', 616],
