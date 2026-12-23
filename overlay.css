@@ -296,6 +296,7 @@ body:not(.has-host-overlay-state) .drag-handle {
 
 .controls {
     display: flex;
+    flex-wrap: wrap; /* the floating player is 320px wide */
     gap: 6px;
     align-items: center;
     margin-top: 5px;
