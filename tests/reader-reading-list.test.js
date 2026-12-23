@@ -160,6 +160,34 @@ describe('reading list in the reader (#201)', () => {
         expect(statuses()).toEqual(['C:done', 'B:saved']);
     });
 
+    test('goes on while the list is open, and Cancel does not go on again', async () => {
+        await choose('readLaterContinue', (box) => { box.checked = true; });
+        await press('A', 'Play');
+        await ready();
+        byId('openAnotherDocument').click();
+        await end();
+        await ready();
+        expect(titles()).toEqual(['A', 'B']);
+        expect(statuses()).toEqual(['A:done', 'B:queued', 'C:queued']);
+        expect(byId('filePickerOverlay').style.display).toBe('flex');
+        byId('cancelDocumentPicker').click();
+        await wait(40);
+        expect(titles()).toEqual(['A', 'B']);
+    });
+
+    test('keeps its place when the current article and earlier ones are removed', async () => {
+        await choose('readLaterContinue', (box) => { box.checked = true; });
+        await press('A', 'Play');
+        await ready();
+        await end();
+        await ready();
+        await press('B', 'Remove');
+        await press('A', 'Remove');
+        expect(sidebar()).toEqual(['B', 'C']);
+        await end();
+        expect(titles()).toEqual(['A', 'B', 'C']);
+    });
+
     test('Next skips an article, which stays in the queue; its late end changes nothing', async () => {
         await choose('readLaterContinue', (box) => { box.checked = true; });
         await press('A', 'Play');

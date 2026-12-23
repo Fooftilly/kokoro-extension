@@ -1351,7 +1351,14 @@ browser.storage.onChanged?.addListener((changes, area) => {
     if (!textDocument?.isReadingList || !currentActiveItem) return;
     const id = articleId(currentActiveItem);
     const position = list.findIndex((article) => article.id === id);
-    if (position !== -1) textDocument.position = position;
+    if (position !== -1) {
+        textDocument.position = position;
+    } else {
+        // Removed while it plays: its place is after what is left of those above it.
+        const left = new Set(list.map((article) => article.id));
+        textDocument.position = (change.oldValue || []).slice(0, textDocument.position)
+            .filter((article) => left.has(article.id)).length;
+    }
     const toc = articleToc(list, currentActiveItem);
     if (toc.length === currentToc.length && toc.every((item, i) => item === currentToc[i])) return;
     currentToc = toc;
@@ -2509,7 +2516,8 @@ function continueAfterChapter(revision) {
         deferredChapterEndRevision = null;
         return;
     }
-    if (filePickerOverlay.style.display !== 'none') {
+    // The reading list is in the picker, so the queue goes on behind it.
+    if (!isArticle && filePickerOverlay.style.display !== 'none') {
         deferredChapterEndRevision = revision;
         return;
     }
