@@ -11,6 +11,7 @@ import {
 } from './audio-export.js';
 
 const statusEl = document.getElementById('status');
+const skipNoticeEl = document.getElementById('skipNotice');
 const audioEl = document.getElementById('audio');
 const titleEl = document.getElementById('pageTitle');
 const backendBadgeEl = document.getElementById('backendBadge');
@@ -51,6 +52,8 @@ let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
 let loadedIndex = null; // sentence whose clip is in audioEl.src
 let reachedEnd = false; // finished playing; Play repeats the last sentence
+let awaitingNextChapter = false; // the reader was asked for the next chapter
+let isLastChapter = false; // the reader answered that there is none
 /** Document data this player loaded first; Retry must not read another tab's. */
 let ownPlaybackData = null;
 let ignoreNextPause = false;
@@ -724,6 +727,54 @@ function resolveExportBackend(settingsSnapshot) {
         : 'fastapi';
 }
 
+const ONNX_NOTHING_TO_READ =
+    "The ONNX backend reads only English and can't read this text. " +
+    'Choose another backend in the popup.';
+
+/** ONNX is English-only: one sentence in another script would stop it. */
+function processContentForBackend(blocks, segmenter, settingsSnapshot) {
+    return resolveExportBackend(settingsSnapshot) === 'onnx'
+        ? processContent(blocks, segmenter, { latinOnly: true })
+        : processContent(blocks, segmenter);
+}
+
+function skippedSentencesNotice(count) {
+    return count > 0
+        ? `Skipped ${count} ${count === 1 ? 'sentence' : 'sentences'} ONNX can't read`
+        : '';
+}
+
+function showSkipNotice(count) {
+    if (!skipNoticeEl) return;
+    skipNoticeEl.textContent = skippedSentencesNotice(count);
+    skipNoticeEl.hidden = count === 0;
+}
+
+/** Whole-document sentences, plus how many the backend could not read. */
+function documentExportSentences(chapters, settingsSnapshot) {
+    let skippedCount = 0;
+    let readableCount = 0;
+    try {
+        const exported = flattenDocumentExportSentences({
+            chapters,
+            processContent: (blocks, segmenter) => {
+                const result = processContentForBackend(
+                    blocks, segmenter, settingsSnapshot);
+                skippedCount += result.skippedCount || 0;
+                readableCount += result.sentences.length;
+                return result;
+            },
+            segmenter: new Intl.Segmenter('en', { granularity: 'sentence' }),
+        });
+        return { exported, skippedCount };
+    } catch (error) {
+        if (skippedCount > 0 && readableCount === 0) {
+            throw new Error(ONNX_NOTHING_TO_READ, { cause: error });
+        }
+        throw error;
+    }
+}
+
 /** False when Save should not start (busy, budget full, or empty content). */
 function canStartSaveAudioExport() {
     if (exportInFlight) return false;
@@ -756,9 +807,10 @@ function makeExportDownloadFile(controller, exportGeneration) {
     };
 }
 
-function reportSaveAudioExportResult(error, controller) {
+function reportSaveAudioExportResult(error, controller, skippedCount) {
     if (!error) {
-        statusEl.textContent = 'Download started';
+        statusEl.textContent = ['Download started', skippedSentencesNotice(skippedCount)]
+            .filter(Boolean).join('. ');
         return;
     }
     if (error?.name === 'AbortError' || controller.signal.aborted) {
@@ -864,6 +916,7 @@ async function executeScopedSaveAudioExport({
     let sentencesForExport = exportSentences;
     let indexForExport = exportCurrentIndex;
     let titleForExport = titleEl?.textContent || 'kokoro';
+    let skippedInDocument = 0;
 
     if (scope === EXPORT_SCOPE.DOCUMENT) {
         // Keep the playback sentence list / index cache intact. Document
@@ -881,12 +934,10 @@ async function executeScopedSaveAudioExport({
             controller.signal.aborted) {
             throwIfExportCancelled();
         }
-        const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-        sentencesForExport = flattenDocumentExportSentences({
-            chapters: documentParts.chapters,
-            processContent,
-            segmenter,
-        });
+        const { exported, skippedCount } = documentExportSentences(
+            documentParts.chapters, settingsSnapshot);
+        sentencesForExport = exported;
+        skippedInDocument = skippedCount;
         assertExportBounds({
             indices: sentencesForExport.map((_, i) => i),
             sentences: sentencesForExport,
@@ -976,6 +1027,7 @@ async function executeScopedSaveAudioExport({
         audioManager.generation !== exportGeneration) {
         throwIfExportCancelled();
     }
+    return skippedInDocument;
 }
 
 /** Run one Save Audio click: fence generation, synthesize, download. */
@@ -998,8 +1050,9 @@ async function handleSaveAudioExportClick() {
     });
 
     let error = null;
+    let skippedCount = 0;
     try {
-        await executeScopedSaveAudioExport({
+        skippedCount = await executeScopedSaveAudioExport({
             controller,
             exportGeneration,
             scope,
@@ -1009,7 +1062,7 @@ async function handleSaveAudioExportClick() {
     } catch (caught) {
         error = caught;
     }
-    reportSaveAudioExportResult(error, controller);
+    reportSaveAudioExportResult(error, controller, skippedCount);
     clearSaveAudioExportSession(controller);
 }
 
@@ -1074,10 +1127,13 @@ window.addEventListener('message', (event) => {
     } else if (event.source === window.parent && event.origin === window.location.origin &&
         event.data === 'RESUME_READER_AUTOPLAY') {
         readerPauseRequested = false;
+        awaitingNextChapter = false; // a new document replaces that chapter
     } else if (event.source === window.parent &&
         event.origin === window.location.origin &&
         event.data?.type === 'KOKORO_READER_LAST_CHAPTER' &&
         event.data.revision === activeReaderRevision) {
+        awaitingNextChapter = false;
+        isLastChapter = true;
         showPlaybackEnd();
     } else if (event.data && event.data.action === 'KOKORO_OVERLAY_STATE') {
         applyOverlayChromeState(event.data);
@@ -1151,9 +1207,10 @@ audioEl.addEventListener('ended', () => {
     const endedRequestId = navigationRequestId;
     setTimeout(() => {
         if (endedRequestId !== navigationRequestId) return;
-        if (continuousReaderEnabled && !readerPauseRequested && !isPaused &&
+        if (continuousReaderEnabled && !isLastChapter && !readerPauseRequested && !isPaused &&
             currentIndex === sentences.length - 1 &&
             Number.isSafeInteger(activeReaderRevision)) {
+            awaitingNextChapter = true;
             statusEl.textContent = 'Loading next chapter...';
             postToHostPage({
                 type: 'KOKORO_READER_CHAPTER_ENDED',
@@ -1167,6 +1224,7 @@ audioEl.addEventListener('ended', () => {
 
 audioEl.addEventListener('play', () => {
     isPaused = false;
+    reachedEnd = false; // media keys start the element without resume()
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
     syncOriginPageHighlight();
@@ -1255,6 +1313,7 @@ async function initialize({ retry = false } = {}) {
     currentIndex = 0;
     loadedIndex = null;
     reachedEnd = false;
+    isLastChapter = false;
     const retryData = retry ? ownPlaybackData : null;
     ownPlaybackData = retryData;
     continuousReaderEnabled = false;
@@ -1262,6 +1321,7 @@ async function initialize({ retry = false } = {}) {
     documentExportAvailable = false;
     chapterStarts = [];
     sessionAudioSettings = null;
+    showSkipNotice(0);
     audioManager.clear();
     textDisplay.textContent = '';
 
@@ -1360,9 +1420,10 @@ async function initialize({ retry = false } = {}) {
     // Process Content
     // Need segmenter
     const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-    const result = processContent(content, segmenter);
+    const result = processContentForBackend(content, segmenter, sessionAudioSettings);
 
     sentences = result.sentences;
+    showSkipNotice(result.skippedCount || 0);
     window.renderData = result.renderData; // Legacy global or just pass? renderText depends on it.
 
     audioManager.setSentences(sentences);
@@ -1389,8 +1450,15 @@ async function initialize({ retry = false } = {}) {
 
     // Default to true for regular websites (where pendingAutoplay is missing),
     // but respect the EPUB reader's preference if provided.
-    const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested;
+    // Pause pressed while this chapter was loading applies to it.
+    const pausedWhileLoading = awaitingNextChapter && isPaused;
+    awaitingNextChapter = false;
+    const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested &&
+        !pausedWhileLoading;
     navigate(initialIndex, shouldAutoplay);
+    if (sentences.length === 0 && result.skippedCount > 0) {
+        statusEl.textContent = ONNX_NOTHING_TO_READ;
+    }
 }
 
 function appendOverlayImageBlock(block) {
@@ -1704,8 +1772,11 @@ function resume() {
 async function navigate(index, forcePlay = null) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
-        // Next during the last sentence has nowhere to go; let it finish.
-        if (!isPaused && !audioEl.paused && !audioEl.ended) return;
+        // Next during the last sentence has nowhere to go; let it finish,
+        // also when its audio is still being generated.
+        const generating = sentences.length > 0 && loadedIndex !== currentIndex;
+        const playing = !audioEl.paused && !audioEl.ended;
+        if (!isPaused && (generating || playing)) return;
         showPlaybackEnd();
         clearOriginPageHighlight();
         return;

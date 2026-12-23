@@ -40,8 +40,30 @@ browser.runtime.onInstalled.addListener(() => {
     });
 });
 
+const MAX_FILENAME_CHARS = 80;
+/** Most systems allow 255 bytes; the rest is for ".mp3" and " (1)". */
+const MAX_FILENAME_BYTES = 240;
+
+const utf8Length = (char) => {
+    const code = char.codePointAt(0);
+    if (code < 0x80) return 1;
+    if (code < 0x800) return 2;
+    return code < 0x10000 ? 3 : 4;
+};
+
+/** Keep letters and digits of any script; everything else becomes one "_". */
 const sanitizeFilename = (name) => {
-    return name.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+    const words = name.normalize('NFC').toLowerCase()
+        .match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+    // Trim by code point so a surrogate pair is never cut in half.
+    let bytes = 0;
+    let safe = '';
+    for (const char of Array.from(words.join('_')).slice(0, MAX_FILENAME_CHARS)) {
+        bytes += utf8Length(char);
+        if (bytes > MAX_FILENAME_BYTES) break;
+        safe += char;
+    }
+    return safe.replace(/_$/, '') || 'audio';
 };
 
 const notify = (title, message) => {
@@ -339,6 +361,17 @@ async function ensureContentScript(tabId) {
     }
 }
 
+/** Show the player in a tab, injecting the content script if it is missing. */
+async function showPlayerInTab(tabId, mode) {
+    try {
+        await browser.tabs.sendMessage(tabId, { action: "SHOW_PLAYER", mode });
+    } catch (err) {
+        console.log("Show player failed, trying to inject...", err);
+        await ensureContentScript(tabId);
+        await browser.tabs.sendMessage(tabId, { action: "SHOW_PLAYER", mode });
+    }
+}
+
 async function handleTtsAction(tab, actionType, selectionText = "") {
     let text = "";
     let structuredContent = null;
@@ -502,23 +535,10 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
 
             // Send message to the active tab to show the overlay
             try {
-                await browser.tabs.sendMessage(tab.id, {
-                    action: "SHOW_PLAYER",
-                    mode: isArticleMode ? 'full' : 'popup'
-                });
-            } catch (err) {
-                // Retry injection
-                console.log("Show player failed, trying to inject...", err);
-                try {
-                    await ensureContentScript(tab.id);
-                    await browser.tabs.sendMessage(tab.id, {
-                        action: "SHOW_PLAYER",
-                        mode: isArticleMode ? 'full' : 'popup'
-                    });
-                } catch (finalErr) {
-                    notify("Kokoro TTS Error", "Could not open player. Try refreshing the page.");
-                    console.error(finalErr);
-                }
+                await showPlayerInTab(tab.id, isArticleMode ? 'full' : 'popup');
+            } catch (finalErr) {
+                notify("Kokoro TTS Error", "Could not open player. Try refreshing the page.");
+                console.error(finalErr);
             }
         }
 
@@ -634,6 +654,15 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
             await handleTtsAction(sender.tab, "send-to-kokoro", request.text);
         }
         return;
+    }
+    // Extension pages only: a content script must not open players in other tabs.
+    if (request.action === "SHOW_PLAYER_IN_TAB" && !sender?.tab) {
+        try {
+            await showPlayerInTab(request.tabId, 'popup');
+            return { success: true };
+        } catch (error) {
+            return { success: false, error: String(error?.message || error) };
+        }
     }
     if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
         return ttsBackendCapabilitiesResponse(request);

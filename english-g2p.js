@@ -13,8 +13,28 @@ const PHONES = Object.freeze({
     P: 'p', R: 'ɹ', S: 's', SH: 'ʃ', T: 't', TH: 'θ',
     UH: 'ʊ', UW: 'u', V: 'v', W: 'w', Y: 'j', Z: 'z', ZH: 'ʒ',
 });
-const VALID_WORD = /^[a-z]+(?:['-][a-z]+)*$/;
-const TOKEN = /[a-z]+(?:['-][a-z]+)*|[.,!?;:()"“”—]/iy;
+const VALID_WORD = /^'?[a-z]+(?:['-][a-z]+)*'?$/;
+const WORD = /[a-z]+(?:['-][a-z]+)*/iy;
+const INITIALISM = /[A-Z](?:\s+[A-Z])*\s+[A-Z]s?(?!'?[A-Za-z]|-)/y;
+const CLOSING = '.,!?;:)”—…';
+const OPENING = '(“';
+
+// Letter names, kept apart from the dictionary: there "a" is the article and
+// "Ms", "Is" and "Us" are words.
+const LETTER_NAMES = Object.freeze({
+    A: 'EY1', B: 'B IY1', C: 'S IY1', D: 'D IY1', E: 'IY1', F: 'EH1 F',
+    G: 'JH IY1', H: 'EY1 CH', I: 'AY1', J: 'JH EY1', K: 'K EY1', L: 'EH1 L',
+    M: 'EH1 M', N: 'EH1 N', O: 'OW1', P: 'P IY1', Q: 'K Y UW1', R: 'AA1 R',
+    S: 'EH1 S', T: 'T IY1', U: 'Y UW1', V: 'V IY1',
+    W: 'D AH1 B AH0 L Y UW0', X: 'EH1 K S', Y: 'W AY1', Z: 'Z IY1',
+});
+
+/** Regular English plural/possessive ending for a CMU pronunciation. */
+function withSuffixS(phones) {
+    const last = phones.split(/\s+/).pop();
+    if (/^(?:S|Z|SH|ZH|CH|JH)$/.test(last)) return phones + ' IH0 Z';
+    return phones + (/^(?:P|T|K|F|TH)$/.test(last) ? ' S' : ' Z');
+}
 
 export function parseEnglishLexicon(data) {
     if (typeof data !== 'string' || !data) throw new TypeError('Pronunciation data required');
@@ -63,6 +83,147 @@ export function discloseOnnxEnglishG2pLimits() {
 }
 
 /**
+ * Spelled initialism at `offset` ("F B I", "L L Ms"), the shape that
+ * text-processor.js produces. Returns its text, or '' if there is none.
+ */
+function matchInitialism(input, offset) {
+    INITIALISM.lastIndex = offset;
+    const run = INITIALISM.exec(input)?.[0] || '';
+    const rest = input.slice(offset + run.length);
+    // "Vitamin C Is Good", "Vitamin C Is the Answer": a title-case word after
+    // one letter is not a plural.
+    if (/^[A-Z]\s+(?:As|Is|Ms|Us)$/.test(run) &&
+        /^\s+(?:[A-Z]|(?:an?|the)\b)/.test(rest)) return '';
+    // "A T shirt": the article, unlike "A I 's".
+    if (/^A\s+[A-Z]$/.test(run) && !/^\s's\b/.test(rest)) return '';
+    return run;
+}
+
+// Each read* helper below tries one kind of token at scan.offset. On a match it
+// appends to scan.tokens, moves the offset past it and returns true.
+
+/** Whether the character at the offset has a boundary before it. */
+function startsToken(scan) {
+    return /[\s("“'—]/.test(scan.input[scan.offset - 1] || ' ');
+}
+
+function readInitialism(scan) {
+    // An apostrophe before the letters is part of a word only after a letter.
+    if (/(?:[a-z-]|[a-z]')$/i.test(
+        scan.input.slice(Math.max(0, scan.offset - 2), scan.offset))) return false;
+    const run = matchInitialism(scan.input, scan.offset);
+    if (!run) return false;
+    for (const letter of run.split(/\s+/)) {
+        const name = LETTER_NAMES[letter[0]];
+        scan.tokens.push({ type: 'word', text: letter,
+            phones: letter.length > 1 ? withSuffixS(name) : name });
+    }
+    scan.offset += run.length;
+    return true;
+}
+
+/** "F B I 's": the dictionary entry for 's is the letter name, so add the sound. */
+function readDetachedPossessive(scan) {
+    const previous = scan.tokens[scan.tokens.length - 1];
+    const rest = scan.input.slice(scan.offset - 1, scan.offset + 4);
+    // Lowercase only: "'S U Vs'" is a quoted initialism. Inside a quotation the
+    // closing mark may follow, as in "'F B I 's'".
+    const isPossessive = /^\s's(?!['a-z]|-[a-z])/.test(rest) ||
+        (scan.singleOpen && /^\s's'(?![a-z])/.test(rest));
+    if (!previous?.phones || !isPossessive) return false;
+    previous.phones = withSuffixS(previous.phones);
+    scan.offset += 2;
+    return true;
+}
+
+/** "'em", "'til", and "rock 'n' roll", but not a quoted 'round'. */
+function readElidedWord(scan, dictionary) {
+    if (scan.input[scan.offset] !== "'" || !startsToken(scan) ||
+        matchInitialism(scan.input, scan.offset + 1)) return false;
+    WORD.lastIndex = scan.offset + 1;
+    const word = WORD.exec(scan.input)?.[0];
+    if (!word) return false;
+    const end = scan.offset + 1 + word.length;
+    const joined = /^'n'(?=\s)/i.test(scan.input.slice(scan.offset, scan.offset + 4));
+    const phones = dictionary.get("'" + word.toLowerCase());
+    if (!phones || (scan.input[end] === "'" && !joined)) return false;
+    scan.tokens.push({ type: 'word', text: "'" + word, phones });
+    scan.offset = joined ? end + 1 : end;
+    return true;
+}
+
+function readWord(scan, dictionary) {
+    WORD.lastIndex = scan.offset;
+    const word = WORD.exec(scan.input)?.[0];
+    if (!word) return false;
+    scan.offset += word.length;
+    const key = word.toLowerCase();
+    let phones = dictionary.get(key);
+    // A plural possessive ("students'"), unless the mark closes a quotation.
+    if (scan.input[scan.offset] === "'" && dictionary.has(key + "'") &&
+        !(scan.singleOpen && phones)) {
+        phones = dictionary.get(key + "'");
+        scan.offset++;
+    }
+    scan.tokens.push({ type: 'word', text: word, phones });
+    return true;
+}
+
+/**
+ * Kokoro has no single quotation mark, so a pair becomes “ ”. An unpaired one
+ * is an apostrophe and has no sound.
+ */
+function readSingleQuote(scan, opens) {
+    if (scan.singleOpen) {
+        if (opens) return;
+        scan.tokens.push({ type: 'close', text: '”' });
+        scan.singleOpen = false;
+    } else if (opens && /'(?![a-z])/i.test(scan.input.slice(scan.offset + 1))) {
+        scan.tokens.push({ type: 'open', text: '“' });
+        scan.singleOpen = true;
+    }
+}
+
+function readMark(scan) {
+    const character = scan.input[scan.offset];
+    const starts = startsToken(scan);
+    const opens = starts && /\S/.test(scan.input[scan.offset + 1] || ' ');
+    if (character === "'") {
+        readSingleQuote(scan, opens);
+    } else if (character === '"') {
+        // Spacing shows the direction; with a space on both sides, alternate.
+        scan.doubleOpen = starts && !opens ? !scan.doubleOpen : opens;
+        scan.tokens.push({ type: scan.doubleOpen ? 'open' : 'close', text: '"' });
+    } else if (CLOSING.includes(character)) {
+        scan.tokens.push({ type: 'close', text: character });
+    } else if (OPENING.includes(character)) {
+        scan.tokens.push({ type: 'open', text: character });
+    } else {
+        scan.tokens.push({ type: 'unsupported', offset: scan.offset });
+    }
+    scan.offset++;
+}
+
+/**
+ * Split English text into pronounced words and punctuation. Words missing from
+ * the dictionary have no `phones`; unsupported characters are reported as such,
+ * so callers decide whether to fail or to continue.
+ */
+function tokenizeEnglish(text, dictionary) {
+    const scan = {
+        input: text.normalize('NFC').replace(/[‘’]/g, "'"),
+        offset: 0, tokens: [], singleOpen: false, doubleOpen: false,
+    };
+    while (scan.offset < scan.input.length) {
+        if (/\s/u.test(scan.input[scan.offset])) { scan.offset++; continue; }
+        if (readInitialism(scan) || readDetachedPossessive(scan) ||
+            readElidedWord(scan, dictionary) || readWord(scan, dictionary)) continue;
+        readMark(scan);
+    }
+    return scan.tokens;
+}
+
+/**
  * List alphabetic tokens missing from the local CMUdict map (OOV).
  * Diagnostic only — continues past digits/emoji/punctuation so later OOV
  * words are still reported. Synthesis rejection stays in phonemizeEnglish.
@@ -71,26 +232,9 @@ export function listUnsupportedEnglishWords(text, dictionary) {
     if (typeof text !== 'string' || !(dictionary instanceof Map)) {
         throw new TypeError('English text and a dictionary are required');
     }
-    const input = text.normalize('NFC').replace(/’/g, "'");
-    const unsupported = [];
-    let offset = 0;
-    while (offset < input.length) {
-        if (/\s/u.test(input[offset])) { offset++; continue; }
-        TOKEN.lastIndex = offset;
-        const match = TOKEN.exec(input);
-        // Sticky TOKEN only matches at offset. Skip one code unit for digits,
-        // emoji, or other non-tokens so later alphabetic OOV words are listed.
-        if (!match || match.index !== offset) {
-            offset++;
-            continue;
-        }
-        offset = TOKEN.lastIndex;
-        const item = match[0];
-        if (/^[a-z]/i.test(item) && !dictionary.get(item.toLowerCase())) {
-            unsupported.push(item);
-        }
-    }
-    return unsupported;
+    return tokenizeEnglish(text, dictionary)
+        .filter(token => token.type === 'word' && !token.phones)
+        .map(token => token.text);
 }
 
 function renderEnglishPhonemes(text, dictionary) {
@@ -98,29 +242,21 @@ function renderEnglishPhonemes(text, dictionary) {
         !(dictionary instanceof Map)) {
         throw new TypeError('Bounded English text and a dictionary are required');
     }
-    const input = text.normalize('NFC').replace(/’/g, "'");
-    let offset = 0;
-    const output = [];
-    while (offset < input.length) {
-        if (/\s/u.test(input[offset])) { offset++; continue; }
-        TOKEN.lastIndex = offset;
-        const match = TOKEN.exec(input);
-        if (!match) throw new RangeError('Unsupported English text at offset ' + offset);
-        offset = TOKEN.lastIndex;
-        const item = match[0];
-        if (/^[a-z]/i.test(item)) {
-            const phones = dictionary.get(item.toLowerCase());
-            if (!phones) {
-                throw new RangeError('Missing English pronunciation for ' +
-                    JSON.stringify(item) + '; no remote TTS fallback');
-            }
-            output.push(toIpa(phones, item));
-        } else {
-            output.push(item);
+    let output = '';
+    let attachNext = true;
+    for (const token of tokenizeEnglish(text, dictionary)) {
+        if (token.type === 'unsupported') {
+            throw new RangeError('Unsupported English text at offset ' + token.offset);
         }
+        if (token.type === 'word' && !token.phones) {
+            throw new RangeError('Missing English pronunciation for ' +
+                JSON.stringify(token.text) + '; no remote TTS fallback');
+        }
+        if (!attachNext && token.type !== 'close') output += ' ';
+        output += token.type === 'word' ? toIpa(token.phones, token.text) : token.text;
+        attachNext = token.type === 'open';
     }
-    return output.join(' ').replace(/\s+([.,!?;:)"”—])/g, '$1')
-        .replace(/(["“(])\s+/g, '$1');
+    return output;
 }
 
 export function phonemizeEnglish(text, dictionary) {

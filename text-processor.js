@@ -66,7 +66,50 @@ export function formatInitialismWithSuffix(acronym, suffix) {
     return `${spaced} ${cleanSuffix}`;
 }
 
-export function processContent(blocks, segmenter) {
+/** Scripts written without spaces between words. */
+const UNSPACED_SCRIPT_CHARS =
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
+
+/**
+ * Word count for the short-sentence merge heuristics. Unspaced scripts are
+ * estimated at two characters per word; otherwise a whole paragraph of them
+ * would count as a few words and collapse into one sentence.
+ */
+function countWords(text) {
+    return text.trim().split(/\s+/).reduce((total, word) => {
+        if (!/[\p{L}\p{N}]/u.test(word)) return total;
+        const unspaced = (word.match(UNSPACED_SCRIPT_CHARS) || []).length;
+        return total + Math.max(1, Math.ceil(unspaced / 2));
+    }, 0);
+}
+
+function protectPronunciations(text) {
+    const Dict = globalThis.KokoroPronunciationDictionary;
+    if (!Dict) return { text, restore: (value) => value };
+    const { rules } = Dict.normalizeStored(window.kokoroCustomPronunciations);
+    return Dict.protectMatches(text, rules);
+}
+
+/** A pronunciation rule can make text without letters or digits readable. */
+function isSpeakable(text, readable) {
+    if (readable.test(text)) return true;
+    const pronunciations = protectPronunciations(text);
+    return readable.test(pronunciations.restore(pronunciations.text));
+}
+
+const ANY_SCRIPT = /[\p{L}\p{N}]/u;
+const LATIN_ONLY = /[a-zA-Z0-9]/;
+
+/**
+ * @param {object[]} blocks
+ * @param {{ segment: Function }} segmenter
+ * @param {{ latinOnly?: boolean }} [options] latinOnly: leave out sentences
+ *   without Latin letters or digits, for a backend that cannot speak them
+ * @returns {{ sentences: object[], renderData: object[], skippedCount: number }}
+ */
+export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
+    const readable = latinOnly ? LATIN_ONLY : ANY_SCRIPT;
+    let skippedCount = 0; // sentences left out only because of latinOnly
     const sentences = [];
     const renderData = [];
     let globalIndex = 0;
@@ -101,7 +144,10 @@ export function processContent(blocks, segmenter) {
             for (const seg of rawSegments) {
                 const segText = seg.segment;
                 if (!segText.trim()) continue;
-                if (!/[a-zA-Z0-9]/.test(segText)) continue;
+                if (!isSpeakable(segText, readable)) {
+                    if (ANY_SCRIPT.test(segText)) skippedCount++;
+                    continue;
+                }
 
                 if (mergedSegments.length > 0) {
                     const last = mergedSegments[mergedSegments.length - 1];
@@ -112,8 +158,8 @@ export function processContent(blocks, segmenter) {
                     const endsWithStrictDot = lastText.endsWith('.');
                     const isInitial = /(?:^|[\s\.])[A-Z]\.$/.test(trimmedLast);
 
-                    const lastWordCount = trimmedLast.split(/\s+/).filter(w => /[a-zA-Z0-9]/.test(w)).length;
-                    const currWordCount = segText.trim().split(/\s+/).filter(w => /[a-zA-Z0-9]/.test(w)).length;
+                    const lastWordCount = countWords(trimmedLast);
+                    const currWordCount = countWords(segText);
 
                     // Merging if either side is tiny (1-2 words) AND both are relatively short
                     const isTiny = lastWordCount <= 2 || currWordCount <= 2;
@@ -122,7 +168,7 @@ export function processContent(blocks, segmenter) {
                     // Merging if either side is short (3 words) and not ending in hard punctuation
                     const isShort = lastWordCount < 4 || currWordCount < 4;
 
-                    const endsWithPunctuation = /[.!?]['"\u201D\u2019]?\s*$/.test(lastText);
+                    const endsWithPunctuation = /[.!?。！？।]['"\u201D\u2019」』]?\s*$/.test(lastText);
 
                     const startsWithQuote = /^['"\u201D\u2019\u2018\u201C\u02BC]/.test(segText.trim());
                     const startsWithLower = /^[a-z]/.test(segText.trim());
@@ -152,13 +198,17 @@ export function processContent(blocks, segmenter) {
 
                     if (isAbbrev || endsWithStrictDot || isInitial || shouldMergeShort || startsWithQuote || startsWithLower || isIntroQuote || isUnbalancedDouble || isUnbalancedParens || startsWithParen) {
                         last.text += segText;
+                        last.end = seg.index + segText.length;
                         continue;
                     }
                 }
 
                 mergedSegments.push({
                     text: segText,
-                    index: seg.index
+                    index: seg.index,
+                    // Source end, not index + text length: a skipped segment
+                    // can sit between two merged ones.
+                    end: seg.index + segText.length
                 });
             }
 
@@ -166,17 +216,33 @@ export function processContent(blocks, segmenter) {
 
             for (const seg of mergedSegments) {
                 const segText = seg.text;
-                const range = findRange(tempDiv, seg.index, seg.index + segText.length);
+                const range = findRange(tempDiv, seg.index, seg.end);
                 let htmlFragment = segText;
 
                 if (range) {
+                    // Keep an image after the text of a list item: unlike one in
+                    // a paragraph, it has no block of its own.
+                    if (block.type === 'list-item' && !plainText.slice(seg.end).trim()) {
+                        range.setEndAfter(tempDiv.lastChild);
+                    }
                     const frag = range.cloneContents();
                     const span = document.createElement('span');
                     span.appendChild(frag);
                     htmlFragment = span.innerHTML;
                 }
 
-                let spokenText = segText;
+                // Match user pronunciation rules (#200) against the original wording,
+                // as the popup preview does, before normalization rewrites it.
+                const pronunciations = protectPronunciations(segText);
+                let spokenText = pronunciations.text;
+
+                // Compromise reads "10in-12in" as a range, but not after the rule below.
+                spokenText = spokenText.replace(/(\din)\b\.?\s*[-–]\s*(?=\d+(?:\.\d+)?in\b)/gi, '$1 to ');
+
+                // Attached inches ("27in", "12in.", "12-in", "24inx36in") are always a
+                // measurement, unlike "12 in"; compromise would split them. Not "2-in-1".
+                spokenText = spokenText.replace(
+                    /(?:(?<![\p{L}\d_])|(?<=\d(?:in)?x))(\d+)(?:in(?=x\d|\b)|-in\b(?!-))\.?/giu, '$1 inches');
 
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
@@ -187,7 +253,9 @@ export function processContent(blocks, segmenter) {
                 // --- Specialized Normalization ---
 
                 // -1. Remove Footnote Artifacts
-                spokenText = spokenText.replace(/#[\w-]{2,}/g, '');
+                // Anchors start with a letter; "#123" is a number and "C#-based" is a word.
+                spokenText = spokenText.replace(/#[A-Za-z_][\w-]+/g, '');
+                spokenText = spokenText.replace(/(^|[\s(])#(\d+)\b/g, '$1number $2');
                 // Remove hidden/invisible characters that often break regexes (BOM, ZWS, etc.)
                 spokenText = spokenText.replace(/[\ufeff\u200b\u200c\u200d\u200e\u200f]/g, '');
 
@@ -363,13 +431,14 @@ export function processContent(blocks, segmenter) {
                     "00": "hundreds"
                 };
 
-                // Handle 2-digit decades optionally preceded by an apostrophe
-                spokenText = spokenText.replace(/\b(?:'|’|‘|02BC)?(\d0)\s*s\b/g, (match, d) => {
+                // Handle 2-digit decades optionally preceded by an apostrophe.
+                // The "s" must be attached: "30 s" is a duration.
+                spokenText = spokenText.replace(/(?<![\w.,])['’‘\u02BC]?(\d0)s\b/g, (match, d) => {
                     return decadeMap[d] ? decadeMap[d] : match;
                 });
 
                 // Handle 4-digit decades
-                spokenText = spokenText.replace(/\b(\d{2})(\d0)\s*s\b/g, (match, prefix, d) => {
+                spokenText = spokenText.replace(/\b(\d{2})(\d0)s\b/g, (match, prefix, d) => {
                     if (prefix === '20' && d === '00') return 'two thousands';
                     const period = decadeMap[d];
                     if (!period) return match;
@@ -418,6 +487,8 @@ export function processContent(blocks, segmenter) {
                     "January", "February", "March", "April", "May", "June",
                     "July", "August", "September", "October", "November", "December"
                 ];
+                const spokenDate = (month, day, year) =>
+                    `the ${numberToOrdinal(parseInt(day, 10))} of ${months[parseInt(month, 10) - 1]}, ${year}`;
                 const fullMonthNames = Object.keys(monthMap).sort((a, b) => b.length - a.length).join('|');
 
                 // Date normalization: 2023-12-25 -> the 25th of December, 2023
@@ -442,6 +513,11 @@ export function processContent(blocks, segmenter) {
                     return `the ${ordinal} of ${fullMonth}, ${year}`;
                 });
 
+                // Numeric Date: MM-DD-YYYY (US)
+                // Like the ISO form above, must run before the range rule consumes "12-25".
+                spokenText = spokenText.replace(/(?<!\d[/-])\b(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])-(\d{4})\b/g,
+                    (match, m, d, year) => spokenDate(m, d, year));
+
                 // Year Pronunciation: 1805 -> eighteen o five
                 // Pattern: 1101-1909 (XX0X format, where middle is 0 and last is non-zero)
                 // We typically say "eighteen o five".
@@ -465,6 +541,13 @@ export function processContent(blocks, segmenter) {
                     }
                     return `${p1} to ${p2}`;
                 });
+
+                // Numeric Date: MM/DD/YYYY (US) and DD.MM.YYYY (Euro)
+                // After the range rule, which needs the digits of "12/25-12/31/2023".
+                spokenText = spokenText.replace(/\b(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\/(\d{4})\b/g,
+                    (match, m, d, year) => spokenDate(m, d, year));
+                spokenText = spokenText.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{4})\b/g,
+                    (match, d, m, year) => spokenDate(m, d, year));
 
                 const ordinalRomanMap = {
                     "I": "first", "II": "second", "III": "third", "IV": "fourth", "V": "fifth", "VI": "sixth", "VII": "seventh", "VIII": "eighth", "IX": "ninth", "X": "tenth",
@@ -592,26 +675,15 @@ export function processContent(blocks, segmenter) {
                     return val ? `${val}${suffix || ''}` : match;
                 });
 
+                // Before the plural rule below, which leaves a "Vs" of its own ("TVs" -> "T Vs").
+                spokenText = spokenText.replace(/\bVs\b\.?/g, 'versus');
+
                 // Acronyms with plural or possessive 's' (LMs, LLMs, MIT’s) — after contractions (#7/#8).
                 // Plural suffix stays glued to the last letter ("M M Cs"); possessive keeps a space ("M M C 's").
                 spokenText = spokenText.replace(
                     new RegExp(`\\b([A-Z]{2,})(${APOSTROPHE_CLASS}s|s)\\b`, 'g'),
                     (match, acronym, suffix) => formatInitialismWithSuffix(acronym, suffix)
                 );
-
-                // Numeric Date: MM/DD/YYYY or MM-DD-YYYY (US)
-                spokenText = spokenText.replace(/\b(0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])[\/\-](\d{4})\b/g, (match, mStr, dStr, year) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
-                });
-
-                // Numeric Date: DD.MM.YYYY (Euro)
-                spokenText = spokenText.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{4})\b/g, (match, dStr, mStr, year) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    return `the ${numberToOrdinal(d)} of ${months[m - 1]}, ${year}`;
-                });
 
                 // Numeric Month Day: MM/DD
                 // We use a boundary check to avoid catching simple fractions like 1/2 or versions like 1.2
@@ -684,7 +756,7 @@ export function processContent(blocks, segmenter) {
                     return `the ${numberToOrdinal(d)} of ${fullMonth}`;
                 });
 
-                spokenText = spokenText.replace(/([a-zA-Z0-9\.]+)\-([a-zA-Z0-9\.]+)/g, '$1 $2');
+                spokenText = spokenText.replace(/([\p{L}\p{N}.])-(?=[\p{L}\p{N}.])/gu, '$1 ');
                 spokenText = spokenText.replace(/\b(\d)000\b/g, '$1 thousand');
                 spokenText = spokenText.replace(/\b(\d{2})00\b/g, '$1 hundred');
 
@@ -696,7 +768,8 @@ export function processContent(blocks, segmenter) {
                     { regex: /\bet\s+al\./gi, replacement: "and others" },
                     { regex: /\bibid\./gi, replacement: "ibidem" },
                     { regex: /\bfl\./gi, replacement: "flourished" },
-                    { regex: /\bvs\.?/gi, replacement: "versus" },
+                    // Not the software names "VS"/"VSCode". "Vs" was expanded above.
+                    { regex: /\bvs\b\.?|\bVS\./g, replacement: "versus" },
                     { regex: /\bv\./g, replacement: "versus" }, // Lowercase v. only, avoids "John V. Smith"
                     { regex: /\betc\./gi, replacement: "et cetera" },
                     { regex: /\bapprox\./gi, replacement: "approximately" },
@@ -704,8 +777,8 @@ export function processContent(blocks, segmenter) {
                     { regex: /\bch\./gi, replacement: "Chapter" },
                     { regex: /\bfig\./gi, replacement: "Figure" },
                     { regex: /\beq\./gi, replacement: "Equation" },
-                    { regex: /\bJr\.?/gi, replacement: "Junior" },
-                    { regex: /\bSr\.?/gi, replacement: "Senior" },
+                    { regex: /\bJr\b\.?/g, replacement: "Junior" },
+                    { regex: /\bSr\b\.?/g, replacement: "Senior" },
                     { regex: /\bc\./g, replacement: "circa" },
                     { regex: /\bca\./gi, replacement: "circa" },
                     { regex: /\bd\./g, replacement: "died" },
@@ -728,10 +801,8 @@ export function processContent(blocks, segmenter) {
                     "Wed": "Wednesday", "Thu": "Thursday", "Thurs": "Thursday",
                     "Fri": "Friday", "Sat": "Saturday"
                 };
-                spokenText = spokenText.replace(/\b(Sun|Mon|Tues?|Wed|Thurs?|Fri|Sat)\./gi, (match, d1) => {
-                    const key = d1.charAt(0).toUpperCase() + d1.slice(1).toLowerCase();
-                    return dayMap[key] ? dayMap[key] : match;
-                });
+                // Capitalised only, and not "the Sun.": "sun.", "sat." and "wed." are ordinary words.
+                spokenText = spokenText.replace(/\b((?<!\b[Tt]he )Sun|Mon|Tues?|Wed|Thurs?|Fri|Sat)\./g, (match, d1) => dayMap[d1]);
 
 
                 spokenText = spokenText.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\./gi, (match, m1) => {
@@ -799,11 +870,10 @@ export function processContent(blocks, segmenter) {
                     // Avoid years (1800-2099) and followed by Capitalized words (likely Location/Entity)
                     if (isYear || startsWithUpper) return match;
 
-                    // Avoid if followed by common determiners/prepositions (likely word "in")
-                    // Use a word boundary \b to ensure we match whole words
-                    if (/^\s+(?:the|a|an|my|your|his|her|its|our|their|this|that|these|those|some|any|each|every|both|either|neither|no|which|what|whose|all|some|any)\b/i.test(fullText.substring(offset + match.length, offset + match.length + 20))) {
-                        return match;
-                    }
+                    // Without a dot, "in" is a preposition ("1 in 10", "5 in total")
+                    // when a word or number follows, other than the "x"/"by" of a dimension.
+                    // Private-use characters stand for words from the user's dictionary.
+                    if (/^(?!(?:x|by)\b)[\p{L}\p{N}\uE000-\uF8FF]/u.test(following)) return match;
 
                     return `${num} inches`;
                 });
@@ -843,32 +913,13 @@ export function processContent(blocks, segmenter) {
 
 
 
-                // --- Dynamic Pronunciation Fixes (Post-normalization to protect syntax) ---
-                // We identify Proper Nouns (People, Places, Organizations) using compromise
-                if (window.nlp) {
-                    try {
-                        let doc = window.nlp(spokenText);
-                        // Identify "Topics" (People, Places, Organizations, etc.)
-                        let topics = doc.topics().out('array');
-                        // Remove duplicates and filter out very short names or common words if necessary
-                        let uniqueTopics = [...new Set(topics)].filter(t => t.length > 2);
+                // --- User pronunciation dictionary (#200): put the replacements in ---
+                spokenText = pronunciations.restore(spokenText);
 
-                        // Get custom pronunciations from global window object (populated from settings)
-                        const customMap = window.kokoroCustomPronunciations || {};
-
-                        for (const topic of uniqueTopics) {
-                            const phonetic = customMap[topic];
-                            if (phonetic) {
-                                // Escape for regex
-                                const escapedTopic = topic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                                // Respect boundaries, including non-ASCII
-                                const regex = new RegExp(`(^|[^a-zA-Z0-9\\u00C0-\\u017F])${escapedTopic}([^a-zA-Z0-9\\u00C0-\\u017F]|$)`, 'gi');
-                                spokenText = spokenText.replace(regex, `$1${phonetic}$2`);
-                            }
-                        }
-                    } catch (e) {
-                        console.warn("Dynamic pronunciation identification failed", e);
-                    }
+                // --- Transliteration (after specialized normalization, to preserve symbols like μ, °) ---
+                // Before phonetic expansion, so Cyrillic "Живот" and Latin "Život" are spoken alike.
+                if (window.transliterate) {
+                    spokenText = window.transliterate(spokenText);
                 }
 
                 // --- Phonetic expansion for Multilingual Latin text ---
@@ -898,11 +949,6 @@ export function processContent(blocks, segmenter) {
                     .replace(/å/g, 'aa').replace(/Å/g, 'Aa')
                     .replace(/æ/g, 'ae').replace(/Æ/g, 'Ae');
 
-                // --- Transliteration (Last to preserve symbols like μ, °, etc during specialized normalization) ---
-                if (window.transliterate) {
-                    spokenText = window.transliterate(spokenText);
-                }
-
                 // Final cleanup: collapse multiple spaces and trim
                 spokenText = spokenText.replace(/\s+/g, ' ').trim();
 
@@ -911,7 +957,7 @@ export function processContent(blocks, segmenter) {
                     text: spokenText,
                     // Scroll matching must use source-page wording, not TTS
                     // normalization (e.g. "5 kg" -> "five kilograms").
-                    sourceText: segText.trim(),
+                    sourceText: plainText.slice(seg.index, seg.end).trim(),
                     sourceBlockText: plainText.trim(),
                     html: htmlFragment,
                     blockIndex: blockIndex
@@ -940,5 +986,5 @@ export function processContent(blocks, segmenter) {
         }
     });
 
-    return { sentences, renderData };
+    return { sentences, renderData, skippedCount };
 }

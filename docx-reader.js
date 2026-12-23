@@ -110,11 +110,22 @@ function selectedCompatibilityBranch(node) {
         fallback || choices[0] || null;
 }
 
+/** Direct "Hidden" run formatting. w:webHidden only affects Word's web view. */
+function isHiddenRun(node) {
+    if (node.namespaceURI !== WORD_NS || node.localName !== 'r') return false;
+    const child = (parent, name) => Array.from(parent?.children || []).find(item =>
+        item.namespaceURI === WORD_NS && item.localName === name);
+    const vanish = child(child(node, 'rPr'), 'vanish');
+    return Boolean(vanish) &&
+        !['0', 'false', 'off'].includes(vanish.getAttributeNS(WORD_NS, 'val'));
+}
+
 function collectWordParagraphs(container, collected) {
     for (const child of container.childNodes) {
         if (child.nodeType !== 1) continue;
         if (child.namespaceURI === WORD_NS &&
             (child.localName === 'del' || child.localName === 'moveFrom')) continue;
+        if (isHiddenRun(child)) continue;
         if (child.namespaceURI === MC_NS && child.localName === 'AlternateContent') {
             const branch = selectedCompatibilityBranch(child);
             if (branch) collectWordParagraphs(branch, collected);
@@ -141,7 +152,7 @@ function paragraphText(paragraph) {
             for (const child of node.childNodes) walk(child);
             return;
         }
-        if (excluded.has(node.localName)) return;
+        if (excluded.has(node.localName) || isHiddenRun(node)) return;
         // Word text boxes embed complete w:p paragraphs inside a normal
         // w:p. Those paragraphs are emitted separately by the filtered collector;
         // including them in their outer paragraph repeats the spoken text.

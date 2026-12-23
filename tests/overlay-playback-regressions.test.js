@@ -179,6 +179,103 @@ describe('overlay playback with the real audio manager', () => {
         expect(button('playPause').textContent).toBe('Pause');
     });
 
+    test('Next while the last sentence is generated does not end playback', async () => {
+        holdSynthesis = true;
+        await open(article('Story', 'Sentence one is here.', 'Sentence two is here.'));
+        await finish('Sentence one is here.');
+        await end();
+        button('seekFwd').click();
+        expect(status()).toBe('Playing sentence 2/2');
+        expect(button('playPause').textContent).toBe('Pause');
+        await finish('Sentence two is here.');
+        expect(audio.paused).toBe(false);
+        button('playPause').click();
+        expect(audio.paused).toBe(true);
+    });
+
+    test('Pause works at once when a media key restarted the finished text', async () => {
+        await open(article('Story', 'Only one sentence here.'));
+        await end();
+        expect(status()).toBe('Done');
+        await audio.play();
+        button('playPause').click();
+        expect(audio.paused).toBe(true);
+        expect(button('playPause').textContent).toBe('Play');
+    });
+
+    describe('continuous reading', () => {
+        const fromReader = data => window.dispatchEvent(new MessageEvent('message', {
+            data, source: window.parent, origin: window.location.origin,
+        }));
+        const endedMessages = () => window.postMessage.mock.calls
+            .filter(([message]) => message?.type === 'KOKORO_READER_CHAPTER_ENDED');
+
+        async function openChapter(revision, text) {
+            Object.assign(local, article('Chapter ' + revision, text), {
+                pendingAutoplay: true, pendingContinuousReader: true,
+                pendingReaderReloadRevision: revision,
+            });
+            fromReader('RELOAD_DATA');
+            await flush();
+        }
+
+        beforeEach(async () => {
+            window.history.replaceState({}, '', '?waitForData=true');
+            jest.spyOn(window, 'postMessage').mockImplementation(() => {});
+            await open({});
+            await openChapter(1, 'Chapter one text.');
+            await end();
+            expect(status()).toBe('Loading next chapter...');
+            expect(endedMessages()).toHaveLength(1);
+        });
+
+        afterEach(() => {
+            window.postMessage.mockRestore();
+            window.history.replaceState({}, '', window.location.pathname);
+            delete window.hasReceivedData;
+        });
+
+        test('Pause while the next chapter loads opens that chapter paused (#257)', async () => {
+            button('playPause').click();
+            await openChapter(2, 'Chapter two text.');
+            expect(status()).toBe('Playing sentence 1/1');
+            expect(audio.paused).toBe(true);
+            expect(button('playPause').textContent).toBe('Play');
+
+            button('playPause').click();
+            await flush();
+            expect(audio.paused).toBe(false);
+            button('playPause').click();
+            await openChapter(3, 'Chapter three text.'); // chosen by the user
+            expect(audio.paused).toBe(false);
+        });
+
+        test('a new document plays after Close while the next chapter loaded', async () => {
+            fromReader('PAUSE_KOKORO_PLAYER');
+            fromReader('RESUME_READER_AUTOPLAY');
+            await openChapter(2, 'Another book text.');
+            expect(audio.paused).toBe(false);
+        });
+
+        test('the last sentence of the book can be repeated more than once', async () => {
+            fromReader({ type: 'KOKORO_READER_LAST_CHAPTER', revision: 1 });
+            for (let i = 0; i < 2; i++) {
+                expect(status()).toBe('Done');
+                expect(button('playPause').textContent).toBe('Play');
+                button('playPause').click();
+                await flush();
+                expect(audio.paused).toBe(false);
+                await end();
+            }
+            expect(status()).toBe('Done');
+            expect(endedMessages()).toHaveLength(1);
+
+            await openChapter(2, 'Chapter two text.');
+            await end();
+            expect(endedMessages()).toHaveLength(2);
+        });
+    });
+
     test('Retry keeps the content of this player (#258)', async () => {
         const logger = jest.spyOn(console, 'error').mockImplementation(() => {});
         try {
