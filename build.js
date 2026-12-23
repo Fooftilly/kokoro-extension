@@ -43,6 +43,8 @@ const SRC_FILES = [
     'longer-shared-english-sample.js',
     'text-processor.js',
     'pronunciation-dictionary.js',
+    'voice-presets.js',
+    'voice-preview.js',
     'pronunciation-import.html',
     'pronunciation-import.js',
     'audio-manager.js',

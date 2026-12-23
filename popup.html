@@ -117,6 +117,24 @@
                         <option value="voices/af_bella.bin">voices/af_bella.bin</option>
                     </select>
                 </div>
+                <label for="voicePreviewText" class="inline-label mt-10">Sample text</label>
+                <div class="voice-preview-row">
+                    <input type="text" id="voicePreviewText" maxlength="200" autocomplete="off"
+                        value="This is how the selected voice sounds.">
+                    <button type="button" id="voicePreviewBtn" class="secondary-btn">Preview voice</button>
+                </div>
+                <p id="voicePreviewStatus" class="note" role="status"></p>
+                <details id="voicePresets" class="voice-presets">
+                    <summary>Voice presets</summary>
+                    <p id="voicePresetEmpty" class="note">No presets yet. Set up a voice above, then save it here.</p>
+                    <div id="voicePresetList" class="pronunciation-rule-list" role="list" aria-label="Saved voice presets"></div>
+                    <label for="voicePresetName" class="inline-label">Save the current voice and speed as</label>
+                    <div class="voice-preview-row">
+                        <input type="text" id="voicePresetName" maxlength="60" autocomplete="off" placeholder="Preset name">
+                        <button type="button" id="voicePresetSave" class="secondary-btn">Save preset</button>
+                    </div>
+                    <p id="voicePresetStatus" class="note" role="status"></p>
+                </details>
             </section>
 
             <section class="settings-block" aria-labelledby="playbackHeading">
@@ -383,6 +401,8 @@
     <script src="backend-disclosure.js"></script>
     <script src="local-voice-mixing.js"></script>
     <script src="pronunciation-dictionary.js"></script>
+    <script src="voice-presets.js"></script>
+    <script src="voice-preview.js"></script>
     <script src="popup.js"></script>
 </body>
 
