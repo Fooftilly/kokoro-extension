@@ -101,14 +101,127 @@ describe('text and markup conversion is inert and speech-safe', () => {
     test('Markdown headings, links and ordinary paragraphs become readable blocks', () => {
         const blocks = parseTextDocument('markdown',
             '# Chapter One\n\nA **bold** [link](https://example.test).\n\n- First item\n- Second item');
-        expect(blocks.map(b => b.type)).toEqual(['h1', 'text', 'text']);
+        expect(blocks.map(b => b.type)).toEqual(['h1', 'text', 'text', 'text']);
         expect(blocks.map(b => b.content)).toEqual([
-            'Chapter One', 'A bold link.', 'First item Second item',
+            'Chapter One', 'A bold link.', 'First item', 'Second item',
         ]);
         expect(blocks[1]).toEqual({
             type: 'text', content: 'A bold link.',
             html: 'A bold link.', ids: [],
         });
+    });
+
+    const read = (format, text) => parseTextDocument(format, text)
+        .map(({ type, content }) => [type, content]);
+
+    test('Markdown headings keep a "#" that belongs to their text (#262)', () => {
+        expect(read('markdown', '# Learn C#\n## Using F# ##\n### Title ##')).toEqual([
+            ['h1', 'Learn C#'], ['h2', 'Using F#'], ['h3', 'Title'],
+        ]);
+    });
+
+    test('Markdown separates list items and leaves out tags and link definitions (#283)', () => {
+        expect(read('markdown', [
+            'Title', '=====', '',
+            '- Apples', '- Bananas', '  and plantains', '- Cherries', '',
+            '<p align="center"><img src="logo.png" alt="Logo"></p>',
+            'Line one<br>line two.', '',
+            '[1]: https://example.com', '[docs]: <https://example.com/docs> "Docs"',
+        ].join('\n'))).toEqual([
+            ['h1', 'Title'], ['text', 'Apples'], ['text', 'Bananas and plantains'],
+            ['text', 'Cherries'], ['text', 'Line one line two.'],
+        ]);
+    });
+
+    test('Markdown separators, quotes and numbers in prose follow CommonMark', () => {
+        expect(read('markdown', [
+            'Part two', '---', 'Opening text.', '', '* * *', '',
+            '> A quote', '---', '1. First', '2) Second', '',
+            'The bridge opened in', '1986. It was rebuilt later.', '',
+            '[Note]: read this first.',
+        ].join('\n'))).toEqual([
+            ['h2', 'Part two'], ['text', 'Opening text.'], ['text', 'A quote'],
+            ['text', 'First'], ['text', 'Second'],
+            ['text', 'The bridge opened in 1986. It was rebuilt later.'],
+            ['text', '[Note]: read this first.'],
+        ]);
+    });
+
+    test('Markdown keeps code and placeholders that look like tags', () => {
+        expect(read('markdown', [
+            'Use `<br>` and re<em>load</em> <name>.', '',
+            'Use ``<p>`` here<!-- not `this` --> and a lone ` tick<br>too.', '',
+            '```', '# not a heading', '- <p>raw</p>', '```',
+        ].join('\n'))).toEqual([
+            ['text', 'Use <br> and reload <name>.'],
+            ['text', 'Use <p> here and a lone tick too.'],
+            ['text', '# not a heading - <p>raw</p>'],
+        ]);
+    });
+
+    test('an unclosed comment in Markdown hides nothing', () => {
+        expect(read('markdown', '<!-- open <b>word</b>')).toEqual([['text', '<!-- open word']]);
+        expect(parseTextDocument('markdown', '<!-- open')[0].html).toBe('&lt;!-- open');
+    });
+
+    test('plain text without blank lines has one paragraph per line (#278)', () => {
+        expect(read('text', 'Chapter One\r\nIt was a dark night.\r\n' +
+            'The second paragraph begins here.\r\nChapter Two\r\nAnother paragraph.\r\n'))
+            .toEqual([
+                ['text', 'Chapter One'], ['text', 'It was a dark night.'],
+                ['text', 'The second paragraph begins here.'], ['text', 'Chapter Two'],
+                ['text', 'Another paragraph.'],
+            ]);
+    });
+
+    test('hard-wrapped plain text keeps its sentences together', () => {
+        const wrapped = 'The road followed the river for several miles before\n' +
+            'it turned towards the hills and the old mill.';
+        const joined = wrapped.split('\n').join(' ');
+        expect(read('text', wrapped)).toEqual([['text', joined]]);
+        expect(read('text', 'Chapter One\n\n' + wrapped))
+            .toEqual([['text', 'Chapter One'], ['text', joined]]);
+    });
+
+    test('long lines are paragraphs even if the file has a blank line (#278)', () => {
+        const long = (name, end = '.') => name + ' paragraph' + ' goes on and on'.repeat(12) + end;
+        expect(read('text', ['My Story', '', 'Chapter One', long('First'), long('Second', ''),
+            long('Third')].join('\n')).map(([, content]) => content))
+            .toEqual(['My Story', 'Chapter One', long('First'), long('Second', ''), long('Third')]);
+        expect(read('text', [long('One', ''), long('Two', '')].join('\n'))).toHaveLength(2);
+    });
+
+    test.each([
+        ['indented code', ['Text:', '', '    <div class="box">', '\t<p>Hello</p>', '    </div>', 'After <b>it</b>.'],
+            ['Text:', '<div class="box"> <p>Hello</p> </div>', 'After it.']],
+        ['indented code after a heading that ends a list', ['- Item', '# Title', '', '    <br>'],
+            ['Item', 'Title', '<br>']],
+        ['a longer fence', ['````md', '```', '<p>in</p>', '```', '````', '<p>out</p>'],
+            ['``` <p>in</p> ```', 'out']],
+        ['another fence character', ['~~~', '```', '<p>in</p>', '~~~ no end', '~~~', '<p>out</p>'],
+            ['``` <p>in</p> ~~~ no end', 'out']],
+        ['nested items and item paragraphs, which are not code',
+            ['1. First', '', '    A <b>second</b> paragraph.', '', '    - Nested <i>item</i>', '',
+                'Text.', '', '    <br>'],
+            ['First', 'A second paragraph.', 'Nested item', 'Text.', '<br>']],
+    ])('Markdown keeps the contents of %s', (_name, lines, expected) => {
+        expect(read('markdown', lines.join('\n')).map(([, content]) => content)).toEqual(expected);
+    });
+
+    test.each([
+        ['tag', ['<img', '  src="a.png"', '  alt="A > B"', '>', 'Text <a href="#">link</a', '> here.'],
+            ['Text link here.']],
+        ['comment', ['Before.', '<!--', 'Note', '----', '', '- item', '--> After <b>it</b>.', '',
+            '<!-- open', '', '> Quote'], ['Before.', 'After it.', '<!-- open', 'Quote']],
+        ['comment that is code', ['```', '<!--', '```', 'Text -->'], ['<!--', 'Text -->']],
+    ])('Markdown leaves out a %s that spans lines', (_name, lines, expected) => {
+        expect(read('markdown', lines.join('\n')).map(([, content]) => content)).toEqual(expected);
+    });
+
+    test('Markdown tags end after their quoted attributes', () => {
+        expect(read('markdown', '<img alt="a > b" src=\'x\'> Press <samp>long<wbr>word</samp>, ' +
+            '<ruby>a<rt>b</rt></ruby> <time datetime="x">now</time> and <name>.'))
+            .toEqual([['text', 'Press longword, ab now and <name>.']]);
     });
 
     test('HTML extracts readable paragraphs without scripts, styles, external elements or raw markup', () => {

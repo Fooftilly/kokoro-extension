@@ -57,6 +57,20 @@ describe('bounded DOCX extraction through the packaged JSZip engine', () => {
         ]);
     });
 
+    test('omits runs hidden with w:vanish, but not disabled or web-only hiding (#280)', async () => {
+        const run = (properties, text) => '<w:r><w:rPr>' + properties +
+            '</w:rPr><w:t xml:space="preserve">' + text + '</w:t></w:r>';
+        const archive = await docx(
+            '<w:p>' + run('', 'Visible ') + run('<w:vanish/>', 'SECRET HIDDEN NOTE') + run('', 'text.') + '</w:p>' +
+            '<w:p>' + run('<w:vanish w:val="true"/>', 'Hidden paragraph') + '</w:p>' +
+            '<w:p>' + run('<w:vanish w:val="0"/>', 'Shown ') + run('<w:vanish w:val="false"/>', 'and ') +
+                run('<w:webHidden/>', 'kept.') + '</w:p>' +
+            '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:txbxContent><w:p>' + run('', 'Hidden box') +
+                '</w:p></w:txbxContent></w:r></w:p>');
+        expect((await parseDocxDocument(archive, JSZip)).map(block => block.content))
+            .toEqual(['Visible text.', 'Shown and kept.']);
+    });
+
     test('skips entire moved-from and deleted paragraphs but reads the new destination', async () => {
         const archive = await docx(
             '<w:p><w:r><w:t>Before.</w:t></w:r></w:p>' +

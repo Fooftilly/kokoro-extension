@@ -125,6 +125,14 @@ describe('fetchNormalizedVoices (#6 + #4 error kinds)', () => {
         );
     });
 
+    test('adds the missing slash of an unsaved base URL (#275)', async () => {
+        const fetchImpl = jest.fn().mockResolvedValue({
+            ok: true, json: async () => ({ voices: ['af_alloy'] }),
+        });
+        await fetchNormalizedVoices('http://host/v1', fetchImpl);
+        expect(fetchImpl.mock.calls[0][0]).toBe('http://host/v1/audio/voices');
+    });
+
     test('object response → ok', async () => {
         const fetchImpl = jest.fn().mockResolvedValue({
             ok: true,
