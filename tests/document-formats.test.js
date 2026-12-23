@@ -208,6 +208,22 @@ describe('text and markup conversion is inert and speech-safe', () => {
         expect(read('markdown', lines.join('\n')).map(([, content]) => content)).toEqual(expected);
     });
 
+    test.each([
+        ['tag', ['<img', '  src="a.png"', '  alt="A > B"', '>', 'Text <a href="#">link</a', '> here.'],
+            ['Text link here.']],
+        ['comment', ['Before.', '<!--', 'Note', '----', '', '- item', '--> After <b>it</b>.', '',
+            '<!-- open', '', '> Quote'], ['Before.', 'After it.', '<!-- open', 'Quote']],
+        ['comment that is code', ['```', '<!--', '```', 'Text -->'], ['<!--', 'Text -->']],
+    ])('Markdown leaves out a %s that spans lines', (_name, lines, expected) => {
+        expect(read('markdown', lines.join('\n')).map(([, content]) => content)).toEqual(expected);
+    });
+
+    test('Markdown tags end after their quoted attributes', () => {
+        expect(read('markdown', '<img alt="a > b" src=\'x\'> Press <samp>long<wbr>word</samp>, ' +
+            '<ruby>a<rt>b</rt></ruby> <time datetime="x">now</time> and <name>.'))
+            .toEqual([['text', 'Press longword, ab now and <name>.']]);
+    });
+
     test('HTML extracts readable paragraphs without scripts, styles, external elements or raw markup', () => {
         const text = '<html><head><style>.foo{color:red}</style></head><body>' +
             '<h1>Title &amp; Friends</h1><p>Safe <b>text</b> <a href="https://bad">link</a>.</p>' +

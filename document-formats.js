@@ -116,6 +116,7 @@ function separateSingleLineParagraphs(text) {
             ? separateLines(passage) : passage)).join('\n\n');
 }
 
+const COMMENT_END = /--!?>/;
 const THEMATIC_BREAK = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 // Prose such as "[Note]: read this first" is not a definition.
 const REFERENCE_DEFINITION =
@@ -143,8 +144,11 @@ function markdownBlocks(text) {
         if (entry) blocks.push(entry);
         paragraph = [];
     };
+    const lines = normalizeTextLineBreaks(text).split('\n');
+    let commentsEnd = true; // false once a comment has no end in the rest of the file
     // Keep the text of code fences as text; never execute Markdown HTML.
-    for (const rawLine of normalizeTextLineBreaks(text).split('\n')) {
+    for (let i = 0; i < lines.length; i++) {
+        const rawLine = lines[i];
         const line = rawLine.trim();
         if (!line) {
             flush();
@@ -167,6 +171,19 @@ function markdownBlocks(text) {
             continue;
         }
         if (inCode) flush();
+        if (commentsEnd && line.startsWith('<!--') && !COMMENT_END.test(line.slice(4))) {
+            // Skip a comment over several lines, which may contain blank ones.
+            let last = i + 1;
+            while (last < lines.length && !COMMENT_END.test(lines[last])) last++;
+            commentsEnd = last < lines.length;
+            if (commentsEnd) {
+                flush();
+                const end = COMMENT_END.exec(lines[last]);
+                lines[last] = lines[last].slice(end.index + end[0].length).trim();
+                i = last - 1; // read what follows the comment
+                continue;
+            }
+        }
         const opening = /^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
         if (opening) {
             flush();
@@ -193,7 +210,9 @@ function markdownBlocks(text) {
             flush('h' + heading[1].length);
             continue;
         }
-        const quote = /^>\s?(.*)$/.exec(line);
+        // A ">" can also end a tag that was opened on an earlier line.
+        const quote = !(line.startsWith('>') && endsInsideTag(paragraph)) &&
+            /^>\s?(.*)$/.exec(line);
         const content = quote ? quote[1].trim() : line;
         const item = markdownListItem(content, paragraph.length && paragraphKind !== 'list');
         if (item !== null) {
@@ -215,15 +234,28 @@ function markdownBlocks(text) {
 }
 
 const INLINE_HTML_TAGS = new Set(['a', 'abbr', 'b', 'cite', 'code', 'del', 'em', 'font', 'i',
-    'ins', 'kbd', 'mark', 'q', 's', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'u', 'var']);
+    'ins', 'kbd', 'mark', 'q', 's', 'small', 'span', 'strike', 'strong', 'sub', 'sup', 'u', 'var',
+    'bdo', 'dfn', 'rp', 'rt', 'ruby', 'samp', 'time', 'tt', 'wbr']);
 const BLOCK_HTML_TAGS = new Set(['article', 'aside', 'blockquote', 'br', 'center', 'dd', 'details',
     'div', 'dl', 'dt', 'figcaption', 'figure', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     'header', 'hr', 'iframe', 'img', 'li', 'main', 'nav', 'ol', 'p', 'picture', 'pre', 'section',
     'source', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul', 'video']);
 
+// A quoted attribute may contain ">". The limit keeps malformed text fast.
+const OPEN_TAG = /<\/?([a-z][a-z0-9]*)(?:[\s/](?:[^<>"']|"[^"]*"|'[^']*'){0,1000})?/.source;
+const HTML_TAG = new RegExp(OPEN_TAG + '>', 'gi');
+const UNFINISHED_TAG = new RegExp('^' + OPEN_TAG + '$', 'i');
+
+/** Whether the last lines of a paragraph open an HTML tag without closing it. */
+function endsInsideTag(paragraph) {
+    const text = paragraph.slice(-50).join(' ');
+    const name = UNFINISHED_TAG.exec(text.slice(text.lastIndexOf('<')))?.[1].toLowerCase();
+    return INLINE_HTML_TAGS.has(name) || BLOCK_HTML_TAGS.has(name);
+}
+
 /** Drop HTML tags but keep placeholders such as <name>. */
 function stripHtmlTags(text) {
-    return text.replace(/<\/?([a-z][a-z0-9]*)(?:[\s/][^<>]*)?>/gi, (match, name) => {
+    return text.replace(HTML_TAG, (match, name) => {
         const tag = name.toLowerCase();
         if (INLINE_HTML_TAGS.has(tag)) return '';
         return BLOCK_HTML_TAGS.has(tag) ? ' ' : match;
@@ -234,11 +266,16 @@ function stripHtmlTags(text) {
 function stripMarkdownHtml(text) {
     let result = '';
     let position = 0;
+    const unclosed = new Set(); // not searched for again, to keep long text fast
     for (const { 0: opening, index } of text.matchAll(/`+|<!--/g)) {
-        if (index < position) continue; // inside the previous span or comment
+        // Skip what is inside the previous span or comment.
+        if (index < position || unclosed.has(opening)) continue;
         const isComment = opening === '<!--';
         const end = closingEnd(text, opening, index + opening.length);
-        if (end === -1) continue;
+        if (end === -1) {
+            unclosed.add(opening);
+            continue;
+        }
         result += stripHtmlTags(text.slice(position, index)) +
             (isComment ? ' ' : text.slice(index, end));
         position = end;
