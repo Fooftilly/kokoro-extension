@@ -409,7 +409,13 @@ describe('overlay playback with the real audio manager', () => {
 
         test('starting in a skipped last chapter does not read the one before it', async () => {
             sync.skipRules = { references: true };
-            await open({ ...paper, pendingStartIndex: 3 });
+            // Ornaments have nothing to say, and are not shown.
+            const ornaments = Array.from({ length: 4 }, () => ({ type: 'text', content: '* * *' }));
+            await open({
+                ...paper,
+                pendingContent: [...ornaments, ...paper.pendingContent],
+                pendingStartIndex: 7,
+            });
             expect(status()).toBe('Your skip settings leave nothing to read here.');
             expect(requests).toEqual([]);
 

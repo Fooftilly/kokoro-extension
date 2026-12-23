@@ -163,7 +163,7 @@ export function processContent(blocks, segmenter, {
             const skippedBy = skipped.get(blockIndex + skipOffset);
             if (skippedBy) {
                 countSkipped(skippedBy, /^h[1-6]$/.test(block.type) ? 0 : 1);
-                renderData.push(renderBlockFor(block, { skipped: true, html }));
+                renderData.push(renderBlockFor(block, { skipped: true, blockIndex, html }));
                 return;
             }
 
