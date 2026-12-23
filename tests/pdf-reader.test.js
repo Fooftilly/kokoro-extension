@@ -667,6 +667,14 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
             expect(lines(entries)).toEqual(entries.map(([text]) => text));
         });
 
+        test('joins a narrow column of widely spaced text (#281)', () => {
+            expect(lines([
+                ['The committee read the', 700, 11, 140], ['report and decided to', 675, 11, 136],
+                ['publish it.', 650, 11, 60], ['Then the members of', 625, 11, 130], ['it left.', 600, 11, 40],
+            ])).toEqual(['The committee read the report and decided to publish it.',
+                'Then the members of it left.']);
+        });
+
         test('keeps a heading apart from double-spaced text (#281)', () => {
             expect(lines([
                 ['Methods', 700, 12, 50], ['Body one', 672], ['two', 644], ['three.', 616],

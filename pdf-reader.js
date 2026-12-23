@@ -656,10 +656,12 @@ function lineJoinGaps(lines) {
 }
 
 /** Whether a line is long enough to have wrapped, not a one-line paragraph. */
-function looksWrapped(line, gap, typicalWidth) {
+function looksWrapped(line, next, gap, typicalWidth) {
     if (!line.width) return true;
-    // In widely spaced text, a page of only short lines is a list or a letter.
-    const minimum = gap > line.fontSize * 1.5 ? line.fontSize * 15 : 0;
+    // In widely spaced text, a page of only short lines is a list or a letter,
+    // or a narrow column if the next line goes on in lowercase.
+    const minimum = gap > line.fontSize * 1.5 && !/^\p{Ll}/u.test(next.text)
+        ? line.fontSize * 15 : 0;
     return line.width >= Math.max(typicalWidth * 0.7, minimum);
 }
 
@@ -686,7 +688,7 @@ function groupPdfParagraphs(orderedItems) {
         const size = Math.round(line.fontSize);
         const joins = gap < DEFAULT_LINE_JOIN_GAP ||
             (size === Math.round(prev.fontSize) && gap < (limits.get(size) || 0) &&
-                looksWrapped(prev, gap, typicalWidth));
+                looksWrapped(prev, line, gap, typicalWidth));
         if (joins) paragraphs.push(joinPdfLines(paragraphs.pop(), line.text));
         else paragraphs.push(line.text);
     }
