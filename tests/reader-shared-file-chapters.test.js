@@ -3,8 +3,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { webcrypto } from 'node:crypto';
+import { TextDecoder } from 'node:util';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+window.TextDecoder = TextDecoder; // jsdom has none
 
 const html = fs.readFileSync(path.join(__dirname, '../reader.html'), 'utf8');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -144,6 +146,24 @@ describe('chapters that share one EPUB file', () => {
         expect(snapshot.pendingStartIndex).toBe(2);
         expect(snapshot.pendingContent).toHaveLength(blocks);
         expect(snapshot.pendingChapterStarts).toEqual(continuous ? [2] : [2, 5]);
+    });
+
+    test('tells the player when another document replaces this one (#204)', async () => {
+        await openBook({ toc: anchorToc });
+        const generation = snapshots[0].pendingDocumentGeneration;
+        expect(generation).toEqual(expect.any(Number));
+        document.querySelector('[data-href="book.xhtml#s2"]').click();
+        for (let i = 0; i < 50 && snapshots.length < 2; i++) await wait(10);
+        expect(snapshots[1].pendingDocumentGeneration).toBe(generation);
+
+        document.getElementById('openAnotherDocument').click();
+        const input = document.getElementById('fileInput');
+        Object.defineProperty(input, 'files', { configurable: true, value: [
+            new File(['Another text.'], 'other.txt', { type: 'text/plain' })] });
+        input.dispatchEvent(new Event('change'));
+        for (let i = 0; i < 50 && snapshots.length < 3; i++) await wait(10);
+        expect(snapshots[2].pendingTitle).toBe('other.txt');
+        expect(snapshots[2].pendingDocumentGeneration).not.toBe(generation);
     });
 
     test.each([

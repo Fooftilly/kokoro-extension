@@ -96,7 +96,7 @@ const sleepTimer = createSleepTimer({
     onExpire() {
         if (isPaused || reachedEnd) return;
         pause();
-        if (sleepRemainingEl) sleepRemainingEl.textContent = 'Paused by the sleep timer';
+        if (sleepRemainingEl) sleepRemainingEl.textContent = 'Paused by timer';
     },
 });
 
@@ -1197,6 +1197,9 @@ window.addEventListener('message', (event) => {
     if (readerSnapshot?.pendingReaderSessionId === sessionId &&
         revision <= readerSnapshot.pendingReaderReloadRevision) return;
 
+    // Chapters of one document share the timer; another document does not.
+    if (readerSnapshot && snapshot.pendingDocumentGeneration !==
+        readerSnapshot.pendingDocumentGeneration) sleepTimer.cancel();
     readerSnapshot = snapshot;
     void initialize();
 });

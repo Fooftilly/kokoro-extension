@@ -583,7 +583,7 @@ describe('content.js parseArticle', () => {
 
         expect(container.dataset.collapsed).toBe('1');
         expect(Number.parseFloat(container.style.height)).toBe(posApi.OVERLAY_COLLAPSED_HEIGHT);
-        expect(posApi.OVERLAY_COLLAPSED_HEIGHT).toBeGreaterThanOrEqual(140);
+        expect(posApi.OVERLAY_COLLAPSED_HEIGHT).toBeGreaterThanOrEqual(160);
     });
 
     test('full→floating collapse still applies geometry when storage.get rejects', async () => {

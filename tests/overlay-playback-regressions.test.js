@@ -234,7 +234,7 @@ describe('overlay playback with the real audio manager', () => {
             const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
             await new Promise(resolve => setTimeout(resolve, 1100));
             clock.mockRestore();
-            expect(button('sleepRemaining').textContent).toBe('Paused by the sleep timer');
+            expect(button('sleepRemaining').textContent).toBe('Paused by timer');
             await finish('Sentence two is here.');
             expectAsleep();
 
@@ -267,6 +267,36 @@ describe('overlay playback with the real audio manager', () => {
             expect(button('sleepRemaining').textContent).toBe('');
             expect(audio.paused).toBe(false);
         });
+    });
+
+    test('another document in the reader cancels the timer, another chapter does not (#204)', async () => {
+        window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
+        try {
+            await open({});
+            const openChapter = async (revision, documentGeneration) => {
+                window.dispatchEvent(new MessageEvent('message', {
+                    source: window.parent, origin: window.location.origin,
+                    data: { type: 'KOKORO_READER_RELOAD', snapshot: {
+                        ...article('Chapter', 'Chapter text ' + revision + '.'),
+                        pendingReaderSessionId: 'tab',
+                        pendingReaderReloadRevision: revision,
+                        pendingDocumentGeneration: documentGeneration,
+                    } },
+                }));
+                await flush();
+                expect(button('text-display').textContent).toContain('text ' + revision);
+            };
+            await openChapter(1, 1);
+            button('sleepTimer').value = '30';
+            button('sleepTimer').dispatchEvent(new Event('change'));
+            await openChapter(2, 1);
+            expect(button('sleepTimer').value).toBe('30');
+            await openChapter(3, 2);
+            expect(button('sleepTimer').value).toBe('off');
+            expect(audio.paused).toBe(false);
+        } finally {
+            window.history.replaceState({}, '', window.location.pathname);
+        }
     });
 
     describe('media keys (#204)', () => {

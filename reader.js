@@ -2193,6 +2193,7 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
             pendingAutoplay: pendingBase.pendingAutoplay && !readerPausedForPicker,
             pendingReaderReloadRevision: revision,
             pendingReaderSessionId: readerSessionId,
+            pendingDocumentGeneration: documentOpenGeneration,
         };
         const flatPending = {
             ...pendingBase,
