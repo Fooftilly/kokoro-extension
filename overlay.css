@@ -175,6 +175,7 @@ body.mode-full .drag-grip {
 
 body.collapsed #status-container,
 body.collapsed #skipNotice,
+body.collapsed #skipRuleNotice,
 body.collapsed #text-display {
     display: none;
 }
@@ -256,10 +257,25 @@ body:not(.has-host-overlay-state) .drag-handle {
     margin-bottom: 0;
 }
 
-#skipNotice {
+#skipNotice,
+#skipRuleNotice {
     font-size: 12px;
     color: var(--status-text);
     margin-bottom: 10px;
+}
+
+#skipRuleToggle {
+    padding: 2px 4px;
+    border: 0;
+    background: none;
+    color: var(--text-color);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.skipped-text {
+    color: var(--status-text) !important;
 }
 
 .spinner {

@@ -329,6 +329,105 @@ describe('overlay playback with the real audio manager', () => {
         });
     });
 
+    describe('skip rules (#203)', () => {
+        const paper = {
+            ...article('Paper', 'x'),
+            pendingContent: [
+                { type: 'text', content: 'The first claim is made here.' },
+                { type: 'text', content: 'https://example.com/data' },
+                { type: 'text', content: 'The second claim is made here.' },
+                { type: 'h2', content: 'References' },
+                { type: 'list-item', content: 'Doe wrote a book.', depth: 0, listType: 'ul' },
+            ],
+        };
+        const notice = () => button('skipRuleNotice');
+        const highlighted = () => document.querySelector('.sentence.highlight').textContent.trim();
+        const skippedShown = () => [...document.querySelectorAll('.skipped-text')]
+            .map(element => element.textContent.trim());
+
+        test('skipped text is shown but never sent to the backend, and the rest stays seekable', async () => {
+            sync.skipRules = { links: true, references: true };
+            await open(paper);
+            expect(skippedShown()).toEqual(
+                ['https://example.com/data', 'References', 'Doe wrote a book.']);
+            expect(button('skipRuleText').textContent).toBe('Not read aloud: 1 link, 1 reference.');
+            await end();
+            expect(highlighted()).toBe('The second claim is made here.');
+            await end();
+            expect(status()).toBe('Done');
+            expect(requests.map(({ text }) => text)).toEqual(
+                ['The first claim is made here.', 'The second claim is made here.']);
+            document.querySelector('.sentence').click();
+            await flush();
+            expect(highlighted()).toBe('The first claim is made here.');
+        });
+
+        test('"Read them" reads everything from the current sentence on, for this text only', async () => {
+            sync.skipRules = { links: true, references: true };
+            await open(paper);
+            await end();
+            button('skipRuleToggle').click();
+            await flush();
+            expect(skippedShown()).toEqual([]);
+            expect(highlighted()).toBe('The second claim is made here.');
+            expect(audio.paused).toBe(false);
+            await end();
+            expect(highlighted()).toBe('References');
+
+            button('skipRuleToggle').click();
+            await flush();
+            expect(skippedShown()).toHaveLength(3);
+            expect(highlighted()).toBe('The second claim is made here.');
+
+            button('skipRuleToggle').click();
+            await flush();
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await flush();
+            expect(skippedShown()).toHaveLength(3);
+        });
+
+        test('turning the rules off while paused does not start playback', async () => {
+            sync.skipRules = { links: true };
+            await open(paper);
+            button('playPause').click();
+            button('skipRuleToggle').click();
+            await flush();
+            expect(audio.paused).toBe(true);
+        });
+
+        test('no rule, no notice', async () => {
+            await open(paper);
+            expect(notice().hidden).toBe(true);
+            expect(skippedShown()).toEqual([]);
+        });
+
+        test('a saved position in skipped text continues after it', async () => {
+            sync.skipRules = { links: true };
+            await open({ ...paper, pendingStartIndex: 1 });
+            expect(highlighted()).toBe('The second claim is made here.');
+        });
+
+        test('starting in a skipped last chapter does not read the one before it', async () => {
+            sync.skipRules = { references: true };
+            // Ornaments have nothing to say, and are not shown.
+            const ornaments = Array.from({ length: 4 }, () => ({ type: 'text', content: '* * *' }));
+            await open({
+                ...paper,
+                pendingContent: [...ornaments, ...paper.pendingContent],
+                pendingStartIndex: 7,
+            });
+            expect(status()).toBe('Your skip settings leave nothing to read here.');
+            expect(requests).toEqual([]);
+
+            button('skipRuleToggle').click();
+            await flush();
+            expect(highlighted()).toBe('References');
+            button('skipRuleToggle').click();
+            await flush();
+            expect(highlighted()).toBe('The second claim is made here.');
+        });
+    });
+
     describe('continuous reading', () => {
         const fromReader = data => window.dispatchEvent(new MessageEvent('message', {
             data, source: window.parent, origin: window.location.origin,
@@ -376,6 +475,20 @@ describe('overlay playback with the real audio manager', () => {
             expect(audio.paused).toBe(false);
         });
 
+        test('a skipped chapter that shares its file with the one before passes on (#203)', async () => {
+            sync.skipRules = { references: true };
+            const before = requests.length;
+            Object.assign(local, { pendingStartIndex: 1, pendingContent: [
+                { type: 'text', content: 'Chapter one text.' },
+                { type: 'h2', content: 'References' },
+                { type: 'text', content: 'Doe wrote a book.' },
+            ], pendingReaderReloadRevision: 2 });
+            fromReader('RELOAD_DATA');
+            await flush();
+            expect(requests).toHaveLength(before);
+            expect(endedMessages()).toHaveLength(2);
+        });
+
         test('the end-of-chapter timer does not start the next chapter (#204)', async () => {
             await openChapter(2, 'Chapter two starts. Chapter two ends.');
             button('sleepTimer').value = 'chapter';
@@ -395,6 +508,28 @@ describe('overlay playback with the real audio manager', () => {
             await loading;
             expect(status()).toBe('Playing sentence 1/1');
             expect(audio.paused).toBe(true);
+        });
+
+        test('reading on passes a chapter that is skipped as a whole (#203)', async () => {
+            sync.skipRules = { links: true };
+            const links = [1, 2].map(n => (
+                { type: 'text', content: 'https://example.com/' + n }));
+            Object.assign(local, article('Links', 'x'), {
+                pendingContent: links, pendingReaderReloadRevision: 2,
+            });
+            fromReader('RELOAD_DATA');
+            await flush();
+            expect(endedMessages().map(([message]) => message.revision)).toEqual([1, 2]);
+
+            // Chosen from the chapter list, it stays open.
+            await openChapter(3, 'Chapter three text.');
+            Object.assign(local, article('Links', 'x'), {
+                pendingContent: links, pendingReaderReloadRevision: 4,
+            });
+            fromReader('RELOAD_DATA');
+            await flush();
+            expect(endedMessages()).toHaveLength(2);
+            expect(status()).toBe('Your skip settings leave nothing to read here.');
         });
 
         test('Close cancels the timer, and media keys then start nothing (#204)', async () => {

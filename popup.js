@@ -842,6 +842,13 @@ let saveTimeout;
 /** Grows when a preset fills in the form, so that older saves read it again. */
 let voiceFormRevision = 0;
 
+const SKIP_RULE_NAMES = ['citations', 'references', 'links', 'code', 'navigation'];
+
+function readSkipRulesFromForm() {
+    return Object.fromEntries(SKIP_RULE_NAMES.map((rule) => (
+        [rule, document.getElementById('skip_' + rule).checked])));
+}
+
 function readNormalizationOptionsFromForm() {
     return {
         normalize: document.getElementById('norm_normalize').checked,
@@ -979,10 +986,11 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     const continuousReader = document.getElementById('continuousReader').checked;
     const showFloatingButton = document.getElementById('showFloatingButton').checked;
     const normalizationOptions = readNormalizationOptionsFromForm();
+    const skipRules = readSkipRulesFromForm();
     const theme = document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light';
     const settings = {
         mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
-        autoplayReader, continuousReader, showFloatingButton, normalizationOptions, theme,
+        autoplayReader, continuousReader, showFloatingButton, normalizationOptions, skipRules, theme,
     };
     if (options.commitApiUrl) {
         const apiUrlInput = document.getElementById('apiUrl');
@@ -1015,7 +1023,7 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         await persistPopupSettings(settings, ttsBackend, selectionVersion);
         await browser.storage.local.set({
             defaultSpeed, defaultVolume, autoScroll, highlightOnPage, autoplayReader,
-            continuousReader, showFloatingButton, normalizationOptions, theme,
+            continuousReader, showFloatingButton, normalizationOptions, skipRules, theme,
         });
 
         // 2. Host permission for non-local URL (never call request() here after awaits)
@@ -1063,6 +1071,7 @@ const POPUP_SYNC_DEFAULTS = {
         phone_normalization: true,
         replace_remaining_symbols: true
     },
+    skipRules: {},
     customPronunciations: { version: 1, rules: [] },
     voicePresets: [],
     theme: 'light'
@@ -1152,6 +1161,9 @@ function applyGeneralFormFields(items) {
     document.getElementById('continuousReader').checked = items.continuousReader === true;
     document.getElementById('showFloatingButton').checked = items.showFloatingButton;
 
+    for (const rule of SKIP_RULE_NAMES) {
+        document.getElementById('skip_' + rule).checked = items.skipRules?.[rule] === true;
+    }
     const norm = items.normalizationOptions;
     document.getElementById('norm_normalize').checked = norm.normalize;
     document.getElementById('norm_unit').checked = norm.unit_normalization;

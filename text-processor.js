@@ -1,4 +1,5 @@
 import { findRange } from './dom-utils.js';
+import { blankCitations, closeCitationGaps, findSkippedBlocks } from './skip-rules.js';
 
 /** Apostrophe variants: straight, curly right, modifier letter apostrophe */
 const APOSTROPHE_CLASS = "['\u2019\u02BC]";
@@ -97,22 +98,45 @@ function isSpeakable(text, readable) {
     return readable.test(pronunciations.restore(pronunciations.text));
 }
 
+/** What the player draws for a speech block. */
+function renderBlockFor(block, content) {
+    const renderBlock = { type: block.type === 'text' ? 'paragraph' : block.type, ...content };
+    if (block.isQuote) renderBlock.isQuote = true;
+    if (block.type === 'list-item') {
+        renderBlock.depth = block.depth || 0;
+        renderBlock.listType = block.listType || 'ul';
+    }
+    return renderBlock;
+}
+
 const ANY_SCRIPT = /[\p{L}\p{N}]/u;
 const LATIN_ONLY = /[a-zA-Z0-9]/;
 
 /**
  * @param {object[]} blocks
  * @param {{ segment: Function }} segmenter
- * @param {{ latinOnly?: boolean }} [options] latinOnly: leave out sentences
- *   without Latin letters or digits, for a backend that cannot speak them
- * @returns {{ sentences: object[], renderData: object[], skippedCount: number }}
+ * @param {{ latinOnly?: boolean, skipRules?: object, skipPlan?: object,
+ *   skipOffset?: number }} [options]
+ *   latinOnly: leave out sentences without Latin letters or digits, for a
+ *   backend that cannot speak them. skipRules: what to show but not read (#203).
+ *   skipPlan, skipOffset: findSkippedBlocks() of the chapter that these blocks
+ *   are a part of, and their place in it
+ * @returns {{ sentences: object[], renderData: object[], skippedCount: number,
+ *   skippedByRule: Object<string, number> }}
  */
-export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
+export function processContent(blocks, segmenter, {
+    latinOnly = false, skipRules = {}, skipPlan = null, skipOffset = 0,
+} = {}) {
     const readable = latinOnly ? LATIN_ONLY : ANY_SCRIPT;
     let skippedCount = 0; // sentences left out only because of latinOnly
     const sentences = [];
     const renderData = [];
     let globalIndex = 0;
+    const { skipped, hasReferences } = skipPlan || findSkippedBlocks(blocks, skipRules);
+    const skippedByRule = {};
+    const countSkipped = (rule, count = 1) => {
+        if (count > 0) skippedByRule[rule] = (skippedByRule[rule] || 0) + count;
+    };
 
     blocks.forEach((block, blockIndex) => {
         if (block.type === 'image') {
@@ -136,7 +160,18 @@ export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
             const plainText = tempDiv.textContent.replace(/[\n\r]/g, ' ');
             if (!plainText.trim()) return;
 
-            const rawSegments = Array.from(segmenter.segment(plainText));
+            const skippedBy = skipped.get(blockIndex + skipOffset);
+            if (skippedBy) {
+                countSkipped(skippedBy, /^h[1-6]$/.test(block.type) ? 0 : 1);
+                renderData.push(renderBlockFor(block, { skipped: true, blockIndex, html }));
+                return;
+            }
+
+            const speech = skipRules.citations
+                ? blankCitations(plainText, tempDiv, { hasReferences })
+                : { text: plainText, count: 0 };
+            countSkipped('citations', speech.count);
+            const rawSegments = Array.from(segmenter.segment(speech.text));
             const mergedSegments = [];
 
             const abbrevRegex = /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|approx|Vol|Ch|Fig|Ref|Eq|No|pp|p|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.$/i;
@@ -215,7 +250,7 @@ export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
             const paraSentences = [];
 
             for (const seg of mergedSegments) {
-                const segText = seg.text;
+                const segText = speech.count > 0 ? closeCitationGaps(seg.text) : seg.text;
                 const range = findRange(tempDiv, seg.index, seg.end);
                 let htmlFragment = segText;
 
@@ -967,24 +1002,10 @@ export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
             }
 
             if (paraSentences.length > 0) {
-                const isHeader = /^h[1-6]$/.test(block.type);
-                let renderType = 'paragraph';
-                if (block.type === 'list-item') renderType = 'list-item';
-                else if (isHeader) renderType = block.type;
-
-                const renderBlock = {
-                    type: renderType,
-                    sentences: paraSentences
-                };
-                if (block.isQuote) renderBlock.isQuote = true;
-                if (block.type === 'list-item') {
-                    renderBlock.depth = block.depth || 0;
-                    renderBlock.listType = block.listType || 'ul';
-                }
-                renderData.push(renderBlock);
+                renderData.push(renderBlockFor(block, { sentences: paraSentences }));
             }
         }
     });
 
-    return { sentences, renderData, skippedCount };
+    return { sentences, renderData, skippedCount, skippedByRule };
 }

@@ -355,13 +355,16 @@ export function assertDocumentChapterPlan({ chapters }) {
  *   chapters: Array<{ text?: string, label?: string, blocks?: object[] }>,
  *   processContent: Function,
  *   segmenter: { segment: Function },
- * }} opts
+ *   planChapter?: (blocks: object[]) => object,
+ * }} opts planChapter: which blocks of a whole chapter to skip. It is passed on
+ *   to processContent, which gets one block at a time.
  * @returns {Array<{ text: string }>}
  */
 export function flattenDocumentExportSentences({
     chapters,
     processContent,
     segmenter,
+    planChapter = () => null,
 }) {
     assertDocumentChapterPlan({ chapters });
     if (typeof processContent !== 'function') {
@@ -375,10 +378,11 @@ export function flattenDocumentExportSentences({
     for (const chapter of chapters) {
         const blocks = normalizeDocumentChapterBlocks(chapter);
         if (blocks.length === 0) continue;
-        for (const block of blocks) {
+        const skipPlan = planChapter(blocks);
+        for (const [skipOffset, block] of blocks.entries()) {
             const remainingSentenceBudget =
                 EXPORT_LIMITS.MAX_SENTENCES - sentences.length;
-            const result = processContent([block], segmenter);
+            const result = processContent([block], segmenter, { skipPlan, skipOffset });
             const parts = Array.isArray(result?.sentences) ? result.sentences : [];
             let emitted = 0;
             for (const part of parts) {

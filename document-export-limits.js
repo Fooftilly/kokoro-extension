@@ -57,11 +57,13 @@ export function toTextOnlyExportBlocks(blocks, { preserveImageBoundaries = false
             ? block.content.trim()
             : '';
         if (!content) continue;
-        out.push({
+        const entry = {
             type: block.type || 'text',
             content,
-            html: escapePlainTextAsHtml(content),
-        });
+            html: block.exportHtml || escapePlainTextAsHtml(content),
+        };
+        if (block.role) entry.role = block.role;
+        out.push(entry);
     }
     return out;
 }

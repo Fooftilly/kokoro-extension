@@ -23,6 +23,7 @@ Guidance for humans and coding agents working in this repository.
 | `voice-preview.js` | Popup voice preview: newest request only, small clip cache (#206) |
 | `audio-manager.js` | Playback / streaming audio handling |
 | `audio-export.js` | Scoped audio export (#197): sentence/chapter/article, WAV merge, no MP3 concat |
+| `skip-rules.js` | Text that is shown but not read aloud: citations, references, links, code, navigation (#203) |
 | `sleep-timer.js` | Sleep timer for the player (#204) |
 | `media-controls.js` | Media keys and system media panel for the player (#204) |
 | `dom-utils.js`, `theme-init.js`, `transliteration-lite.js` | Shared helpers |

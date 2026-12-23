@@ -4,11 +4,13 @@ import {
     decodeTextDocument,
     parseTextDocument,
 } from './document-formats.js';
+import { isNoteMark, isOnlyLinks, skipRoleForElement } from './skip-rules.js';
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
 import {
     DOCUMENT_EXPORT_LIMITS,
     MAX_EPUB_EXPORT_SECTION_BYTES,
     assertDocumentCollectionBudget,
+    escapePlainTextAsHtml,
     toTextOnlyExportBlocks,
     blocksSpeakableCharCount,
 } from './document-export-limits.js';
@@ -1777,7 +1779,11 @@ function appendMergedTextBlocks(mergedBlocks, blocks) {
             const last = mergedBlocks[mergedBlocks.length - 1];
             const lastText = last.content.trim();
             const currText = b.content.trim();
-            if (lastText && currText) {
+            // A skip rule may leave out only one of them (#203). This must not depend
+            // on the settings, or a change would move saved positions.
+            const separate = (last.role || null) !== (b.role || null) ||
+                isOnlyLinks(lastText) || isOnlyLinks(currText);
+            if (lastText && currText && !separate) {
                 const endsInNoPunct = !/[.!?!"”']$/.test(lastText);
                 const startsLower = /^[a-z]/.test(currText);
                 if (endsInNoPunct || startsLower) {
@@ -1938,6 +1944,13 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 } = {}) {
     if (!bodyElement) return [];
 
+    // Sanitizing the block HTML later keeps role, but not epub:type.
+    for (const link of bodyElement.querySelectorAll('a')) {
+        if (/(?:^|\s)noteref(?:\s|$)/.test(link.getAttribute('epub:type') || '')) {
+            link.setAttribute('role', 'doc-noteref');
+        }
+    }
+
     // Playback needs displayable image URLs. Entire-document audio export only
     // needs speakable text — skip archive.createUrl to avoid retaining blobs.
     if (resolveImages) {
@@ -1949,11 +1962,13 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
     const usedIds = new Set();
     let pendingIds = [];
 
-    function descendantSpeakableText(node) {
+    /** asHtml: escaped, and with note marks still recognizable to skip rules. */
+    function descendantSpeakableText(node, asHtml = false) {
         if (!node) return '';
         if (node.nodeType === Node.TEXT_NODE ||
             node.nodeType === Node.CDATA_SECTION_NODE) {
-            return node.textContent || '';
+            const own = node.textContent || '';
+            return asHtml ? escapePlainTextAsHtml(own) : own;
         }
         if (node.nodeType !== Node.ELEMENT_NODE) {
             return '';
@@ -1963,7 +1978,10 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
         }
         let text = '';
         for (const child of node.childNodes) {
-            text += descendantSpeakableText(child);
+            text += descendantSpeakableText(child, asHtml);
+        }
+        if (asHtml && isNoteMark(node)) {
+            return '<sup role="doc-noteref">' + text + '</sup>';
         }
         return text;
     }
@@ -2001,9 +2019,15 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 
                 const type = ['p', 'li', 'blockquote'].includes(tagName) ? 'text' : tagName;
                 const content = descendantSpeakableText(node).trim();
-                blocks.push(resolveImages
+                const entry = resolveImages
                     ? { type, content, ids: [...pendingIds], html: node.innerHTML }
-                    : { type, content });
+                    : { type, content };
+                if (!resolveImages && node.querySelector('sup, [role="doc-noteref"]')) {
+                    entry.exportHtml = descendantSpeakableText(node, true).trim();
+                }
+                const role = skipRoleForElement(node);
+                if (role) entry.role = role;
+                blocks.push(entry);
                 pendingIds = []; // Reset after assigning to a block
             } else if (tagName === 'img') {
                 if (resolveImages) {

@@ -1,4 +1,5 @@
 import { processContent } from './text-processor.js';
+import { findSkippedBlocks, normalizeSkipRules } from './skip-rules.js';
 import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
     EXPORT_LIMITS,
@@ -14,6 +15,9 @@ import { createMediaControls } from './media-controls.js';
 
 const statusEl = document.getElementById('status');
 const skipNoticeEl = document.getElementById('skipNotice');
+const skipRuleNoticeEl = document.getElementById('skipRuleNotice');
+const skipRuleTextEl = document.getElementById('skipRuleText');
+const skipRuleToggle = document.getElementById('skipRuleToggle');
 const audioEl = document.getElementById('audio');
 const titleEl = document.getElementById('pageTitle');
 const backendBadgeEl = document.getElementById('backendBadge');
@@ -54,6 +58,8 @@ let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
 let loadedIndex = null; // sentence whose clip is in audioEl.src
 let reachedEnd = false; // finished playing; Play repeats the last sentence
+/** The skip rules left nothing from the chosen place on, so nothing was started. */
+let nothingFromStart = false;
 let awaitingNextChapter = false; // the reader was asked for the next chapter
 let isLastChapter = false; // the reader answered that there is none
 /** Document data this player loaded first; Retry must not read another tab's. */
@@ -767,10 +773,48 @@ const ONNX_NOTHING_TO_READ =
     'Choose another backend in the popup.';
 
 /** ONNX is English-only: one sentence in another script would stop it. */
-function processContentForBackend(blocks, segmenter, settingsSnapshot) {
+function processContentForBackend(blocks, segmenter, settingsSnapshot, chapterPlan = {}) {
     return resolveExportBackend(settingsSnapshot) === 'onnx'
-        ? processContent(blocks, segmenter, { latinOnly: true })
-        : processContent(blocks, segmenter);
+        ? processContent(blocks, segmenter,
+            { latinOnly: true, skipRules: activeSkipRules(), ...chapterPlan })
+        : processContent(blocks, segmenter, { skipRules: activeSkipRules(), ...chapterPlan });
+}
+
+/** What the popup says to skip, and whether this document is read in full anyway. */
+let skipRules = normalizeSkipRules();
+let readingSkippedText = false;
+
+function activeSkipRules() {
+    return readingSkippedText ? normalizeSkipRules() : skipRules;
+}
+
+const SKIP_LABELS = {
+    code: ['code block', 'code blocks'],
+    links: ['link', 'links'],
+    citations: ['citation or footnote', 'citations and footnotes'],
+    references: ['reference', 'references'],
+    navigation: ['navigation text', 'navigation texts'],
+};
+
+function showSkipRuleNotice(skippedByRule) {
+    const parts = Object.entries(skippedByRule)
+        .map(([rule, count]) => `${count} ${SKIP_LABELS[rule][count === 1 ? 0 : 1]}`);
+    skipRuleNoticeEl.hidden = parts.length === 0 && !readingSkippedText;
+    skipRuleTextEl.textContent = readingSkippedText
+        ? 'Reading everything in this document.' : `Not read aloud: ${parts.join(', ')}.`;
+    skipRuleToggle.textContent = readingSkippedText ? 'Skip again' : 'Read them';
+}
+
+/** Process the same text again, with or without the rules, from the same place. */
+function toggleSkippedText() {
+    readingSkippedText = !readingSkippedText;
+    ownPlaybackData = {
+        ...ownPlaybackData,
+        pendingStartIndex: (nothingFromStart ? null : sentences[currentIndex]?.blockIndex) ??
+            ownPlaybackData?.pendingStartIndex,
+        pendingAutoplay: !isPaused && !reachedEnd,
+    };
+    void initialize({ retry: true });
 }
 
 function skippedSentencesNotice(count) {
@@ -792,9 +836,10 @@ function documentExportSentences(chapters, settingsSnapshot) {
     try {
         const exported = flattenDocumentExportSentences({
             chapters,
-            processContent: (blocks, segmenter) => {
+            planChapter: blocks => findSkippedBlocks(blocks, activeSkipRules()),
+            processContent: (blocks, segmenter, chapterPlan) => {
                 const result = processContentForBackend(
-                    blocks, segmenter, settingsSnapshot);
+                    blocks, segmenter, settingsSnapshot, chapterPlan);
                 skippedCount += result.skippedCount || 0;
                 readableCount += result.sentences.length;
                 return result;
@@ -1199,7 +1244,10 @@ window.addEventListener('message', (event) => {
 
     // Chapters of one document share the timer; another document does not.
     if (readerSnapshot && snapshot.pendingDocumentGeneration !==
-        readerSnapshot.pendingDocumentGeneration) sleepTimer.cancel();
+        readerSnapshot.pendingDocumentGeneration) {
+        sleepTimer.cancel();
+        readingSkippedText = false;
+    }
     readerSnapshot = snapshot;
     void initialize();
 });
@@ -1245,6 +1293,8 @@ audioEl.addEventListener('ratechange', () => {
     }
 });
 
+skipRuleToggle.addEventListener('click', toggleSkippedText);
+
 retryBtn.addEventListener('click', () => {
     void initialize({ retry: true });
 });
@@ -1260,12 +1310,7 @@ audioEl.addEventListener('ended', () => {
         if (continuousReaderEnabled && !isLastChapter && !readerPauseRequested && !isPaused &&
             currentIndex === sentences.length - 1 &&
             Number.isSafeInteger(activeReaderRevision)) {
-            awaitingNextChapter = true;
-            statusEl.textContent = 'Loading next chapter...';
-            postToHostPage({
-                type: 'KOKORO_READER_CHAPTER_ENDED',
-                revision: activeReaderRevision,
-            });
+            requestNextChapter();
         } else {
             navigate(currentIndex + 1);
         }
@@ -1312,7 +1357,9 @@ window.addEventListener('message', (event) => {
     }
 });
 
-const PREFERENCE_KEYS = ['defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'theme'];
+const PREFERENCE_KEYS = [
+    'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'theme', 'skipRules',
+];
 
 /** Synced values win: local copies exist only where the popup saved settings. */
 async function readPlaybackPreferences() {
@@ -1366,6 +1413,7 @@ async function initialize({ retry = false } = {}) {
     currentIndex = 0;
     loadedIndex = null;
     reachedEnd = false;
+    nothingFromStart = false;
     isLastChapter = false;
     const retryData = retry ? ownPlaybackData : null;
     ownPlaybackData = retryData;
@@ -1375,6 +1423,7 @@ async function initialize({ retry = false } = {}) {
     chapterStarts = [];
     sessionAudioSettings = null;
     showSkipNotice(0);
+    skipRuleNoticeEl.hidden = true;
     audioManager.clear();
     textDisplay.textContent = '';
 
@@ -1397,6 +1446,9 @@ async function initialize({ retry = false } = {}) {
         return;
     }
     const data = { ...stored, ...ownData };
+    skipRules = normalizeSkipRules(data.skipRules);
+    // The reader keeps this choice for the other chapters of a document.
+    if (!retry && !readerSnapshot) readingSkippedText = false;
 
     // Bind this player generation to the provider context loaded with the
     // document — later popup/tab pending* writes must not redirect synthesis.
@@ -1478,6 +1530,7 @@ async function initialize({ retry = false } = {}) {
 
     sentences = result.sentences;
     showSkipNotice(result.skippedCount || 0);
+    showSkipRuleNotice(result.skippedByRule || {});
     window.renderData = result.renderData; // Legacy global or just pass? renderText depends on it.
 
     audioManager.setSentences(sentences);
@@ -1499,20 +1552,46 @@ async function initialize({ retry = false } = {}) {
         });
     }
 
-    const startSentenceIndex = sentences.findIndex(s => s.blockIndex === (data.pendingStartIndex || 0));
-    const initialIndex = startSentenceIndex !== -1 ? startSentenceIndex : 0;
+    // The starting block may have nothing to read; go on from there, not from the top.
+    const startBlock = data.pendingStartIndex || 0;
+    const startSentenceIndex = sentences.findIndex(s => s.blockIndex >= startBlock);
+    const initialIndex = startSentenceIndex !== -1
+        ? startSentenceIndex : Math.max(0, sentences.length - 1);
 
     // Default to true for regular websites (where pendingAutoplay is missing),
     // but respect the EPUB reader's preference if provided.
     // Pause pressed while this chapter was loading applies to it.
     const pausedWhileLoading = isPaused && (awaitingNextChapter || !wasPaused);
+    const continuesReading = awaitingNextChapter;
     awaitingNextChapter = false;
     const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested &&
         !pausedWhileLoading;
-    navigate(initialIndex, shouldAutoplay);
+    // A file can hold several chapters: do not go back to the one before a skipped
+    // one. "Skip again" does go back, to the last sentence that is read.
+    nothingFromStart = !retry && startSentenceIndex === -1 &&
+        result.renderData.some((block) => block.skipped && block.blockIndex >= startBlock);
+    if (nothingFromStart) {
+        currentIndex = initialIndex;
+        showPlaybackEnd();
+    } else {
+        navigate(initialIndex, shouldAutoplay);
+    }
     if (sentences.length === 0 && result.skippedCount > 0) {
         statusEl.textContent = ONNX_NOTHING_TO_READ;
+    } else if (nothingFromStart ||
+        (sentences.length === 0 && Object.keys(result.skippedByRule || {}).length > 0)) {
+        statusEl.textContent = 'Your skip settings leave nothing to read here.';
+        if (continuesReading && shouldAutoplay) requestNextChapter();
     }
+}
+
+function requestNextChapter() {
+    awaitingNextChapter = true;
+    statusEl.textContent = 'Loading next chapter...';
+    postToHostPage({
+        type: 'KOKORO_READER_CHAPTER_ENDED',
+        revision: activeReaderRevision,
+    });
 }
 
 function appendOverlayImageBlock(block) {
@@ -1728,6 +1807,14 @@ function appendOverlayTextualBlock(block, listState) {
         listState.currentList = null;
         container = createOverlayParagraphContainer(block);
     }
+    if (block.skipped) {
+        container.classList.add('skipped-text');
+        container.title = 'Not read aloud';
+        const content = new DOMParser().parseFromString(
+            window.DOMPurify.sanitize(block.html), 'text/html');
+        container.append(...content.body.childNodes);
+        return;
+    }
     appendOverlaySentenceSpans(container, block);
 }
 
@@ -1836,6 +1923,7 @@ async function navigate(index, forcePlay = null) {
         return;
     }
     reachedEnd = false;
+    nothingFromStart = false;
     const requestId = ++navigationRequestId;
 
     // Capture current intention before we pause (which clobbers isPaused)

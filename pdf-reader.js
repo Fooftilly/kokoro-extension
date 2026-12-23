@@ -372,11 +372,23 @@ async function collectRowsFromPageStream(page, limits = {}) {
     return collectRowsFromAsyncIterable(stream, streamLimits);
 }
 
+const PDF_PAGE_NUMBER = /^(?:[-–]\s*)?(?:page\s+)?\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?(?:\s*[-–])?$/i;
+
 function blocksFromParagraphs(paragraphs) {
     const blocks = [];
     for (const paragraph of paragraphs) {
         const entry = speechBlock('text', paragraph);
         if (entry) blocks.push(entry);
+    }
+    return blocks;
+}
+
+/** Speech blocks of one page, in reading order. */
+function pageBlocksFromRows(rows) {
+    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    // A page number stands alone at the top or bottom of the page.
+    for (const edge of new Set([blocks[0], blocks.at(-1)])) {
+        if (edge && PDF_PAGE_NUMBER.test(edge.content)) edge.role = 'navigation';
     }
     return blocks;
 }
@@ -391,8 +403,7 @@ export function blocksFromPdfTextContent(textContent, options = {}) {
     const rows = Array.isArray(textContent?.items)
         ? collectPdfTextRows(textContent, options)
         : (Array.isArray(textContent) ? textContent : []);
-    if (!rows.length) return [];
-    return blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    return rows.length ? pageBlocksFromRows(rows) : [];
 }
 
 function byReadingOrder(a, b) {
@@ -739,7 +750,7 @@ export async function extractPdfPageBlocks(pdf, pageNumber, options = {}) {
             try { page.cleanup(); } catch { /* ignore */ }
         }
     }
-    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    const blocks = pageBlocksFromRows(rows);
     if (!blocks.length) {
         throw new Error(
             'This PDF page has no extractable text. Scanned or image-only ' +
