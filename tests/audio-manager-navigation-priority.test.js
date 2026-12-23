@@ -89,6 +89,52 @@ describe('navigation priority over speculative local synthesis (#57)', () => {
             .toEqual(['Sentence 0', 'Sentence 1']);
     });
 
+    test.each(['mediapipe', 'fastapi'])(
+        'advancing one sentence keeps the running %s synthesis two ahead (#274)', async backend => {
+            const started = deferred();
+            const finish = deferred();
+            const texts = [];
+            const synthesize = async text => {
+                texts.push(text);
+                if (text !== 'Sentence 2') return;
+                started.resolve();
+                await finish.promise;
+            };
+            provider.synthesize.mockImplementation(async text => {
+                await synthesize(text);
+                return pcm();
+            });
+            browser.runtime.sendMessage.mockImplementation(async message => {
+                await synthesize(message.payload.input);
+                return { success: true, dataUrl: 'data:' + message.payload.input };
+            });
+            browser.storage.local.get.mockResolvedValue({
+                pendingTtsBackend: backend, pendingMediaPipeVariant: 'cpu',
+                pendingLocalVoice: 'af_heart', pendingApiUrl: 'http://localhost:8880/v1/',
+            });
+            await manager.getAudio(0);
+            manager.retainWindow(0);
+            manager.prefetch(1);
+            manager.prefetch(2);
+            await started.promise;
+            const running = manager.audioCache.get(2);
+
+            manager.prioritizeNavigation(1);
+            await manager.getAudio(1);
+            manager.retainWindow(1);
+            manager.prefetch(2);
+            expect(manager.audioCache.get(2)).toBe(running);
+            finish.resolve();
+            await running.promise;
+            expect(texts).toEqual(['Sentence 0', 'Sentence 1', 'Sentence 2']);
+
+            // Work outside the new window is still dropped.
+            running.pending = true;
+            running.executing = true;
+            manager.prioritizeNavigation(9);
+            expect(manager.audioCache.has(2)).toBe(false);
+        });
+
     test('advancing onto an already executing prefetch reuses it without duplicate synthesis', async () => {
         const started = deferred();
         const finish = deferred();

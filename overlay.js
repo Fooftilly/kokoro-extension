@@ -48,6 +48,12 @@ function boundReaderSessionId() {
 // Availability comes from the document reader's chapter snapshot.
 let documentExportAvailable = false;
 let isPaused = false;
+let loadedIndex = null; // sentence whose clip is in audioEl.src
+let reachedEnd = false; // finished playing; Play repeats the last sentence
+let awaitingNextChapter = false; // the reader was asked for the next chapter
+let isLastChapter = false; // the reader answered that there is none
+/** Document data this player loaded first; Retry must not read another tab's. */
+let ownPlaybackData = null;
 let ignoreNextPause = false;
 let overlayCollapsed = false;
 let overlayDraggable = true;
@@ -618,6 +624,8 @@ function cancelInFlightExportSynthesis(index, {
     // Obsolete cleanup must not mutate a replacement document's cache.
     if (generation != null && audioManager.generation !== generation) return;
     if (!cached?.pending) return;
+    // Playback may be waiting for this sentence too by now.
+    if (audioManager.cacheWindow && !audioManager.isOutsideWindow(index)) return;
     audioManager.cancelPendingSynthesis?.(cached);
     audioManager.evictAudio(index, cached);
 }
@@ -661,12 +669,15 @@ async function fetchPinnedExportAudioBytes(
         release = audioManager.pinAudio(index, {
             settings: settingsSnapshot,
         });
+        const playbackEntry = audioManager.audioCache?.get?.(index) ?? null;
         const audioPromise = audioManager.getAudio(index, {
             settings: settingsSnapshot,
             signal: controller.signal,
         });
-        // Capture the exact request identity before any await.
-        exportOwnedEntry = audioManager.audioCache?.get?.(index) ?? null;
+        // Capture the exact request identity before any await. A request that
+        // playback started stays playback's: cancelling the export only unpins it.
+        const entry = audioManager.audioCache?.get?.(index) ?? null;
+        exportOwnedEntry = entry === playbackEntry ? null : entry;
         // Unblock on export abort without waiting for hung synth.
         const audioUrl = await awaitAbortable(
             audioPromise, controller.signal);
@@ -1106,15 +1117,19 @@ window.addEventListener('message', (event) => {
         abortActiveExport('session');
         // Invalidate an in-flight getAudio so a delayed result cannot start playing.
         navigationRequestId++;
+        spinnerEl.style.display = 'none';
         pause();
     } else if (event.source === window.parent && event.origin === window.location.origin &&
         event.data === 'RESUME_READER_AUTOPLAY') {
         readerPauseRequested = false;
+        awaitingNextChapter = false; // a new document replaces that chapter
     } else if (event.source === window.parent &&
         event.origin === window.location.origin &&
         event.data?.type === 'KOKORO_READER_LAST_CHAPTER' &&
         event.data.revision === activeReaderRevision) {
-        statusEl.textContent = 'Done';
+        awaitingNextChapter = false;
+        isLastChapter = true;
+        showPlaybackEnd();
     } else if (event.data && event.data.action === 'KOKORO_OVERLAY_STATE') {
         applyOverlayChromeState(event.data);
     }
@@ -1144,7 +1159,9 @@ window.addEventListener('message', (event) => {
 });
 
 playPauseBtn.addEventListener('click', () => {
-    if (audioEl.paused) {
+    // The element is also paused while the next sentence is being generated,
+    // so its state does not tell whether the user wants playback.
+    if (isPaused || reachedEnd) {
         readerPauseRequested = false; // explicit user Play can resume after Close
         if (new URLSearchParams(window.location.search).get('waitForData') === 'true') {
             postToHostPage({
@@ -1177,7 +1194,7 @@ audioEl.addEventListener('ratechange', () => {
 });
 
 retryBtn.addEventListener('click', () => {
-    initialize();
+    void initialize({ retry: true });
 });
 
 audioEl.addEventListener('ended', () => {
@@ -1185,9 +1202,10 @@ audioEl.addEventListener('ended', () => {
     const endedRequestId = navigationRequestId;
     setTimeout(() => {
         if (endedRequestId !== navigationRequestId) return;
-        if (continuousReaderEnabled && !readerPauseRequested && !isPaused &&
+        if (continuousReaderEnabled && !isLastChapter && !readerPauseRequested && !isPaused &&
             currentIndex === sentences.length - 1 &&
             Number.isSafeInteger(activeReaderRevision)) {
+            awaitingNextChapter = true;
             statusEl.textContent = 'Loading next chapter...';
             postToHostPage({
                 type: 'KOKORO_READER_CHAPTER_ENDED',
@@ -1201,6 +1219,7 @@ audioEl.addEventListener('ended', () => {
 
 audioEl.addEventListener('play', () => {
     isPaused = false;
+    reachedEnd = false; // media keys start the element without resume()
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
     syncOriginPageHighlight();
@@ -1236,26 +1255,40 @@ window.addEventListener('message', (event) => {
     }
 });
 
-function readPendingPlaybackData(sessionId) {
-    if (sessionId) {
-        return browser.storage.local.get([
-            'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
-            'theme', 'pendingAcceptanceProbe',
-        ]);
+const PREFERENCE_KEYS = ['defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'theme'];
+
+/** Synced values win: local copies exist only where the popup saved settings. */
+async function readPlaybackPreferences() {
+    try {
+        const synced = await browser.storage.sync.get(PREFERENCE_KEYS);
+        return Object.fromEntries(PREFERENCE_KEYS
+            .filter(key => synced?.[key] !== undefined)
+            .map(key => [key, synced[key]]));
+    } catch (error) {
+        console.warn('Cannot read synced preferences', error);
+        return {};
     }
-    const sharedKeys = [
-        'pendingText', 'pendingContent', 'pendingTitle',
-        'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage',
-        'pendingCustomPronunciations', 'theme', 'pendingStartIndex',
-        'pendingAutoplay', 'pendingContinuousReader',
-        'pendingReaderReloadRevision', 'pendingAcceptanceProbe',
-        'pendingDocumentExportAvailable', 'pendingReaderSessionId',
-        ...AUDIO_SETTINGS_KEYS,
-    ];
-    return browser.storage.local.get(sharedKeys);
 }
 
-async function initialize() {
+async function readPendingPlaybackData({ preferencesOnly }) {
+    const keys = [...PREFERENCE_KEYS, 'pendingAcceptanceProbe'];
+    if (!preferencesOnly) {
+        keys.push(
+            'pendingText', 'pendingContent', 'pendingTitle',
+            'pendingCustomPronunciations', 'pendingStartIndex',
+            'pendingAutoplay', 'pendingContinuousReader',
+            'pendingReaderReloadRevision',
+            'pendingDocumentExportAvailable', 'pendingReaderSessionId',
+            ...AUDIO_SETTINGS_KEYS,
+        );
+    }
+    const [stored, synced] = await Promise.all([
+        browser.storage.local.get(keys), readPlaybackPreferences(),
+    ]);
+    return { ...stored, ...synced };
+}
+
+async function initialize({ retry = false } = {}) {
     const loadId = ++initializationRequestId;
     const scrollRevisionAtStart = autoScrollChangeRevision;
     const highlightRevisionAtStart = highlightOnPageChangeRevision;
@@ -1272,6 +1305,11 @@ async function initialize() {
     navigationRequestId++;
     sentences = [];
     currentIndex = 0;
+    loadedIndex = null;
+    reachedEnd = false;
+    isLastChapter = false;
+    const retryData = retry ? ownPlaybackData : null;
+    ownPlaybackData = retryData;
     continuousReaderEnabled = false;
     activeReaderRevision = null;
     documentExportAvailable = false;
@@ -1284,18 +1322,21 @@ async function initialize() {
     const waitsForData = urlParams.get('waitForData') === 'true';
     const sessionId = waitsForData ? boundReaderSessionId() : null;
     const snapshot = readerSnapshot;
-    const stored = await readPendingPlaybackData(sessionId);
+    const stored = await readPendingPlaybackData({
+        preferencesOnly: Boolean(sessionId || retryData),
+    });
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
     if (loadId !== initializationRequestId) return;
 
+    const ownData = retryData || (sessionId ? snapshot : null);
     if (waitsForData && (sessionId
-        ? snapshot?.pendingReaderSessionId !== sessionId
+        ? ownData?.pendingReaderSessionId !== sessionId
         : !window.hasReceivedData)) {
         statusEl.textContent = "Waiting for document...";
         return;
     }
-    const data = sessionId ? { ...stored, ...snapshot } : stored;
+    const data = { ...stored, ...ownData };
 
     // Bind this player generation to the provider context loaded with the
     // document — later popup/tab pending* writes must not redirect synthesis.
@@ -1329,6 +1370,8 @@ async function initialize() {
         statusEl.textContent = "Extracting article...";
         return;
     }
+    ownPlaybackData = Object.fromEntries(Object.entries(data)
+        .filter(([key]) => key.startsWith('pending') && key !== 'pendingAcceptanceProbe'));
 
     if (data.theme === 'dark') {
         document.documentElement.classList.add('dark-theme');
@@ -1398,7 +1441,11 @@ async function initialize() {
 
     // Default to true for regular websites (where pendingAutoplay is missing),
     // but respect the EPUB reader's preference if provided.
-    const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested;
+    // Pause pressed while this chapter was loading applies to it.
+    const pausedWhileLoading = awaitingNextChapter && isPaused;
+    awaitingNextChapter = false;
+    const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested &&
+        !pausedWhileLoading;
     navigate(initialIndex, shouldAutoplay);
     if (sentences.length === 0 && result.skippedCount > 0) {
         statusEl.textContent = ONNX_NOTHING_TO_READ;
@@ -1675,7 +1722,21 @@ function pause() {
     clearOriginPageHighlight();
 }
 
+/** Nothing plays any more, but Play can repeat the last sentence. */
+function showPlaybackEnd() {
+    reachedEnd = true;
+    statusEl.textContent = 'Done';
+    playPauseBtn.textContent = 'Play';
+    syncPlayPauseLabel();
+}
+
 function resume() {
+    reachedEnd = false;
+    if (loadedIndex !== currentIndex) {
+        // The element still holds an earlier sentence, or none.
+        void navigate(currentIndex, true);
+        return;
+    }
     isPaused = false;
     const requestId = navigationRequestId;
     audioEl.play().then(() => {
@@ -1693,7 +1754,7 @@ function resume() {
             return;
         }
         console.warn("Resume failed", e);
-        clearOriginPageHighlight();
+        pause();
     });
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
@@ -1702,10 +1763,16 @@ function resume() {
 async function navigate(index, forcePlay = null) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
-        statusEl.textContent = "Done";
+        // Next during the last sentence has nowhere to go; let it finish,
+        // also when its audio is still being generated.
+        const generating = sentences.length > 0 && loadedIndex !== currentIndex;
+        const playing = !audioEl.paused && !audioEl.ended;
+        if (!isPaused && (generating || playing)) return;
+        showPlaybackEnd();
         clearOriginPageHighlight();
         return;
     }
+    reachedEnd = false;
     const requestId = ++navigationRequestId;
 
     // Capture current intention before we pause (which clobbers isPaused)
@@ -1804,6 +1871,7 @@ async function navigate(index, forcePlay = null) {
         spinnerEl.style.display = 'none';
 
         audioEl.src = blobUrl;
+        loadedIndex = currentIndex;
         // Only prune old cached URLs after replacing the active source.
         // Back/forward navigation and the next two prefetched sentences remain.
         audioManager.retainWindow(currentIndex);
@@ -1817,6 +1885,7 @@ async function navigate(index, forcePlay = null) {
                     return;
                 }
                 console.warn("Play failed", e, e.name);
+                if (requestId === navigationRequestId) pause();
             });
             playPauseBtn.textContent = "Pause";
         } else {
@@ -1838,6 +1907,7 @@ async function navigate(index, forcePlay = null) {
         // Do not let Play resume the preceding sentence under the failed one's
         // highlight. Clear the stale media source and expose the recovery action.
         isPaused = true;
+        loadedIndex = null;
         audioEl.removeAttribute('src');
         audioEl.load();
         playPauseBtn.textContent = "Play";
