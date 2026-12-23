@@ -848,6 +848,15 @@ button:hover {
 .backend-picker p { margin: 7px 0 0; line-height: 1.35; }
 .footer-hint { margin: 0 0 10px; line-height: 1.3; }
 
+/* Voice preview and presets (#206) */
+.voice-preview-row { display: flex; gap: 6px; align-items: center; }
+.voice-preview-row input { flex: 1; min-width: 0; margin: 0; box-sizing: border-box; }
+.voice-preview-row button { flex: none; margin: 0; }
+.voice-presets { margin-top: 10px; }
+.voice-presets summary { cursor: pointer; user-select: none; }
+.voice-presets [role="listitem"] input { width: 100%; box-sizing: border-box; }
+.is-error { color: var(--status-error); }
+
 /* Pronunciation dictionary (#200) */
 .pronunciation-rule-list {
     display: flex;

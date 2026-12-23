@@ -137,10 +137,10 @@
     }
 
     /** True when the serialized dictionary fits in one storage.sync item. */
-    function fitsSyncStorage(payload) {
+    function fitsSyncStorage(payload, key = 'customPronunciations') {
         // Chrome stores "<" as a six-byte escape.
         const json = JSON.stringify(payload).replace(/</g, '\\u003C');
-        return new TextEncoder().encode('customPronunciations' + json).length <=
+        return new TextEncoder().encode(key + json).length <=
             MAX_SYNC_ITEM_BYTES;
     }
 

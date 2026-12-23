@@ -113,6 +113,13 @@ if (!PronunciationDict) {
     throw new Error('KokoroPronunciationDictionary required (load pronunciation-dictionary.js first)');
 }
 
+// Loaded via popup.html (Jest assigns both).
+const VoicePresets = globalThis.KokoroVoicePresets;
+const VoicePreview = globalThis.KokoroVoicePreview;
+if (!VoicePresets || !VoicePreview) {
+    throw new Error('Load voice-presets.js and voice-preview.js before popup.js');
+}
+
 /** In-memory pronunciation rules (#200); persisted under customPronunciations. */
 let pronunciationRules = [];
 
@@ -499,6 +506,7 @@ function serializeVoiceString(voices) {
  * Renders the voice mixer UI.
  */
 function renderVoiceMixer() {
+    stopVoicePreview();
     const container = document.getElementById('selectedVoices');
     container.innerHTML = '';
 
@@ -742,10 +750,17 @@ async function validateSelectedMediaPipe() {
     }
 }
 
+function selectedOnnxVoiceAsset() {
+    const value = document.getElementById('onnxVoiceAsset')?.value;
+    return LocalVoice.normalizeOnnxVoiceAsset
+        ? LocalVoice.normalizeOnnxVoiceAsset(value)
+        : (LocalVoice.ONNX_FIXED_VOICE_ASSET || 'voices/af.bin');
+}
+
 // Only an installed, checksum-verified ONNX q8 model plus dictionary and a
 // successful plain-English test can be activated. Revalidate this on all popup
 // paths (including generic autosave) rather than trusting the checked radio.
-async function validateSelectedOnnx() {
+async function validateSelectedOnnx(voiceAsset = selectedOnnxVoiceAsset()) {
     const key = 'onnxValidatedRevision:q8';
     const validated = await browser.storage.local.get({ [key]: null });
     if (!validated[key]) throw new Error('Test ONNX q8 with English text first.');
@@ -772,23 +787,20 @@ async function validateSelectedOnnx() {
     }
     // Optional catalog voices (e.g. af_bella) are separate downloads. Refuse to
     // persist a selection that would fail in OnnxKokoroProvider.loadEngine.
-    const onnxInput = document.getElementById('onnxVoiceAsset');
-    const selected = LocalVoice.normalizeOnnxVoiceAsset
-        ? LocalVoice.normalizeOnnxVoiceAsset(onnxInput ? onnxInput.value : '')
-        : (LocalVoice.ONNX_FIXED_VOICE_ASSET || 'voices/af.bin');
-    const voiceEntry = listOnnxVoiceAssets().find(item => item.path === selected);
+    const voiceEntry = listOnnxVoiceAssets().find(item => item.path === voiceAsset);
     if (voiceEntry?.voiceVariant) {
-        const voiceState = await store.status(manifestForOnnxVoiceAsset(selected));
+        const voiceState = await store.status(manifestForOnnxVoiceAsset(voiceAsset));
         if (!voiceState.ready) {
-            throw new Error(
-                'Selected ONNX voice is not installed. Download it in the TTS model manager first.');
+            const megabytes = (voiceEntry.bytes / 1e6).toFixed(1);
+            throw new Error('Selected ONNX voice is not installed. Download it (' + megabytes +
+                ' MB) on the Test TTS backends page first.');
         }
     }
 }
 
-async function validateSelectedLocalBackend(backend) {
+async function validateSelectedLocalBackend(backend, onnxVoiceAsset) {
     if (backend === 'mediapipe') return validateSelectedMediaPipe();
-    if (backend === 'onnx') return validateSelectedOnnx();
+    if (backend === 'onnx') return validateSelectedOnnx(onnxVoiceAsset);
 }
 
 // All popup storage writes that include a backend choice share one ordered lane.
@@ -827,6 +839,8 @@ function persistPopupSettings(settings, requestedBackend, selectionVersion) {
 }
 
 let saveTimeout;
+/** Grows when a preset fills in the form, so that older saves read it again. */
+let voiceFormRevision = 0;
 
 function readNormalizationOptionsFromForm() {
     return {
@@ -914,6 +928,18 @@ async function resolveHostPermissionGranted(apiUrl, ttsBackend, permissionReques
     }
 }
 
+/** Take back an ONNX voice choice, unless a preset has filled in the form since. */
+async function showStoredOnnxVoice(formRevision) {
+    const stored = await browser.storage.sync.get({
+        onnxVoiceAsset: POPUP_SYNC_DEFAULTS.onnxVoiceAsset,
+    });
+    const onnxInput = document.getElementById('onnxVoiceAsset');
+    if (!onnxInput || formRevision !== voiceFormRevision) return;
+    onnxInput.value = LocalVoice.normalizeOnnxVoiceAsset
+        ? LocalVoice.normalizeOnnxVoiceAsset(stored.onnxVoiceAsset)
+        : (LocalVoice.ONNX_FIXED_VOICE_ASSET || 'voices/af.bin');
+}
+
 /**
  * Persist settings. Does not call permissions.request() — Firefox requires that
  * to start synchronously in a user-gesture handler. Pass permissionRequestPromise
@@ -936,6 +962,7 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     const mode = document.querySelector('input[name="mode"]:checked').value;
     const ttsBackend = selectedBackendValue();
     const selectionVersion = backendSelectionVersion;
+    const formRevision = voiceFormRevision;
     if (!ttsBackend) {
         // An unknown persisted backend leaves no checked radio. Do not silently
         // reset the backend or reject an autosave without an explanation.
@@ -976,19 +1003,13 @@ const saveOptions = async (isDebounced = false, options = {}) => {
                 // Never persist an uninstalled optional ONNX voice selection.
                 if (Object.hasOwn(settings, 'onnxVoiceAsset')) {
                     delete settings.onnxVoiceAsset;
-                    const stored = await browser.storage.sync.get({
-                        onnxVoiceAsset: POPUP_SYNC_DEFAULTS.onnxVoiceAsset,
-                    });
-                    const onnxInput = document.getElementById('onnxVoiceAsset');
-                    if (onnxInput) {
-                        onnxInput.value = LocalVoice.normalizeOnnxVoiceAsset
-                            ? LocalVoice.normalizeOnnxVoiceAsset(stored.onnxVoiceAsset)
-                            : (LocalVoice.ONNX_FIXED_VOICE_ASSET || 'voices/af.bin');
-                    }
+                    await showStoredOnnxVoice(formRevision);
                 }
                 localValidationError = error;
             }
         }
+        // A preset was applied during validation: save its values, not older ones.
+        if (formRevision !== voiceFormRevision) return saveOptions(false, options);
         // 1. Persist settings while retaining the previously saved backend when
         // the local model is unavailable (no silent FastAPI fallback).
         await persistPopupSettings(settings, ttsBackend, selectionVersion);
@@ -1020,7 +1041,9 @@ const POPUP_SYNC_DEFAULTS = {
     apiUrl: 'http://127.0.0.1:8880/v1/',
     ttsBackend: 'fastapi',
     voice: 'af_sarah(0.5)+af_nicole(0.3)+af_sky(0.2)',
-    // Omit mediaPipeVoice default so legacy localVoice can migrate.
+    // storage.get() leaves out keys without a default. Empty means unset, so that
+    // the legacy localVoice can still migrate.
+    mediaPipeVoice: '',
     onnxVoiceAsset: 'voices/af.bin',
     localVoice: 'af_heart',
     mode: 'stream',
@@ -1041,6 +1064,7 @@ const POPUP_SYNC_DEFAULTS = {
         replace_remaining_symbols: true
     },
     customPronunciations: { version: 1, rules: [] },
+    voicePresets: [],
     theme: 'light'
 };
 
@@ -1170,6 +1194,8 @@ const restoreOptions = async () => {
         applyGeneralFormFields(items);
         applyPronunciationFromSettings(items.customPronunciations);
         refreshPronunciationBackendNote(items.ttsBackend);
+        voicePresets = VoicePresets.normalizeStored(items.voicePresets);
+        renderVoicePresets();
     } catch (e) {
         console.error("Error restoring options", e);
     }
@@ -1502,6 +1528,366 @@ function bindPronunciationUi() {
 }
 
 // Search Dropdown Logic
+async function applySelectedBackendUi(radio) {
+    applyBackendExplanation(radio.value);
+    refreshPronunciationBackendNote(radio.value);
+    if (radio.value === 'fastapi') {
+        stickyLocalSetupFailure = null;
+        localActiveSetupIssue = null;
+        localSetupHealthVersion++;
+        syncVoiceUiForBackend('fastapi');
+        // Playback uses the stored URL, so check that one. The refresh drops
+        // its result and offers Retry when the field holds an unsaved edit.
+        const stored = await browser.storage.sync.get({
+            apiUrl: POPUP_SYNC_DEFAULTS.apiUrl,
+        });
+        if (!radio.checked) return;
+        const storedUrl = normalizeApiUrl(stored.apiUrl);
+        const apiUrlInput = document.getElementById('apiUrl');
+        if (normalizeApiUrl(apiUrlInput.value) === storedUrl) apiUrlInput.value = storedUrl;
+        await refreshBackendStatus(storedUrl);
+        return;
+    }
+    // Cancel any in-flight remote status/voice fetch when switching to local.
+    refreshGeneration++;
+    if (activeRefreshAbort) activeRefreshAbort.abort();
+    stickyLocalSetupFailure = null;
+    localActiveSetupIssue = null;
+    localSetupHealthVersion++;
+    syncVoiceUiForBackend(radio.value);
+    const status = document.getElementById('apiStatusRow');
+    if (status) status.style.display = 'none';
+}
+
+// --- Voice preview (#206) ---
+
+let previewAudioManager = null;
+
+/** Everything one preview needs. The form is read before the first await. */
+async function prepareVoicePreview() {
+    const text = document.getElementById('voicePreviewText').value.trim();
+    const backend = selectedBackendValue();
+    const mediaPipeVoice = document.getElementById('mediaPipeVoice').value;
+    const onnxVoiceAsset = selectedOnnxVoiceAsset();
+    const serverVoice = serializeVoiceString(currentVoices);
+    const normalizationOptions = readNormalizationOptionsFromForm();
+    const speed = Number(document.getElementById('defaultSpeed').value) || 1;
+    const volume = Number(document.getElementById('defaultVolume').value);
+    if (!text) throw new Error('Type a sample first.');
+    if (!backend) throw new Error('Choose a TTS backend first.');
+
+    const settings = { pendingTtsBackend: backend };
+    if (LocalVoice.isLocalBackend(backend)) {
+        // Fails when the model or voice is not installed. Nothing is downloaded.
+        await validateSelectedLocalBackend(backend, onnxVoiceAsset);
+        const { mediaPipeVariant } = await browser.storage.sync.get({ mediaPipeVariant: 'cpu' });
+        settings.pendingMediaPipeVariant = mediaPipeVariant;
+        settings.pendingLocalVoice = mediaPipeVoice;
+        settings.pendingOnnxVoiceAsset = onnxVoiceAsset;
+    } else {
+        if (!serverVoice) throw new Error('Select a voice first.');
+        const missing = missingServerVoices(serverVoice);
+        if (missing.length > 0) throw new Error(missingServerVoicesMessage(missing));
+        // Playback uses the stored URL, so the preview does too.
+        const { apiUrl } = await browser.storage.sync.get({ apiUrl: POPUP_SYNC_DEFAULTS.apiUrl });
+        settings.pendingApiUrl = normalizeApiUrl(apiUrl);
+        settings.pendingVoice = serverVoice;
+        settings.pendingNormalizationOptions = normalizationOptions;
+        if (!await resolveHostPermissionGranted(settings.pendingApiUrl, backend, null)) {
+            throw new Error(messageForKind('permission'));
+        }
+    }
+    return {
+        text: PronunciationDict.buildTestSample(text, pronunciationRules),
+        settings, speed, volume,
+    };
+}
+
+async function synthesizeVoicePreview(text, settings, signal) {
+    if (!previewAudioManager) {
+        const { AudioManager } = await import('./audio-manager.js');
+        previewAudioManager ||= new AudioManager();
+    }
+    return previewAudioManager.exportAudioForText(text, { settings, signal });
+}
+
+function showVoicePreviewState(state, message = '') {
+    const button = document.getElementById('voicePreviewBtn');
+    const active = state === 'loading' || state === 'playing';
+    button.textContent = active ? 'Stop preview' : 'Preview voice';
+    const texts = { loading: 'Generating the sample…', playing: 'Playing the sample.' };
+    setVoiceNote('voicePreviewStatus', message || texts[state] || '', state === 'error');
+}
+
+function setVoiceNote(id, message, isError = false) {
+    const note = document.getElementById(id);
+    note.textContent = message;
+    note.classList.toggle('is-error', isError);
+}
+
+const voicePreview = VoicePreview.createVoicePreview({
+    prepare: prepareVoicePreview,
+    synthesize: synthesizeVoicePreview,
+    createAudio: (url) => new Audio(url),
+    onState: showVoicePreviewState,
+});
+
+function stopVoicePreview() {
+    voicePreview.stop();
+}
+
+function bindVoicePreviewUi() {
+    document.getElementById('voicePreviewBtn').addEventListener('click', () => {
+        if (voicePreview.isActive()) voicePreview.stop();
+        else void voicePreview.play();
+    });
+    document.getElementById('voicePreviewText').addEventListener('input', stopVoicePreview);
+    for (const id of ['mediaPipeVoice', 'mediaPipeVoiceCustom', 'onnxVoiceAsset']) {
+        document.getElementById(id).addEventListener('input', stopVoicePreview);
+    }
+    for (const radio of document.querySelectorAll('input[name="ttsBackend"]')) {
+        radio.addEventListener('change', stopVoicePreview);
+    }
+    globalThis.addEventListener('pagehide', () => voicePreview.dispose());
+}
+
+// --- Voice presets (#206) ---
+
+/** Saved presets, persisted under voicePresets. */
+let voicePresets = [];
+let voicePresetWriteTail = Promise.resolve();
+let presetApplyVersion = 0;
+
+/**
+ * Voices that the server did not list. Empty while its list is unknown.
+ * The list holds only voices with a known prefix, so others are not judged.
+ */
+function missingServerVoices(voice) {
+    if (availableVoices.length === 0) return [];
+    return filterVoicesByPrefix(parseVoiceString(voice).map(({ id }) => id))
+        .filter((id) => !availableVoices.includes(id));
+}
+
+function missingServerVoicesMessage(missing) {
+    return 'The Kokoro server does not offer ' + missing.join(', ') + '.';
+}
+
+/** Changes run in order on the latest stored list. */
+function commitVoicePresets(change) {
+    const operation = voicePresetWriteTail.then(async () => {
+        try {
+            const stored = await browser.storage.sync.get({ voicePresets: [] });
+            const result = change(VoicePresets.normalizeStored(stored.voicePresets));
+            if (!result.ok) return result;
+            if (!PronunciationDict.fitsSyncStorage(result.presets, 'voicePresets')) {
+                return { ok: false, error: 'There is no room for more presets. Remove one first.' };
+            }
+            await browser.storage.sync.set({ voicePresets: result.presets });
+            voicePresets = result.presets;
+            renderVoicePresets();
+            return { ok: true };
+        } catch (error) {
+            return { ok: false, error: 'Could not save the presets: ' + (error?.message || error) };
+        }
+    });
+    voicePresetWriteTail = operation;
+    return operation;
+}
+
+function currentVoiceForBackend(backend) {
+    if (backend === 'mediapipe') return document.getElementById('mediaPipeVoice').value;
+    if (backend === 'onnx') return selectedOnnxVoiceAsset();
+    return serializeVoiceString(currentVoices);
+}
+
+async function saveVoicePreset() {
+    const nameInput = document.getElementById('voicePresetName');
+    const backend = selectedBackendValue();
+    const preset = {
+        name: nameInput.value,
+        backend,
+        voice: currentVoiceForBackend(backend),
+        speed: document.getElementById('defaultSpeed').value,
+    };
+    try {
+        await validateSelectedLocalBackend(backend, preset.voice);
+    } catch (error) {
+        setVoiceNote('voicePresetStatus', String(error?.message || error), true);
+        return false;
+    }
+    const result = await commitVoicePresets((presets) => VoicePresets.addPreset(presets, preset));
+    if (result.ok) nameInput.value = '';
+    setVoiceNote('voicePresetStatus', result.ok ? 'Preset saved.' : result.error, !result.ok);
+    return result.ok;
+}
+
+async function renameVoicePreset(id, name) {
+    const result = await commitVoicePresets(
+        (presets) => VoicePresets.renamePreset(presets, id, name));
+    setVoiceNote('voicePresetStatus', result.ok ? 'Preset renamed.' : result.error, !result.ok);
+    return result.ok;
+}
+
+async function removeVoicePreset(id) {
+    const result = await commitVoicePresets((presets) => VoicePresets.removePreset(presets, id));
+    setVoiceNote('voicePresetStatus', result.ok ? 'Preset removed.' : result.error, !result.ok);
+}
+
+function fillFormFromPreset(preset) {
+    for (const radio of document.querySelectorAll('input[name="ttsBackend"]')) {
+        radio.checked = radio.value === preset.backend;
+    }
+    if (preset.backend === 'mediapipe') applyMediaPipeVoiceSelection(preset.voice);
+    else if (preset.backend === 'onnx') document.getElementById('onnxVoiceAsset').value = preset.voice;
+    else {
+        currentVoices = parseVoiceString(preset.voice);
+        renderVoiceMixer();
+    }
+    const speed = document.getElementById('defaultSpeed');
+    if ([...speed.options].some((option) => option.value === preset.speed)) {
+        speed.value = preset.speed;
+    }
+}
+
+async function checkVoicePreset(preset) {
+    await validateSelectedLocalBackend(preset.backend, preset.voice);
+    if (LocalVoice.isLocalBackend(preset.backend)) return;
+    const missing = missingServerVoices(preset.voice);
+    if (missing.length > 0) throw new Error(missingServerVoicesMessage(missing));
+}
+
+/** Select the preset's backend, voice and speed, and store them as one write. */
+async function applyVoicePreset(preset) {
+    const applyVersion = ++presetApplyVersion;
+    const selectionAtStart = backendSelectionVersion;
+    stopVoicePreview();
+    setVoiceNote('voicePresetStatus', 'Applying ' + preset.name + '…');
+    try {
+        await checkVoicePreset(preset);
+        // Another preset or backend was chosen while this one was checked.
+        if (applyVersion !== presetApplyVersion) return false;
+        if (selectionAtStart !== backendSelectionVersion) {
+            setVoiceNote('voicePresetStatus', '');
+            return false;
+        }
+        const version = ++backendSelectionVersion;
+        voiceFormRevision++;
+        fillFormFromPreset(preset);
+        const defaultSpeed = document.getElementById('defaultSpeed').value;
+        const settings = { ttsBackend: preset.backend, defaultSpeed };
+        attachVoicePreference(settings, preset.backend);
+        const persisted = await persistPopupSettings(settings, preset.backend, version);
+        await browser.storage.local.set({ defaultSpeed });
+        if (!persisted || version !== backendSelectionVersion) {
+            if (applyVersion === presetApplyVersion) setVoiceNote('voicePresetStatus', '');
+            return false;
+        }
+        setVoiceNote('voicePresetStatus', preset.name + ' is now in use.');
+        const radio = document.querySelector('input[name="ttsBackend"]:checked');
+        await applySelectedBackendUi(radio);
+        // The server's voice list may only be known now.
+        const missing = preset.backend === 'fastapi' ? missingServerVoices(preset.voice) : [];
+        if (version === backendSelectionVersion && missing.length > 0) {
+            setVoiceNote('voicePresetStatus', missingServerVoicesMessage(missing), true);
+        }
+        return true;
+    } catch (error) {
+        if (applyVersion !== presetApplyVersion) return false;
+        setVoiceNote('voicePresetStatus',
+            preset.name + ' could not be applied. ' + (error?.message || error), true);
+        return false;
+    }
+}
+
+function describeVoicePreset(preset) {
+    const voice = preset.backend === 'fastapi'
+        ? parseVoiceString(preset.voice).map(({ id, weight }) => (
+            weight === 1 ? id : id + ' ' + Math.round(weight * 100) + '%')).join(', ')
+        : preset.voice;
+    return VoicePresets.BACKEND_LABELS[preset.backend] + ' · ' + voice + ' · ' + preset.speed + 'x';
+}
+
+function voicePresetButton(text, preset, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary-btn';
+    button.textContent = text;
+    button.setAttribute('aria-label', text + ' ' + preset.name);
+    button.addEventListener('click', onClick);
+    return button;
+}
+
+function startVoicePresetRename(preset, nameElement, renameButton) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = VoicePresets.MAX_NAME_LEN;
+    input.value = preset.name;
+    input.setAttribute('aria-label', 'New name for ' + preset.name);
+    const submit = () => { void renameVoicePreset(preset.id, input.value); };
+    input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') submit();
+        if (event.key === 'Escape') {
+            event.preventDefault(); // Keep the popup open.
+            renderVoicePresets();
+        }
+    });
+    nameElement.replaceChildren(input);
+    renameButton.replaceWith(voicePresetButton('Save name', preset, submit));
+    input.focus();
+    input.select();
+}
+
+function voicePresetRow(preset) {
+    const row = document.createElement('div');
+    row.className = 'pronunciation-rule-row';
+    row.setAttribute('role', 'listitem');
+    const main = document.createElement('div');
+    main.className = 'pronunciation-rule-main';
+    const name = document.createElement('div');
+    name.className = 'pronunciation-rule-match';
+    name.textContent = preset.name;
+    const details = document.createElement('div');
+    details.className = 'pronunciation-rule-replacement';
+    details.textContent = describeVoicePreset(preset);
+    const problem = document.createElement('div');
+    problem.className = 'is-error';
+    main.append(name, details, problem);
+
+    const actions = document.createElement('div');
+    actions.className = 'pronunciation-rule-actions';
+    const apply = voicePresetButton('Apply', preset, () => { void applyVoicePreset(preset); });
+    const rename = voicePresetButton('Rename', preset,
+        () => startVoicePresetRename(preset, name, rename));
+    const remove = voicePresetButton('Remove', preset, () => { void removeVoicePreset(preset.id); });
+    actions.append(apply, rename, remove);
+    row.append(main, actions);
+
+    if (LocalVoice.isLocalBackend(preset.backend)) {
+        // Offer a local preset only while its model and voice are installed.
+        apply.disabled = true;
+        validateSelectedLocalBackend(preset.backend, preset.voice).then(() => {
+            apply.disabled = false;
+        }, (error) => {
+            problem.textContent = String(error?.message || error);
+        });
+    }
+    return row;
+}
+
+function renderVoicePresets() {
+    document.getElementById('voicePresetEmpty').hidden = voicePresets.length > 0;
+    document.getElementById('voicePresetList').replaceChildren(...voicePresets.map(voicePresetRow));
+}
+
+function bindVoicePresetUi() {
+    document.getElementById('voicePresetSave').addEventListener('click', () => {
+        void saveVoicePreset();
+    });
+    document.getElementById('voicePresetName').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') void saveVoicePreset();
+    });
+}
+
 const searchInput = document.getElementById('voiceSearch');
 const dropdown = document.getElementById('voiceDropdown');
 
@@ -1589,6 +1975,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     bindPronunciationUi();
+    bindVoicePreviewUi();
+    bindVoicePresetUi();
 
     // Setup Autosave Listeners
     const inputs = document.querySelectorAll('input, select');
@@ -1597,6 +1985,8 @@ document.addEventListener('DOMContentLoaded', () => {
             input.id === 'mediaPipeVoice' || input.id === 'mediaPipeVoiceCustom' ||
             input.id === 'onnxVoiceAsset' ||
             input.name === 'ttsBackend' ||
+            // The preview sample is not stored, and presets have their own Save (#206).
+            (input.id && /^voicePre(view|set)/.test(input.id)) ||
             // Pronunciation editor has its own Save rule / import persistence (#200).
             (input.id && input.id.startsWith('pronunciation'))) return;
 
@@ -1674,37 +2064,6 @@ document.addEventListener('DOMContentLoaded', () => {
         refreshPronunciationBackendNote(saved || 'fastapi');
     }
 
-    async function applySelectedBackendUi(radio, explanation) {
-        explanation.textContent = BackendDisclosure.backendDisclosure(radio.value);
-        refreshPronunciationBackendNote(radio.value);
-        if (radio.value === 'fastapi') {
-            stickyLocalSetupFailure = null;
-            localActiveSetupIssue = null;
-            localSetupHealthVersion++;
-            syncVoiceUiForBackend('fastapi');
-            // Playback uses the stored URL, so check that one. The refresh drops
-            // its result and offers Retry when the field holds an unsaved edit.
-            const stored = await browser.storage.sync.get({
-                apiUrl: POPUP_SYNC_DEFAULTS.apiUrl,
-            });
-            if (!radio.checked) return;
-            const storedUrl = normalizeApiUrl(stored.apiUrl);
-            const apiUrlInput = document.getElementById('apiUrl');
-            if (normalizeApiUrl(apiUrlInput.value) === storedUrl) apiUrlInput.value = storedUrl;
-            await refreshBackendStatus(storedUrl);
-            return;
-        }
-        // Cancel any in-flight remote status/voice fetch when switching to local.
-        refreshGeneration++;
-        if (activeRefreshAbort) activeRefreshAbort.abort();
-        stickyLocalSetupFailure = null;
-        localActiveSetupIssue = null;
-        localSetupHealthVersion++;
-        syncVoiceUiForBackend(radio.value);
-        const status = document.getElementById('apiStatusRow');
-        if (status) status.style.display = 'none';
-    }
-
     async function onTtsBackendRadioChange(radio) {
         if (!radio.checked) return;
         const version = ++backendSelectionVersion;
@@ -1726,7 +2085,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const persisted = await persistPopupSettings(
             { ttsBackend: radio.value }, radio.value, version);
         if (!persisted || !isCurrentSelection()) return;
-        await applySelectedBackendUi(radio, explanation);
+        await applySelectedBackendUi(radio);
     }
 
     for (const radio of document.querySelectorAll('input[name="ttsBackend"]')) {
@@ -1911,6 +2270,11 @@ if (typeof module !== 'undefined' && module.exports) {
         setPronunciationRulesForTests: (rules) => {
             pronunciationRules = Array.isArray(rules) ? rules.slice() : [];
         },
+        applyVoicePreset,
+        saveVoicePreset,
+        renameVoicePreset,
+        removeVoicePreset,
+        getVoicePresets: () => voicePresets,
         getStickyLocalSetupFailure: () => stickyLocalSetupFailure,
         setStickyLocalSetupFailureForTests: (value) => { stickyLocalSetupFailure = value; },
         getLocalActiveSetupIssue: () => localActiveSetupIssue,

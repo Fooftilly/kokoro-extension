@@ -858,7 +858,8 @@ describe('popup backend-loss resilience (#4)', () => {
 
         expect(document.getElementById('mediaPipeVoice').value).toBe('af_bella');
         const getArg = browser.storage.sync.get.mock.calls[0][0];
-        expect(Object.hasOwn(getArg, 'mediaPipeVoice')).toBe(false);
+        // Must be requested, but its default must not mask localVoice.
+        expect(getArg.mediaPipeVoice).toBe('');
     });
 
     test('local-voice containers honor [hidden] under author display:flex (#59)', async () => {

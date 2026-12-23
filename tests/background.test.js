@@ -282,7 +282,27 @@ describe('background.js logic', () => {
             pendingLocalVoice: 'af_bella',
         }));
         const getArg = browser.storage.sync.get.mock.calls.at(-1)[0];
-        expect(Object.hasOwn(getArg, 'mediaPipeVoice')).toBe(false);
+        // Must be requested, but its default must not mask localVoice.
+        expect(getArg.mediaPipeVoice).toBe('');
+    });
+
+    test('MediaPipe playback uses the stored mediaPipeVoice', async () => {
+        const stored = {
+            ttsBackend: 'mediapipe', mediaPipeVoice: 'bf_emma', localVoice: 'af_bella',
+        };
+        // Like the browser, return only the keys that were asked for.
+        browser.storage.sync.get.mockImplementation(async (defaults) => ({
+            ...defaults,
+            ...Object.fromEntries(Object.entries(stored).filter(([key]) => key in defaults)),
+        }));
+        const listener = browser.contextMenus.onClicked.addListener.mock.calls[0][0];
+        await listener(
+            { menuItemId: 'send-to-kokoro', selectionText: 'Chosen voice' },
+            { id: 28, title: 'Page' }
+        );
+        expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+            pendingLocalVoice: 'bf_emma',
+        }));
     });
 
     test.each(['', 'not a valid server URL', undefined])(
