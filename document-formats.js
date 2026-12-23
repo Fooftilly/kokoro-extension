@@ -1,6 +1,6 @@
 // Plain-document parsing for the reader. This module never executes file HTML,
 // loads external resources or creates unsanitized markup for the speech player.
-import { skipRoleForElement } from './skip-rules.js';
+import { isNoteMark, skipRoleForElement } from './skip-rules.js';
 
 export const MAX_TEXT_DOCUMENT_BYTES = 4 * 1024 * 1024;
 
@@ -78,9 +78,13 @@ function escaped(text) {
         .replace(/'/g, '&#39;');
 }
 
-function block(type, text) {
-    const content = text.replace(/\s+/g, ' ').trim();
-    return content ? { type, content, html: escaped(content), ids: [] } : null;
+function collapseSpaces(text) {
+    return text.replace(/\s+/g, ' ').trim();
+}
+
+function block(type, text, html = escaped(text)) {
+    const content = collapseSpaces(text);
+    return content ? { type, content, html: collapseSpaces(html), ids: [] } : null;
 }
 
 function normalizeTextLineBreaks(text) {
@@ -327,12 +331,14 @@ function htmlBlocks(text) {
 
     // Never use raw textContent on a recognized paragraph: its descendants
     // can contain scripts/styles, and <br>/nested paragraphs need separators.
-    function safeText(node) {
-        if (node.nodeType === 3) return node.textContent || '';
+    // asHtml: escaped, and with note marks still recognizable to skip rules.
+    function safeText(node, asHtml = false) {
+        if (node.nodeType === 3) return asHtml ? escaped(node.textContent) : node.textContent;
         if (node.nodeType !== 1) return '';
         const name = node.tagName.toLowerCase();
         if (ignored.has(name) || name === 'br' || name === 'hr') return ' ';
-        const content = Array.from(node.childNodes, safeText).join('');
+        const content = Array.from(node.childNodes, (child) => safeText(child, asHtml)).join('');
+        if (asHtml && isNoteMark(node)) return `<sup role="doc-noteref">${content}</sup>`;
         return boundaries.has(name) ? ' ' + content + ' ' : content;
     }
 
@@ -345,35 +351,40 @@ function htmlBlocks(text) {
         // Inline descendants belong to the same sentence: splitting a
         // <div>Read<em>er</em>.</div> at every text node loses "er" and ".".
         let inlineText = '';
+        let inlineHtml = '';
+        const addInline = (node) => {
+            inlineText += safeText(node);
+            inlineHtml += safeText(node, true);
+        };
         const add = (entry, element) => {
             if (!entry) return;
             const role = skipRoleForElement(element);
             results.push(role ? { ...entry, role } : entry);
         };
         const flush = () => {
-            add(block('text', inlineText), container);
+            add(block('text', inlineText, inlineHtml), container);
             inlineText = '';
+            inlineHtml = '';
         };
         for (const node of container.childNodes) {
             if (node.nodeType === 3) {
-                inlineText += node.textContent || '';
+                addInline(node);
                 continue;
             }
             if (node.nodeType !== 1) continue;
             const name = node.tagName.toLowerCase();
-            if (ignored.has(name) || name === 'br') {
-                inlineText += ' ';
-            } else if (name === 'hr') {
+            if (name === 'hr') {
                 flush();
             } else if (meaningful.has(name)) {
                 flush();
-                add(block(/^h[1-6]$/.test(name) ? name : 'text', safeText(node)), node);
+                add(block(/^h[1-6]$/.test(name) ? name : 'text',
+                    safeText(node), safeText(node, true)), node);
             } else if (containers.has(name)) {
                 flush();
                 visitChildren(node);
             } else {
                 // Inline HTML (em/strong/span/a/etc.) stays with its neighbors.
-                inlineText += safeText(node);
+                addInline(node);
             }
         }
         flush();

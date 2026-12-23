@@ -135,6 +135,15 @@ describe('chapters that share one EPUB file', () => {
     const anchorToc = ['One', 'Two', 'Three'].map((label, i) => (
         { href: 'book.xhtml#s' + (i + 1), label }));
 
+    test('an EPUB note link keeps its meaning without epub:type (#203)', async () => {
+        body = '<p>A claim<a epub:type="noteref" href="b.xhtml#n1">1</a> stands.</p>' +
+            '<p>See <a href="b.xhtml#n3">3</a> apples.</p>';
+        await openBook({ toc: fileToc });
+        const [claim, apples] = snapshots[0].pendingContent;
+        expect(claim.html).toContain('role="doc-noteref"');
+        expect(apples.html).not.toContain('role=');
+    });
+
     test('text that a skip rule could leave out is not joined to its neighbours (#203)', async () => {
         body = '<p>An ordinary sentence.</p><p>https://example.com/page</p><p>and it goes on</p>' +
             '<p>in here.</p><aside epub:type="footnote"><p>a note</p></aside>';
