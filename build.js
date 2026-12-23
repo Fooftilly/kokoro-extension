@@ -149,6 +149,7 @@ function createManifest(browser) {
         name: EXTENSION_NAME,
         version: EXTENSION_VERSION,
         description: DESCRIPTION,
+        homepage_url: pkg.homepage,
         permissions: [
             "contextMenus",
             "storage",

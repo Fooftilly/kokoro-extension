@@ -40,7 +40,7 @@ describe('popup tab a11y + hierarchy (#194 9+10)', () => {
 
         expect(list).toBeTruthy();
         expect(list.getAttribute('aria-label')).toMatch(/settings/i);
-        expect(tabs).toHaveLength(3);
+        expect(tabs).toHaveLength(4);
         expect(list.contains(theme)).toBe(false);
         expect(tabs[0].getAttribute('aria-selected')).toBe('true');
         expect(tabs[0].tabIndex).toBe(0);
@@ -48,6 +48,8 @@ describe('popup tab a11y + hierarchy (#194 9+10)', () => {
         expect(tabs[1].tabIndex).toBe(-1);
         expect(tabs[2].getAttribute('aria-selected')).toBe('false');
         expect(tabs[2].tabIndex).toBe(-1);
+        expect(tabs[3].getAttribute('aria-selected')).toBe('false');
+        expect(tabs[3].tabIndex).toBe(-1);
         expect(general.getAttribute('role')).toBe('tabpanel');
         expect(general.hidden).toBe(false);
         expect(normalization.getAttribute('role')).toBe('tabpanel');
