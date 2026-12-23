@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { webcrypto } from 'crypto';
-import { TextDecoder } from 'util';
+import { TextDecoder, TextEncoder } from 'util';
+import { MAX_EPUB_EXPORT_SECTION_BYTES } from '../document-export-limits.js';
 
 global.TextDecoder = TextDecoder;
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -16,6 +17,51 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 function documentWithText(text) {
     return new DOMParser().parseFromString('<html><body><p>' + text + '</p></body></html>', 'text/html');
 }
+
+function createArchiveStream(read) {
+    const listeners = new Map();
+    let paused = false;
+    const stream = {
+        on(event, listener) {
+            listeners.set(event, listener);
+            return stream;
+        },
+        emit(event, value) {
+            listeners.get(event)(value);
+        },
+        resume: jest.fn(() => {
+            if (!read) return;
+            void read().then(doc => {
+                if (paused) return;
+                stream.emit('data', new TextEncoder().encode(
+                    new XMLSerializer().serializeToString(doc)));
+                stream.emit('end');
+            }, error => {
+                if (!paused) stream.emit('error', error);
+            });
+        }),
+        pause: jest.fn(() => { paused = true; }),
+    };
+    return stream;
+}
+
+function createMockArchive(sections) {
+    return {
+        createUrl: jest.fn(async src => 'blob:' + src),
+        urlCache: {},
+        zip: {
+            file: jest.fn(path => {
+                const section = sections.find(item => item.href === path);
+                return section && {
+                    internalStream: () => createArchiveStream(() => section.load()),
+                };
+            }),
+        },
+        handleResponse: jest.fn(markup =>
+            new DOMParser().parseFromString(markup, 'application/xhtml+xml')),
+    };
+}
+
 async function createDocxBuffer(paragraphs = '<w:p><w:r><w:t>Read this DOCX.</w:t></w:r></w:p>') {
     const JSZip = require('jszip');
     const zip = new JSZip();
@@ -46,7 +92,8 @@ function createMockBook(label, ready = Promise.resolve()) {
                 ? sections[id] : sections.find(s => s.href === id)),
         },
         load: jest.fn(),
-        archive: { createUrl: jest.fn(async src => src), urlCache: {} },
+        resolve: href => '/' + href,
+        archive: createMockArchive(sections),
         sections,
     };
 }
@@ -147,26 +194,37 @@ describe('EPUB file read/parse lifecycle', () => {
             return book;
         });
         document.getElementById('playerFrame').contentWindow.postMessage =
-            jest.fn(value => messages.push(value));
+            jest.fn(value => messages.push(value?.type === 'KOKORO_READER_RELOAD' ? value.type : value));
         require('../reader.js');
     });
 
-    function latestPlayerReloadRevision() {
+    function latestPlayerReloadWrite() {
         const writes = browser.storage.local.set.mock.calls
             .map(([value]) => value)
             .filter(value => Number.isSafeInteger(value?.pendingReaderReloadRevision));
-        return writes[writes.length - 1]?.pendingReaderReloadRevision;
+        return writes[writes.length - 1];
     }
 
-    function acknowledgeCurrentChapter({ revision, source } = {}) {
+    function latestPlayerReloadRevision() {
+        return latestPlayerReloadWrite()?.pendingReaderReloadRevision;
+    }
+
+    function latestReaderSessionId() {
+        return latestPlayerReloadWrite()?.pendingReaderSessionId;
+    }
+
+    function acknowledgeCurrentChapter({ revision, source, readerSessionId } = {}) {
         // Progress upserts share storage.local.set; find the latest player reload.
         const latestRevision = latestPlayerReloadRevision();
         expect(Number.isSafeInteger(latestRevision)).toBe(true);
+        const sessionId = readerSessionId ?? latestReaderSessionId();
+        expect(typeof sessionId).toBe('string');
         const frame = document.getElementById('playerFrame');
         window.dispatchEvent(new MessageEvent('message', {
             data: {
                 type: 'KOKORO_READER_RELOAD_READY',
                 revision: revision ?? latestRevision,
+                readerSessionId: sessionId,
             },
             source: source === undefined ? frame.contentWindow : source,
         }));
@@ -200,7 +258,7 @@ describe('EPUB file read/parse lifecycle', () => {
             .find(value => value.pendingTitle === filename);
         expect(stored.pendingContent.map(block => block.content).join(' '))
             .toContain(expectedText);
-        expect(messages).toContain('RELOAD_DATA');
+        expect(messages).toContain('KOKORO_READER_RELOAD');
         return stored;
     }
 
@@ -221,7 +279,133 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(document.querySelectorAll('.chapter-item')).toHaveLength(2);
         expect(browser.storage.local.set).toHaveBeenCalledWith(
             expect.objectContaining({ pendingTitle: label + ' 1' }));
-        expect(messages).toContain('RELOAD_DATA');
+        expect(messages).toContain('KOKORO_READER_RELOAD');
+    }
+
+    /** Custom EPUB mock with caller-supplied sections + TOC (export tests). */
+    function createBookFromSections(sections, toc) {
+        return {
+            ready: Promise.resolve(),
+            open: jest.fn(async () => {}),
+            destroy: jest.fn(),
+            navigation: { toc },
+            spine: {
+                length: sections.length,
+                get: jest.fn(id => typeof id === 'number'
+                    ? sections[id] : sections.find(s => s.href === id)),
+            },
+            load: jest.fn(),
+            resolve: href => '/' + href,
+            archive: createMockArchive(sections),
+            sections,
+        };
+    }
+
+    /** Capture KOKORO_EXPORT_DOCUMENT_RESPONSE posts from the reader. */
+    function installDocumentExportListener({ trackMessages = false } = {}) {
+        const frame = document.getElementById('playerFrame');
+        const responses = [];
+        frame.contentWindow.postMessage.mockImplementation((message) => {
+            if (trackMessages) messages.push(
+                message?.type === 'KOKORO_READER_RELOAD' ? message.type : message);
+            if (message?.type === 'KOKORO_EXPORT_DOCUMENT_RESPONSE') {
+                responses.push(message);
+            }
+        });
+        return { frame, responses };
+    }
+
+    async function requestDocumentExport(requestId, revision, responses, {
+        ticks = 40,
+        readerSessionId = latestReaderSessionId(),
+    } = {}) {
+        const frame = document.getElementById('playerFrame');
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_EXPORT_DOCUMENT_REQUEST',
+                requestId,
+                revision,
+                readerSessionId,
+            },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+        for (let i = 0; i < ticks && responses.length === 0; i++) await tick();
+        return responses;
+    }
+
+    /** Start export while section[0].load is held open (archive lifetime tests). */
+    async function beginDeferredSectionExport(book, requestId, revision) {
+        const exportLoad = deferred();
+        book.sections[0].load.mockImplementationOnce(() => exportLoad.promise);
+        const { responses } = installDocumentExportListener({
+            trackMessages: true,
+        });
+        await requestDocumentExport(requestId, revision, responses, {
+            ticks: 1,
+        });
+        for (let i = 0; i < 30 && book.sections[0].load.mock.calls.length === 0; i++) {
+            await tick();
+        }
+        expect(book.sections[0].load).toHaveBeenCalled();
+        return { exportLoad, responses };
+    }
+
+    async function openTwoChapterExportBook(filename) {
+        const sections = [
+            {
+                href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+                load: jest.fn(async () => documentWithText('One')),
+                unload: jest.fn(),
+            },
+            {
+                href: 'c2.xhtml', url: 'c2.xhtml', index: 1,
+                load: jest.fn(async () => documentWithText('Two')),
+                unload: jest.fn(),
+            },
+        ];
+        const book = createBookFromSections(
+            sections,
+            [
+                { label: 'One', href: 'c1.xhtml' },
+                { label: 'Two', href: 'c2.xhtml' },
+            ],
+        );
+        books.push(book);
+        selectFile(filename).succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        sections[0].load.mockClear();
+        sections[1].load.mockClear();
+        return { book, sections, revision };
+    }
+
+    async function beginHeldDocumentExport(sections, revision, requestId) {
+        const firstHold = deferred();
+        sections[0].load.mockImplementationOnce(() => firstHold.promise);
+        const { frame, responses } = installDocumentExportListener();
+        await requestDocumentExport(requestId, revision, responses, { ticks: 1 });
+        for (let i = 0; i < 30 && sections[0].load.mock.calls.length === 0; i++) {
+            await tick();
+        }
+        expect(sections[0].load).toHaveBeenCalledTimes(1);
+        return { firstHold, frame, responses };
+    }
+
+    async function openContinuousBookA() {
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,
+        });
+        const source = createMockBook('Book A');
+        books.push(source);
+        selectFile('book.epub').succeed();
+        await expectLoaded('Book A');
+        acknowledgeCurrentChapter();
+        return {
+            source,
+            frame: document.getElementById('playerFrame'),
+            revision: browser.storage.local.set.mock.lastCall[0].pendingReaderReloadRevision,
+        };
     }
 
     test('embedded player Close pauses playback and opens the picker without losing the book', async () => {
@@ -468,6 +652,27 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(lastTitle()).toBe(title);
     }
 
+    function endCurrentChapter() {
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: acknowledgeCurrentChapter() },
+            source: document.getElementById('playerFrame').contentWindow,
+            origin: window.location.origin,
+        }));
+    }
+
+    /** Open an EPUB whose first file has this body, with continuous reading on. */
+    async function openContinuousBook(toc, firstFileBody) {
+        browser.storage.sync.get.mockResolvedValue(
+            { ttsBackend: 'mediapipe', continuousReader: true });
+        const source = createMockBook('Book');
+        source.navigation.toc = toc;
+        source.sections[0].load.mockImplementation(async () =>
+            new DOMParser().parseFromString(`<body>${firstFileBody}</body>`, 'text/html'));
+        books.push(source);
+        selectFile('book.epub').succeed();
+        await expectChapterTitle(toc[0].label);
+    }
+
     test('chapter buttons skip adjacent aliases but keep every TOC entry selectable', async () => {
         const source = createMockBook('Aliases');
         source.navigation.toc = [
@@ -582,17 +787,165 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(second.pendingAutoplay).toBe(true);
     });
 
-    test('Close, Cancel and explicit Play re-enable continuous handoff without changing documents', async () => {
-        browser.storage.sync.get.mockResolvedValue({
-            ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,
-        });
-        const source = createMockBook('Book A');
-        books.push(source);
-        selectFile('book.epub').succeed();
-        await expectLoaded('Book A');
+    test('continuous reading does not replay a file whose first heading has its own TOC anchor', async () => {
+        await openContinuousBook([
+            { href: 'start.xhtml', label: 'Part', subitems: [
+                { href: 'start.xhtml#one', label: 'Chapter one' },
+            ] },
+            { href: 'next.xhtml', label: 'Chapter two' },
+        ], '<h1 id="one">Chapter one.</h1><p>First body.</p>');
+        endCurrentChapter();
+        await expectChapterTitle('Chapter two');
+        const titles = browser.storage.local.set.mock.calls
+            .map(([value]) => value.pendingTitle).filter(Boolean);
+        expect(titles).toEqual(['Part', 'Chapter two']);
+    });
+
+    test('continuous reading keeps a later return to an earlier anchor in the same file', async () => {
+        await openContinuousBook([
+            { href: 'start.xhtml#one', label: 'One' },
+            { href: 'start.xhtml#two', label: 'Two' },
+            { href: 'start.xhtml#one', label: 'One again' },
+            { href: 'next.xhtml', label: 'Last' },
+        ], '<h2 id="one">One.</h2><h2 id="two">Two.</h2>');
+        for (const next of ['Two', 'One again', 'Last']) {
+            endCurrentChapter();
+            await expectChapterTitle(next);
+        }
+    });
+
+    test('late progress from the previous chapter cannot change what a loading chapter plays', async () => {
+        await openContinuousBook([
+            { href: 'start.xhtml', label: 'First' },
+            { href: 'start.xhtml#two', label: 'Second' },
+            { href: 'start.xhtml#three', label: 'Third' },
+            { href: 'next.xhtml', label: 'Last' },
+        ], '<p>One.</p><h2 id="two">Two.</h2><h2 id="three">Three.</h2>');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        entries[2].click();
+        await expectChapterTitle('Third');
+        const oldRevision = acknowledgeCurrentChapter();
+
+        // Hold the settings read, so that "Second" is still loading.
+        let release;
+        browser.storage.sync.get.mockClear();
+        browser.storage.sync.get.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+        entries[1].click();
+        for (let i = 0; i < 30 && !browser.storage.sync.get.mock.calls.length; i++) await tick();
+        expect(browser.storage.sync.get).toHaveBeenCalled();
+        emitReadingProgress(2, { revision: oldRevision });
+        release({ ttsBackend: 'mediapipe', continuousReader: true });
+        await expectChapterTitle('Second');
+        const published = browser.storage.local.set.mock.calls.map(([value]) => value)
+            .filter((value) => value.pendingTitle).at(-1);
+        expect(published.pendingContent.map((block) => block.content)).toEqual(['One.', 'Two.']);
+        expect(entries[1].getAttribute('aria-current')).toBe('true');
+    });
+
+    // Progress and bookmarks go to a store that outlives the open document.
+    function useLiveLocalStorage() {
+        const store = {};
+        browser.storage.local.set.mockImplementation(async (value) => { Object.assign(store, value); });
+        browser.storage.local.get.mockImplementation(async () => ({ ...store }));
+        return store;
+    }
+
+    function repriseBook() {
+        const source = createMockBook('Reprise');
+        source.navigation.toc = [
+            { href: 'start.xhtml', label: 'Opening' },
+            { href: 'next.xhtml', label: 'Middle' },
+            { href: 'start.xhtml', label: 'Reprise' },
+        ];
+        source.sections[0].load.mockImplementation(async () => new DOMParser().parseFromString(
+            '<body><p>First line.</p><p>Second line.</p></body>', 'text/html'));
+        return source;
+    }
+
+    const selectedEntry = () => [...document.querySelectorAll('.playable-chapter')]
+        .findIndex((entry) => entry.getAttribute('aria-current') === 'true');
+
+    test('bookmarks on a chapter listed twice return to the entry they were made on', async () => {
+        useLiveLocalStorage();
+        books.push(repriseBook());
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Opening');
+        const entries = [...document.querySelectorAll('.playable-chapter')];
+        const bookmark = async (count) => {
+            acknowledgeCurrentChapter();
+            emitReadingProgress(1);
+            document.getElementById('addBookmark').click();
+            const items = () => document.querySelectorAll('#bookmarkList li');
+            for (let i = 0; i < 30 && items().length !== count; i++) await tick();
+            expect(items()).toHaveLength(count);
+        };
+        await bookmark(1);
+        entries[2].click();
+        await expectChapterTitle('Reprise');
+        // The same position under the other entry is a separate bookmark.
+        await bookmark(2);
+
+        entries[1].click();
+        await expectChapterTitle('Middle');
+        const open = (label) => [...document.querySelectorAll('#bookmarkList button')]
+            .find((button) => button.textContent.includes(label)).click();
+        open('Reprise');
+        await expectChapterTitle('Reprise');
+        expect(selectedEntry()).toBe(2);
+        expect(document.getElementById('nextChapter').disabled).toBe(true);
+        open('Opening');
+        await expectChapterTitle('Opening');
+        expect(selectedEntry()).toBe(0);
+        expect(document.getElementById('nextChapter').disabled).toBe(false);
+    });
+
+    test('a bookmark stays on the first of two same-file entries with one anchor', async () => {
+        useLiveLocalStorage();
+        await openContinuousBook([
+            { href: 'start.xhtml#one', label: 'One' },
+            { href: 'start.xhtml#two', label: 'Two' },
+            { href: 'start.xhtml#one', label: 'One again' },
+            { href: 'next.xhtml', label: 'Last' },
+        ], '<h2 id="one">One.</h2><h2 id="two">Two.</h2>');
         acknowledgeCurrentChapter();
-        const frame = document.getElementById('playerFrame');
-        const revision = browser.storage.local.set.mock.lastCall[0].pendingReaderReloadRevision;
+        emitReadingProgress(0);
+        document.getElementById('addBookmark').click();
+        const go = () => document.querySelector('#bookmarkList .bookmark-go');
+        for (let i = 0; i < 30 && !go(); i++) await tick();
+        document.querySelectorAll('.playable-chapter')[3].click();
+        await expectChapterTitle('Last');
+        go().click();
+        await expectChapterTitle('One');
+        expect(selectedEntry()).toBe(0);
+        endCurrentChapter();
+        await expectChapterTitle('Two');
+    });
+
+    test('resume on a chapter listed twice returns to the entry that was playing', async () => {
+        const store = useLiveLocalStorage();
+        books.push(repriseBook(), repriseBook());
+        selectFile('reprise.epub').succeed();
+        await expectChapterTitle('Opening');
+        document.querySelectorAll('.playable-chapter')[2].click();
+        await expectChapterTitle('Reprise');
+        acknowledgeCurrentChapter();
+        emitReadingProgress(1);
+        const saved = () => Object.keys(store).some((key) => key.startsWith('readerProgress:'));
+        for (let i = 0; i < 60 && !saved(); i++) await new Promise((r) => setTimeout(r, 20));
+        expect(saved()).toBe(true);
+
+        selectFile('reprise.epub').succeed();
+        const banner = document.getElementById('resumeBanner');
+        for (let i = 0; i < 30 && banner.hidden; i++) await tick();
+        expect(document.getElementById('resumeBannerText').textContent).toContain('"Reprise"');
+        document.getElementById('resumeReading').click();
+        for (let i = 0; i < 30 && store.pendingStartIndex !== 1; i++) await tick();
+        expect(store.pendingTitle).toBe('Reprise');
+        expect(selectedEntry()).toBe(2);
+    });
+
+    test('Close, Cancel and explicit Play re-enable continuous handoff without changing documents', async () => {
+        const { source, frame, revision } = await openContinuousBookA();
         window.dispatchEvent(new MessageEvent('message', {
             data: 'CLOSE_KOKORO_PLAYER',
             source: frame.contentWindow, origin: window.location.origin,
@@ -632,16 +985,7 @@ describe('EPUB file read/parse lifecycle', () => {
     });
 
     test('chapter ending behind the open picker advances once after Cancel', async () => {
-        browser.storage.sync.get.mockResolvedValue({
-            ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,
-        });
-        const source = createMockBook('Book A');
-        books.push(source);
-        selectFile('book.epub').succeed();
-        await expectLoaded('Book A');
-        acknowledgeCurrentChapter();
-        const revision = browser.storage.local.set.mock.lastCall[0].pendingReaderReloadRevision;
-        const frame = document.getElementById('playerFrame');
+        const { source, frame, revision } = await openContinuousBookA();
         document.getElementById('openAnotherDocument').click();
         const ended = { type: 'KOKORO_READER_CHAPTER_ENDED', revision };
         window.dispatchEvent(new MessageEvent('message', {
@@ -666,16 +1010,7 @@ describe('EPUB file read/parse lifecycle', () => {
     });
 
     test('a successful replacement discards the previous document completion', async () => {
-        browser.storage.sync.get.mockResolvedValue({
-            ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,
-        });
-        const source = createMockBook('Book A');
-        books.push(source);
-        selectFile('book.epub').succeed();
-        await expectLoaded('Book A');
-        acknowledgeCurrentChapter();
-        const revision = browser.storage.local.set.mock.lastCall[0].pendingReaderReloadRevision;
-        const frame = document.getElementById('playerFrame');
+        const { source, frame, revision } = await openContinuousBookA();
         document.getElementById('openAnotherDocument').click();
         window.dispatchEvent(new MessageEvent('message', {
             data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision },
@@ -990,19 +1325,23 @@ describe('EPUB file read/parse lifecycle', () => {
             i++) await tick();
         await tick();
         expect(browser.storage.local.set.mock.lastCall[0].pendingTitle).toBe('new.txt');
-        expect(messages.at(-1)).toBe('RELOAD_DATA');
+        expect(messages.at(-1)).toBe('KOKORO_READER_RELOAD');
     });
 
-    test('text playback storage failure is visible after picker closes', async () => {
+    test('a storage failure does not stop the chapter from reaching the player', async () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
         browser.storage.local.set.mockRejectedValueOnce(new Error('Storage quota exceeded'));
         const bytes = new (require('util').TextEncoder)().encode('Readable text.');
         selectFile('text.txt', 'text/plain').succeed(bytes.buffer);
-        for (let i = 0; i < 30 &&
-            document.getElementById('chapterError').hidden; i++) await tick();
+        for (let i = 0; i < 30 && messages.length === 0; i++) await tick();
         expect(document.getElementById('filePickerOverlay').style.display).toBe('none');
-        expect(document.getElementById('chapterError').textContent)
-            .toContain('Storage quota exceeded');
-        expect(document.getElementById('chapterError').hidden).toBe(false);
+        expect(document.getElementById('chapterError').hidden).toBe(true);
+        const [message] = document.getElementById('playerFrame')
+            .contentWindow.postMessage.mock.calls.at(-1);
+        expect(message.snapshot.pendingContent[0].content).toBe('Readable text.');
+        expect(warn).toHaveBeenCalledWith(expect.any(String),
+            expect.objectContaining({ message: 'Storage quota exceeded' }));
+        warn.mockRestore();
     });
 
     test('publisher TOC stays authoritative until heading scan is explicitly selected', async () => {
@@ -1666,7 +2005,7 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(browser.storage.local.set.mock.calls.every(([value]) =>
             value.pendingTitle.startsWith('Book B'))).toBe(true);
         expect(document.getElementById('file-name-display').textContent).toBe('b.epub');
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
     });
 
     test('opt-in scanning unloads all scanned spine documents and played chapter DOMs', async () => {
@@ -1702,7 +2041,7 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(a.destroy).not.toHaveBeenCalled();
         nextReady.resolve(documentWithText('First B chapter'));
         for (let n = 0; n < 30 && messages.length === 0; n++) await tick();
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
         // Merely posting RELOAD_DATA is not proof the iframe is finished.
         expect(a.destroy).not.toHaveBeenCalled();
         acknowledgeCurrentChapter();
@@ -1828,7 +2167,7 @@ describe('EPUB file read/parse lifecycle', () => {
         messages.length = 0;
         selectFile('b.epub').succeed();
         for (let i = 0; i < 30 && messages.length === 0; i++) await tick();
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
         expect(URL.revokeObjectURL).not.toHaveBeenCalled();
         expect(a.destroy).not.toHaveBeenCalled();
 
@@ -1869,7 +2208,7 @@ describe('EPUB file read/parse lifecycle', () => {
         messages.length = 0;
         selectFile('b.epub').succeed();
         for (let i = 0; i < 30 && messages.length === 0; i++) await tick();
-        expect(messages).toEqual(['RELOAD_DATA']);
+        expect(messages).toEqual(['KOKORO_READER_RELOAD']);
         acknowledgeCurrentChapter({ revision: priorRevision });
         await tick();
         expect(a.destroy).not.toHaveBeenCalled();
@@ -1907,5 +2246,647 @@ describe('EPUB file read/parse lifecycle', () => {
         for (let n = 0; n < 30 && b.sections[1].load.mock.calls.length === before; n++) await tick();
         expect(b.sections[1].load.mock.calls.length - before).toBe(1);
         expect(document.getElementById('errorMsg').style.display).toBe('none');
+    });
+
+    test('EPUB and text publish document-export availability; export keeps preface text', async () => {
+        const names = ['preface.xhtml', 'ch1.xhtml'];
+        const sections = names.map((href, index) => ({
+            href, url: href, index,
+            load: jest.fn(async () => {
+                if (href === 'preface.xhtml') {
+                    return new DOMParser().parseFromString(
+                        '<html><body><p>Preface hello.</p>' +
+                        '<img src="cover.png" alt="">' +
+                        '</body></html>', 'text/html');
+                }
+                return documentWithText('Chapter one body.');
+            }),
+            unload: jest.fn(),
+        }));
+        const book = createBookFromSections(
+            sections, [{ label: 'Chapter 1', href: 'ch1.xhtml' }]);
+        books.push(book);
+        selectFile('prefaced.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        expect(messages).toContain('KOKORO_READER_RELOAD');
+        const epubWrite = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => Number.isSafeInteger(value?.pendingReaderReloadRevision));
+        expect(epubWrite.pendingDocumentExportAvailable).toBe(true);
+        const revision = acknowledgeCurrentChapter();
+
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('exp-1', revision, responses);
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(true);
+        expect(responses[0].chapters.map(c => c.label)).toEqual([
+            'Front matter', 'Chapter 1',
+        ]);
+        expect(responses[0].chapters[0].blocks.map(b => b.content).join(' '))
+            .toContain('Preface hello.');
+        // Text-only export: no original markup / data-URI HTML payloads.
+        expect(responses[0].chapters[0].blocks.every(b =>
+            typeof b.html === 'string' &&
+            !b.html.includes('<img') &&
+            b.html === b.content
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;'))).toBe(true);
+        expect(book.archive.createUrl).not.toHaveBeenCalled();
+
+        const bytes = new (require('util').TextEncoder)().encode('Plain text book.');
+        selectFile('plain.txt', 'text/plain').succeed(bytes.buffer);
+        for (let i = 0; i < 40 &&
+            !browser.storage.local.set.mock.calls.some(([value]) =>
+                value.pendingTitle === 'plain.txt');
+            i++) await tick();
+        const textWrite = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'plain.txt');
+        expect(textWrite.pendingDocumentExportAvailable).toBe(true);
+    });
+
+    test('document export strips large non-speech markup from chapter blocks', async () => {
+        const huge = 'data:image/png;base64,' + 'A'.repeat(50_000);
+        const sections = [{
+            href: 'ch1.xhtml', url: 'ch1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p>Hi<img src="' + huge + '"></p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'One', href: 'ch1.xhtml' }]);
+        books.push(book);
+        selectFile('markup.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        // Playback may resolve images; reset before measuring export work.
+        book.archive.createUrl.mockClear();
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('markup-1', revision, responses);
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(true);
+        const payload = JSON.stringify(responses[0].chapters);
+        expect(payload.length).toBeLessThan(500);
+        expect(responses[0].chapters[0].blocks[0].content).toBe('Hi');
+        expect(responses[0].chapters[0].blocks[0].html).toBe('Hi');
+        expect(book.archive.createUrl).not.toHaveBeenCalled();
+    });
+
+    test('document export enforces chapter cap including Front matter', async () => {
+        const names = Array.from({ length: 100 }, (_, i) => 'c' + i + '.xhtml');
+        names.unshift('preface.xhtml');
+        const sections = names.map((href, index) => ({
+            href, url: href, index,
+            load: jest.fn(async () => documentWithText('Body ' + href)),
+            unload: jest.fn(),
+        }));
+        const book = createBookFromSections(
+            sections,
+            names.slice(1).map((href, i) => ({
+                label: 'Chapter ' + (i + 1), href,
+            })),
+        );
+        books.push(book);
+        selectFile('capped.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('cap-1', revision, responses, { ticks: 80 });
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(false);
+        expect(responses[0].error).toMatch(/chapter limit/i);
+    });
+
+    test('document export rejects stale revision while a replacement is committed', async () => {
+        const a = createMockBook('Book A');
+        const b = createMockBook('Book B');
+        const nextReady = deferred();
+        b.sections[0].load.mockImplementationOnce(() => nextReady.promise);
+        books.push(a, b);
+        selectFile('a.epub').succeed();
+        await expectLoaded('Book A');
+        const priorRevision = acknowledgeCurrentChapter();
+
+        messages.length = 0;
+        selectFile('b.epub').succeed();
+        for (let n = 0; n < 40 &&
+            document.querySelector('.chapter-label')?.textContent !== 'Book B 1'; n++) {
+            await tick();
+        }
+        expect(document.querySelector('.chapter-label').textContent).toBe('Book B 1');
+        // B is committed but its first chapter load is still deferred — the
+        // player still shows A. Export with A's revision must refuse B's spine.
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('stale-1', priorRevision, responses, {
+            ticks: 20,
+        });
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(false);
+        expect(responses[0].error).toMatch(/replaced|wait/i);
+        expect(a.destroy).not.toHaveBeenCalled();
+
+        nextReady.resolve(documentWithText('First B chapter'));
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        acknowledgeCurrentChapter();
+        for (let n = 0; n < 40 && a.destroy.mock.calls.length === 0; n++) await tick();
+        expect(a.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    test('retired book waits for in-flight document export section load', async () => {
+        const a = createMockBook('Book A');
+        const b = createMockBook('Book B');
+        books.push(a, b);
+        selectFile('a.epub').succeed();
+        await expectLoaded('Book A');
+        const revision = acknowledgeCurrentChapter();
+
+        a.sections[1].load.mockImplementation(() =>
+            Promise.resolve(documentWithText('A chapter two')));
+        const { exportLoad, responses } =
+            await beginDeferredSectionExport(a, 'hold-1', revision);
+
+        messages.length = 0;
+        selectFile('b.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        expect(messages).toContain('KOKORO_READER_RELOAD');
+        acknowledgeCurrentChapter();
+        // Yield so releaseRetiredBooks' async settle can run while export
+        // still owns the deferred section.load — destroy must wait.
+        for (let n = 0; n < 10; n++) await tick();
+        expect(a.destroy).not.toHaveBeenCalled();
+        exportLoad.resolve(documentWithText('Held A chapter'));
+        for (let n = 0; n < 40 &&
+            (a.destroy.mock.calls.length === 0 ||
+                !responses.some(r => r.requestId === 'hold-1'));
+            n++) await tick();
+        expect(a.destroy).toHaveBeenCalledTimes(1);
+        // Source invalidation must still deliver a terminal error (not hang Save).
+        const hold = responses.find(r => r.requestId === 'hold-1');
+        expect(hold).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/replaced|wait/i),
+        }));
+    });
+
+    test('deferred export gets a terminal error when replacement chapter fails', async () => {
+        const a = createMockBook('Book A');
+        const b = createMockBook('Book B');
+        books.push(a, b);
+        selectFile('a.epub').succeed();
+        await expectLoaded('Book A');
+        const revision = acknowledgeCurrentChapter();
+
+        const { exportLoad, responses } =
+            await beginDeferredSectionExport(a, 'fail-replace-1', revision);
+
+        // B commits, but its first chapter never reaches the player.
+        b.sections[0].load.mockRejectedValueOnce(
+            new Error('Unable to read replacement chapter'));
+        messages.length = 0;
+        selectFile('b.epub').succeed();
+        for (let n = 0; n < 40 &&
+            document.querySelector('.chapter-label')?.textContent !== 'Book B 1';
+            n++) {
+            await tick();
+        }
+        expect(document.querySelector('.chapter-label').textContent).toBe('Book B 1');
+        const chapterError = document.getElementById('chapterError');
+        for (let i = 0; i < 40 && chapterError.hidden; i++) await tick();
+        expect(chapterError.hidden).toBe(false);
+        expect(messages).not.toContain('KOKORO_READER_RELOAD');
+
+        exportLoad.resolve(documentWithText('Held A chapter'));
+        for (let n = 0; n < 40 &&
+            !responses.some(r => r.requestId === 'fail-replace-1');
+            n++) await tick();
+        const failed = responses.find(r => r.requestId === 'fail-replace-1');
+        expect(failed).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/replaced|wait/i),
+        }));
+        // No successful ACK means A stays until a later successful reload.
+        expect(a.destroy).not.toHaveBeenCalled();
+    });
+
+    test('cancel then restart serializes document export section loads', async () => {
+        const { sections, revision } = await openTwoChapterExportBook('serial.epub');
+        const { firstHold, frame, responses } =
+            await beginHeldDocumentExport(sections, revision, 'serial-1');
+
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_EXPORT_DOCUMENT_CANCEL', requestId: 'serial-1' },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+
+        sections[0].load.mockImplementation(
+            async () => documentWithText('One again'));
+        await requestDocumentExport('serial-2', revision, responses, { ticks: 5 });
+        // Prior collector still owns the deferred load — restart must wait.
+        expect(sections[0].load).toHaveBeenCalledTimes(1);
+
+        firstHold.resolve(documentWithText('Cancelled One'));
+        for (let n = 0; n < 60 &&
+            !responses.some(r => r.requestId === 'serial-2' && r.ok === true);
+            n++) {
+            await tick();
+        }
+        expect(responses.some(r => r.requestId === 'serial-1')).toBe(false);
+        const second = responses.find(r => r.requestId === 'serial-2');
+        expect(second).toEqual(expect.objectContaining({ ok: true }));
+        // Second collector runs only after the first load settles.
+        expect(sections[0].load.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    test('cancelled document export does not continue loading or send a response', async () => {
+        const { sections, revision } = await openTwoChapterExportBook('cancel-only.epub');
+        const { firstHold, frame, responses } =
+            await beginHeldDocumentExport(sections, revision, 'cancel-only-1');
+
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { type: 'KOKORO_EXPORT_DOCUMENT_CANCEL', requestId: 'cancel-only-1' },
+            source: frame.contentWindow,
+            origin: window.location.origin,
+        }));
+
+        firstHold.resolve(documentWithText('Cancelled One'));
+        for (let n = 0; n < 30; n++) await tick();
+
+        expect(sections[1].load).not.toHaveBeenCalled();
+        expect(responses.some(r => r.requestId === 'cancel-only-1')).toBe(false);
+    });
+
+    test.each(['retry', 'replace'])(
+        'a stalled ZIP stream is stopped without waiting for it to finish (%s)',
+        async nextAction => {
+            const { book, sections, revision } =
+                await openTwoChapterExportBook('timeout.epub');
+            const stream = createArchiveStream();
+            book.archive.zip.file.mockReturnValueOnce({
+                internalStream: () => stream,
+            });
+            const { responses } = installDocumentExportListener({ trackMessages: true });
+
+            jest.useFakeTimers();
+            try {
+                await requestDocumentExport('timeout-1', revision, responses, { ticks: 0 });
+                await jest.advanceTimersByTimeAsync(1001);
+                expect(responses).toEqual([expect.objectContaining({
+                    requestId: 'timeout-1',
+                    ok: false,
+                    error: expect.stringMatching(/timed out/i),
+                })]);
+                expect(stream.resume).toHaveBeenCalledTimes(1);
+                expect(stream.pause).toHaveBeenCalledTimes(1);
+                expect(book.archive.handleResponse).not.toHaveBeenCalled();
+                expect(sections[0].load).not.toHaveBeenCalled();
+            } finally {
+                jest.useRealTimers();
+            }
+
+            responses.length = 0;
+            if (nextAction === 'replace') {
+                const replacement = createMockBook('Replacement');
+                books.push(replacement);
+                messages.length = 0;
+                selectFile('replacement.epub').succeed();
+                await expectLoaded('Replacement');
+                const newRevision = acknowledgeCurrentChapter();
+                await requestDocumentExport('replacement-export', newRevision, responses);
+                expect(book.destroy).toHaveBeenCalledTimes(1);
+            } else {
+                await requestDocumentExport('timeout-2', revision, responses);
+            }
+            expect(responses).toEqual([expect.objectContaining({ ok: true })]);
+
+            const parsedSections = book.archive.handleResponse.mock.calls.length;
+            stream.emit('data', new TextEncoder().encode(
+                '<html><body><p>Late data.</p></body></html>'));
+            stream.emit('end');
+            await tick();
+            expect(book.archive.handleResponse).toHaveBeenCalledTimes(parsedSections);
+            expect(responses).toHaveLength(1);
+        },
+    );
+
+    test('a ZIP stream read error is returned immediately', async () => {
+        const { book, revision } = await openTwoChapterExportBook('corrupt.epub');
+        const stream = createArchiveStream(async () => {
+            throw new Error('Unable to decompress section');
+        });
+        book.archive.zip.file.mockReturnValueOnce({ internalStream: () => stream });
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('corrupt-1', revision, responses);
+        expect(responses).toEqual([expect.objectContaining({
+            requestId: 'corrupt-1',
+            ok: false,
+            error: 'Unable to decompress section',
+        })]);
+    });
+
+    async function openEpubWithAuxiliarySection({ href, mediaType, markup }) {
+        const JSZip = require('jszip');
+        const Book = require('epubjs/lib/book').default;
+        const zip = new JSZip();
+        const xhtml = body => '<html xmlns="http://www.w3.org/1999/xhtml">' +
+            '<head><title>Chapter</title></head><body>' + body + '</body></html>';
+        zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+        zip.file('META-INF/container.xml',
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">' +
+            '<rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/>' +
+            '</rootfiles></container>');
+        zip.file('OPS/book.opf', `
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:identifier id="id">urn:example:auxiliary-section</dc:identifier>
+                    <dc:title>Export fixture</dc:title><dc:language>en</dc:language>
+                    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+                </metadata>
+                <manifest>
+                    <item id="aux" href="${href}" media-type="${mediaType}"/>
+                    <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                </manifest>
+                <spine><itemref idref="aux" linear="no"/><itemref idref="chapter"/></spine>
+            </package>`);
+        zip.file('OPS/nav.xhtml', xhtml(
+            '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc">' +
+            '<ol><li><a href="chapter.xhtml">Chapter</a></li></ol></nav>'));
+        zip.file('OPS/chapter.xhtml', xhtml('<p>This is the readable chapter.</p>'));
+        zip.file('OPS/' + href, markup);
+        const bytes = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+        const book = new Book({ replacements: 'none' });
+        books.push(book);
+        selectFile('auxiliary.epub').succeed(bytes);
+        for (let n = 0; n < 100 && messages.length === 0; n++) await tick();
+        expect(messages).toContain('KOKORO_READER_RELOAD');
+        return { book, bytes, revision: acknowledgeCurrentChapter() };
+    }
+
+    test.each([false, true])('exports the XHTML after a standalone SVG (visible text: %s)',
+        async hasText => {
+            const visibleText = 'Readable SVG label.';
+            const { revision } = await openEpubWithAuxiliarySection({
+                href: hasText ? 'labels.xml' : 'cover.svg',
+                mediaType: 'image/svg+xml',
+                markup: '<svg xmlns="http://www.w3.org/2000/svg">' +
+                    '<defs><text>Unused label.</text></defs><rect width="20" height="20"/>' +
+                    (hasText ? '<text><tspan>' + visibleText + '</tspan></text>' : '') +
+                    '</svg>',
+            });
+            const { responses } = installDocumentExportListener();
+            await requestDocumentExport('svg-cover', revision, responses);
+            expect(responses).toEqual([expect.objectContaining({ ok: true })]);
+            const chapters = responses[0].chapters.map(chapter =>
+                [chapter.label, chapter.blocks.map(block => block.content)]);
+            const expected = [['Chapter', ['This is the readable chapter.']]];
+            if (hasText) expected.unshift(['Front matter', [visibleText]]);
+            expect(chapters).toEqual(expected);
+        },
+    );
+
+    test('rejects oversized decompressed EPUB markup before parsing it', async () => {
+        // Non-ASCII comments exceed the byte limit while their character count
+        // and the only speakable sentence would both fit their respective caps.
+        const padding = 'é'.repeat(MAX_EPUB_EXPORT_SECTION_BYTES / 2);
+        const { book, bytes, revision } = await openEpubWithAuxiliarySection({
+            href: 'oversized.xhtml',
+            mediaType: 'application/xhtml+xml',
+            markup: '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
+                '<p>Small amount of text.</p><!--' + padding + '--></body></html>',
+        });
+        expect(bytes.byteLength).toBeLessThan(128 * 1024);
+        const parse = jest.spyOn(book.archive, 'handleResponse');
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('oversized-section', revision, responses, { ticks: 100 });
+        expect(responses).toEqual([expect.objectContaining({
+            requestId: 'oversized-section',
+            ok: false,
+            error: expect.stringMatching(/oversized\.xhtml.*8 MiB decompressed limit/),
+        })]);
+        expect(parse).not.toHaveBeenCalled();
+    });
+
+    test('entire EPUB export speaks continuation symbols like chapter playback', async () => {
+        const pages = [
+            ['start.xhtml', '<p>The temperature must remain</p><p>&lt;</p>'],
+            ['continued page.xhtml', '<p>5 degrees.</p><p>The label ends here</p>'],
+            ['next.xhtml', '<p>next chapter.</p>'],
+        ];
+        const makeMarkup = markup =>
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + markup + '</body></html>';
+        const sections = pages.map(([href, markup], index) => ({
+            href, url: encodeURI(href), index,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                makeMarkup(markup), 'application/xhtml+xml')),
+            unload: jest.fn(),
+        }));
+        const book = createBookFromSections(sections, [
+            { label: 'One', href: sections[0].href },
+            { label: 'Two', href: sections[2].href },
+        ]);
+        const JSZip = require('jszip');
+        const zip = new JSZip();
+        for (const [href, markup] of pages) {
+            zip.file('OPS/' + href, makeMarkup(markup));
+        }
+        const Archive = require('epubjs/lib/archive').default;
+        const archive = new Archive();
+        await archive.open(await zip.generateAsync({
+            type: 'arraybuffer', compression: 'DEFLATE',
+        }));
+        book.resolve = href => '/OPS/' + href;
+        book.archive = archive;
+        books.push(book);
+        selectFile('continuation.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        const playback = latestPlayerReloadWrite().pendingContent;
+        for (const section of sections) section.load.mockClear();
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('continuation', revision, responses);
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(true);
+        expect(responses[0].chapters.map(chapter => chapter.label)).toEqual(['One', 'Two']);
+        expect(responses[0].chapters[1].blocks[0].content).toBe('next chapter.');
+        expect(sections.every(section => section.load.mock.calls.length === 0)).toBe(true);
+
+        const { processContent } = require('../text-processor.js');
+        const { flattenDocumentExportSentences } = require('../audio-export.js');
+        const originalSanitizer = window.DOMPurify;
+        window.DOMPurify = require('dompurify')(window);
+        try {
+            const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+            const expected = processContent(playback, segmenter).sentences.map(part => part.text);
+            expect(expected[0]).toBe('The temperature must remain less than 5 degrees.');
+            const exported = flattenDocumentExportSentences({
+                chapters: [responses[0].chapters[0]], processContent, segmenter,
+            });
+            expect(exported.map(part => part.text)).toEqual(expected);
+        } finally {
+            window.DOMPurify = originalSanitizer;
+        }
+    });
+
+    test('document export drops EPUB fragment identifiers from payload blocks', async () => {
+        const hugeId = 'x'.repeat(80_000);
+        const sections = [{
+            href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p id="' + hugeId + '">Speak.</p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'One', href: 'c1.xhtml' }]);
+        books.push(book);
+        selectFile('ids.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const revision = acknowledgeCurrentChapter();
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('ids-1', revision, responses);
+        expect(responses).toHaveLength(1);
+        expect(responses[0].ok).toBe(true);
+        const block = responses[0].chapters[0].blocks[0];
+        expect(block.content).toBe('Speak.');
+        expect(block).not.toHaveProperty('id');
+        expect(block).not.toHaveProperty('ids');
+        expect(JSON.stringify(responses[0].chapters).length).toBeLessThan(200);
+    });
+
+    test('sendToPlayer posts a session-scoped playback snapshot', async () => {
+        const book = createMockBook('Book A');
+        books.push(book);
+        selectFile('scoped.epub').succeed();
+        await expectLoaded('Book A');
+        const write = latestPlayerReloadWrite();
+        const sessionId = write.pendingReaderSessionId;
+        expect(typeof sessionId).toBe('string');
+        const frame = document.getElementById('playerFrame');
+        expect(frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+            type: 'KOKORO_READER_RELOAD',
+            snapshot: expect.objectContaining({
+                pendingTitle: 'Book A 1',
+                pendingReaderSessionId: sessionId,
+                pendingReaderReloadRevision: write.pendingReaderReloadRevision,
+                pendingDocumentExportAvailable: true,
+            }),
+        }, window.location.origin);
+    });
+
+    test('large reader payload stays out of extension storage', async () => {
+        const hugeText = 'A'.repeat(1_200_000);
+        const sections = [{
+            href: 'big.xhtml', url: 'big.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p>' + hugeText + '</p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'Big', href: 'big.xhtml' }]);
+        books.push(book);
+        selectFile('big.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const write = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'Big');
+        expect(write.pendingContent).toBeUndefined();
+        // The previous chapter's copy must not stay beside the new title.
+        expect(browser.storage.local.remove).toHaveBeenCalledWith('pendingContent');
+        expect(browser.storage.local.set.mock.calls.every(([value]) =>
+            JSON.stringify(value).length < hugeText.length)).toBe(true);
+        const frame = document.getElementById('playerFrame');
+        const post = frame.contentWindow.postMessage;
+        const [message, origin] = post.mock.calls.at(-1);
+        expect(message.snapshot.pendingContent[0].content).toBe(hugeText);
+        expect(origin).toBe(window.location.origin);
+
+        // The same snapshot is replayed if the player loaded after the first post.
+        post.mockClear();
+        frame.dispatchEvent(new Event('load'));
+        expect(post).toHaveBeenCalledWith(message, origin);
+    });
+
+    test('ACK and document export require this reader session id', async () => {
+        const book = createMockBook('Book A');
+        books.push(book);
+        selectFile('session.epub').succeed();
+        await expectLoaded('Book A');
+        const revision = latestPlayerReloadRevision();
+        const sessionId = latestReaderSessionId();
+        expect(typeof sessionId).toBe('string');
+
+        // Foreign session ACK must not mark the chapter ready.
+        const frame = document.getElementById('playerFrame');
+        window.dispatchEvent(new MessageEvent('message', {
+            data: {
+                type: 'KOKORO_READER_RELOAD_READY',
+                revision,
+                readerSessionId: 'other-tab-session',
+            },
+            source: frame.contentWindow,
+        }));
+        const { responses } = installDocumentExportListener();
+        await requestDocumentExport('foreign-ack', revision, responses, {
+            ticks: 10,
+            readerSessionId: sessionId,
+        });
+        expect(responses[0]).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/out of date|reload/i),
+        }));
+
+        acknowledgeCurrentChapter();
+        responses.length = 0;
+        await requestDocumentExport('foreign-export', revision, responses, {
+            ticks: 10,
+            readerSessionId: 'other-tab-session',
+        });
+        expect(responses[0]).toEqual(expect.objectContaining({
+            ok: false,
+            error: expect.stringMatching(/different reader/i),
+        }));
+    });
+
+    test('chapter extraction ignores nested script text in paragraph content', async () => {
+        const sections = [{
+            href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html><body><p>Hello.<script>UNSPOKEN_CODE</script> World.</p></body></html>',
+                'text/html')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'One', href: 'c1.xhtml' }]);
+        books.push(book);
+        selectFile('script-filter.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const write = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'One');
+        expect(write.pendingContent[0].content).toBe('Hello. World.');
+    });
+
+    test('chapter extraction preserves visible CDATA text in EPUB blocks', async () => {
+        const sections = [{
+            href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+            load: jest.fn(async () => new DOMParser().parseFromString(
+                '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Before <![CDATA[important words]]> after.</p></body></html>',
+                'application/xhtml+xml')),
+            unload: jest.fn(),
+        }];
+        const book = createBookFromSections(
+            sections, [{ label: 'One', href: 'c1.xhtml' }]);
+        books.push(book);
+        selectFile('cdata.epub').succeed();
+        for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+        const write = browser.storage.local.set.mock.calls
+            .map(([value]) => value)
+            .find(value => value.pendingTitle === 'One');
+        expect(write.pendingContent[0].content).toBe('Before important words after.');
     });
 });

@@ -79,9 +79,15 @@ function installDefaultPopupGlobals({
             request: jest.fn(async () => true),
         },
         runtime: {
+            getURL: jest.fn((path) => 'chrome-extension://test' + path),
             getManifest: jest.fn(() => ({ version: manifestVersion })),
+            sendMessage: jest.fn(async () => ({ success: true })),
         },
-        tabs: { create: jest.fn() },
+        tabs: {
+            create: jest.fn(),
+            query: jest.fn(async () => [{ id: 1, url: 'https://example.com/' }]),
+            sendMessage: jest.fn(async () => ({})),
+        },
         commands: {
             getAll: jest.fn(
                 async () => (typeof commandsGetAll === 'function'
@@ -95,10 +101,13 @@ function installDefaultPopupGlobals({
         setItem: jest.fn(),
         removeItem: jest.fn(),
     };
+    // jsdom does not expose the encoder that browsers provide.
+    global.TextEncoder = require('node:util').TextEncoder;
     global.fetch = jest.fn(() => Promise.reject(new TypeError('Failed to fetch')));
     Object.assign(global, require('../api-client.js'));
     Object.assign(global, { KokoroLocalVoiceMixing: require('../local-voice-mixing.js') });
     Object.assign(global, { KokoroBackendDisclosure: require('../backend-disclosure.js') });
+    Object.assign(global, { KokoroPronunciationDictionary: require('../pronunciation-dictionary.js') });
 }
 
 module.exports = {

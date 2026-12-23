@@ -563,6 +563,61 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
+    test.each([
+        ['https://localhost:8443/v1/', ['https://localhost:8443/*']],
+        ['https://127.0.0.1:8443/v1/', ['https://127.0.0.1:8443/*']],
+        ['http://localhost:8880/v1/', null],
+        ['http://127.0.0.1:8880/v1/', null],
+    ])('Save of %s requests only origins the manifest does not grant (#266)', async (url, origins) => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.permissions.request.mockClear();
+        document.getElementById('apiUrl').value = url;
+        document.getElementById('saveApiUrl').click();
+        await flushAsync();
+        if (origins) expect(browser.permissions.request).toHaveBeenCalledWith({ origins });
+        else expect(browser.permissions.request).not.toHaveBeenCalled();
+    });
+
+    // Firefox accepts a match pattern with a port, but it never matches.
+    test.each([
+        ['https://localhost:8443/v1/', 'https://localhost/*'],
+        ['http://192.168.1.5:8880/v1/', 'http://192.168.1.5/*'],
+        ['https://[::1]:8443/v1/', 'https://[::1]/*'],
+    ])('Save of %s in Firefox requests a pattern without the port (#266)', async (url, origin) => {
+        browser.runtime.getURL = jest.fn(() => 'moz-extension://test/');
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.permissions.request.mockClear();
+        browser.permissions.contains.mockClear();
+        document.getElementById('apiUrl').value = url;
+        document.getElementById('saveApiUrl').click();
+        await flushAsync();
+        expect(browser.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
+        for (const [asked] of browser.permissions.contains.mock.calls) {
+            expect(asked).toEqual({ origins: [origin] });
+        }
+    });
+
+    test('switching to FastAPI with an unsaved slashless URL loads its voices (#275)', async () => {
+        global.fetch = jest.fn(async (url) => ({
+            ok: true, status: 200,
+            json: async () => (String(url).includes('voices')
+                ? { voices: ['af_alloy'] } : { status: 'healthy' }),
+        }));
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        global.fetch.mockClear();
+        document.getElementById('apiUrl').value = 'http://localhost:8880/v1';
+        const radio = document.querySelector('input[name="ttsBackend"][value="fastapi"]');
+        radio.checked = true;
+        radio.dispatchEvent(new Event('change', { bubbles: true }));
+        await flushAsync();
+        expect(global.fetch.mock.calls.map(([url]) => String(url)))
+            .toContain('http://localhost:8880/v1/audio/voices');
+        expect(document.getElementById('apiStatus').textContent).toMatch(/Connected/i);
+    });
+
     test('rejected permissions.request maps to permission (not network)', async () => {
         browser.permissions.contains.mockResolvedValue(false);
         browser.permissions.request.mockImplementation(() => Promise.reject(new Error('user gesture required')));
