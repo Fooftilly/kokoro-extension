@@ -40,6 +40,7 @@ describe('skip rules (#203)', () => {
         test.each([
             ['The effect is well known [3].', 'The effect is well known.'],
             ['The effect is known [1, 4–6] and strong.', 'The effect is known and strong.'],
+            ['It grew in 2019 [3, 4] again.', 'It grew in 2019 again.'],
             ['It rained.[1][2] Then it stopped.', 'It rained. Then it stopped.'],
             ['Many agree (Smith et al., 2020).', 'Many agree.'],
             ['Many agree (see Smith & Jones, 2019a, p. 12; Doe, 2021).', 'Many agree.'],
@@ -55,6 +56,14 @@ describe('skip rules (#203)', () => {
             'It was moved (May 2019) by the board.',
             'Take two tablets [not more] daily.',
             'Call matrix[2] = 5 there.',
+            'The court explained this in paragraph [45] of the judgment.',
+            'The duty under Rule [4] applies to sections [7], [8] too.',
+            'Take the dose shown in Fig. [2] twice daily.',
+            'A dose of 20 [10, 30] mg.',
+            'It is 5 mg [2–4] or 20% [10-30] per day.',
+            'The matrix M[1][2] is zero.',
+            'Independent states (Trinidad and Tobago, 1962) followed.',
+            'His novels (Pride and Prejudice, 1813) sold well.',
         ])('keeps %s', (source) => {
             expect(say(source)).toBe(say(source, {}));
         });
@@ -64,6 +73,8 @@ describe('skip rules (#203)', () => {
             expect(spoken([text('Many agree (Smith, 2020).'), ...references], { citations: true })[0])
                 .toBe('Many agree.');
             expect(say('Many agree (Smith, 2020).')).toMatch(/Smith/);
+            expect(spoken([text('Many agree (Smith and Jones, 2020).'), ...references],
+                { citations: true })[0]).toBe('Many agree.');
         });
 
         test('a linked note mark is not read, but an exponent is', () => {

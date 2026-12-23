@@ -406,6 +406,20 @@ describe('overlay playback with the real audio manager', () => {
             await open({ ...paper, pendingStartIndex: 1 });
             expect(highlighted()).toBe('The second claim is made here.');
         });
+
+        test('starting in a skipped last chapter does not read the one before it', async () => {
+            sync.skipRules = { references: true };
+            await open({ ...paper, pendingStartIndex: 3 });
+            expect(status()).toBe('Your skip settings leave nothing to read here.');
+            expect(requests).toEqual([]);
+
+            button('skipRuleToggle').click();
+            await flush();
+            expect(highlighted()).toBe('References');
+            button('skipRuleToggle').click();
+            await flush();
+            expect(highlighted()).toBe('The second claim is made here.');
+        });
     });
 
     describe('continuous reading', () => {
@@ -453,6 +467,20 @@ describe('overlay playback with the real audio manager', () => {
             button('playPause').click();
             await openChapter(3, 'Chapter three text.'); // chosen by the user
             expect(audio.paused).toBe(false);
+        });
+
+        test('a skipped chapter that shares its file with the one before passes on (#203)', async () => {
+            sync.skipRules = { references: true };
+            const before = requests.length;
+            Object.assign(local, { pendingStartIndex: 1, pendingContent: [
+                { type: 'text', content: 'Chapter one text.' },
+                { type: 'h2', content: 'References' },
+                { type: 'text', content: 'Doe wrote a book.' },
+            ], pendingReaderReloadRevision: 2 });
+            fromReader('RELOAD_DATA');
+            await flush();
+            expect(requests).toHaveLength(before);
+            expect(endedMessages()).toHaveLength(2);
         });
 
         test('the end-of-chapter timer does not start the next chapter (#204)', async () => {

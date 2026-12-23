@@ -35,15 +35,23 @@ const NEEDS_BRACKET = new RegExp('\\b(?:' + [
     'is', 'are', 'was', 'equals', 'between', 'within', 'per', 'for', 'like', 'both',
     'range', 'ranges', 'interval', 'domain', 'set', 'array', 'list', 'vector', 'tuple', 'index',
     'values', 'pages?', 'refs?\\.?', 'references?', 'items?', 'steps?', 'options?',
+    'paragraphs?', 'paras?\\.?', 'sections?', 'articles?', 'rules?', 'clauses?', 'equations?',
+    'eqs?\\.?', 'figures?', 'figs?\\.?', 'tables?', 'chapters?', 'notes?', 'questions?',
 ].join('|') + ')\\s*$', 'i');
+
+/** "20 [10, 30] mg" or "5% [2–4]" is a range; "in 2019 [3, 4]" has a year before it. */
+const TWO_NUMBERS = /^\[\d+\s*[,;–-]\s*\d+\]$/;
+const AFTER_AMOUNT = /\d\s?(?:%|\p{L}{1,3})?\s*$/u;
+const AFTER_YEAR = /(?<![\d.,])(?:1[5-9]|20)\d\d\s*$/;
 
 const NAME = String.raw`\p{Lu}[\p{L}'’-]+(?: \p{Lu}[\p{L}'’-]+)?`;
 const YEAR = String.raw`(?:1[5-9]|20)\d\d[a-z]?`;
 const PAGES = String.raw`(?:, (?:pp?\. ?)?\d+(?:[–-]\d+)?)?`;
 const authorYear = (authors) => String.raw`${authors},? ${YEAR}(?:, ${YEAR})*${PAGES}`;
-/** "et al." or two joined names: a place and a year never look like this. */
-const CLEAR_SOURCE = authorYear(String.raw`${NAME}(?:(?:, ${NAME})*,? (?:&|and) ${NAME}|,? et al\.?)`);
-const ANY_SOURCE = String.raw`(?:${CLEAR_SOURCE}|${authorYear(NAME)})`;
+const joinedNames = (joiner) => String.raw`${NAME}(?:, ${NAME})*,? ${joiner} ${NAME}`;
+/** "et al." or "&". Names joined by "and" could also be a country or a title. */
+const CLEAR_SOURCE = authorYear(String.raw`(?:${joinedNames('&')}|${NAME},? et al\.?)`);
+const ANY_SOURCE = String.raw`(?:${CLEAR_SOURCE}|${authorYear(joinedNames('and'))}|${authorYear(NAME)})`;
 const LEAD_IN = String.raw`(?:(?:see|see also|e\.g\.,?|cf\.) )?`;
 const CLEAR_CITATION = new RegExp(
     String.raw`\(${LEAD_IN}(?:${ANY_SOURCE}; )*${CLEAR_SOURCE}(?:; ${ANY_SOURCE})*\)`, 'gu');
@@ -139,14 +147,25 @@ function noteMarkRanges(body) {
     return ranges;
 }
 
+function isBracketedCitation(bracket, before, after) {
+    // Attached to a longer word or punctuation, or after a space.
+    if (!/(?:\p{L}{3}|[.,;:!?)\]”"’']|\s)$/u.test(before) || NEEDS_BRACKET.test(before)) return false;
+    if (/^(?:\s*(?:=|\[(?!\d)|\()|[\p{L}\p{N}_])/u.test(after)) return false;
+    return !(TWO_NUMBERS.test(bracket) && AFTER_AMOUNT.test(before) && !AFTER_YEAR.test(before));
+}
+
 function bracketedRanges(text) {
-    return [...text.matchAll(BRACKETED)].filter((match) => {
+    const ranges = [];
+    let keptEnd = null;
+    for (const match of text.matchAll(BRACKETED)) {
+        const end = match.index + match[0].length;
         const before = text.slice(Math.max(0, match.index - 40), match.index);
-        const after = text.slice(match.index + match[0].length);
-        // Attached to a longer word or punctuation, or after a space.
-        return /(?:\p{L}{3}|[.,;:!?)\]”"’']|\s)$/u.test(before) &&
-            !NEEDS_BRACKET.test(before) && !/^(?:\s*(?:=|\[(?!\d)|\()|[\p{L}\p{N}_])/u.test(after);
-    }).map((match) => [match.index, match.index + match[0].length]);
+        // What follows a bracket that is read belongs to it: "M[1][2]", "rules [4], [5]".
+        const followsKept = keptEnd !== null && /^[\s,;–-]*$/.test(text.slice(keptEnd, match.index));
+        if (followsKept || !isBracketedCitation(match[0], before, text.slice(end))) keptEnd = end;
+        else ranges.push([match.index, end]);
+    }
+    return ranges;
 }
 
 function authorYearRanges(text, hasReferences) {
