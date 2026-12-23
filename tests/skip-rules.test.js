@@ -6,7 +6,7 @@ import {
     SKIP_RULES, blankCitations, findSkippedBlocks, normalizeSkipRules, skipRoleForElement,
 } from '../skip-rules.js';
 import { parseTextDocument } from '../document-formats.js';
-import { blocksFromPdfTextContent } from '../pdf-reader.js';
+import { extractPdfPageBlocks } from '../pdf-reader.js';
 import { flattenDocumentExportSentences } from '../audio-export.js';
 import { toTextOnlyExportBlocks } from '../document-export-limits.js';
 
@@ -167,6 +167,18 @@ describe('skip rules (#203)', () => {
         expect(result.sentences.map((s) => s.sourceText).join(' ')).toMatch(/Story\..*One.*Two/);
     });
 
+    test('note marks in an HTML file are not read, and its text stays escaped', () => {
+        const mark = '<sup><a href="#f1">1</a></sup>';
+        const blocks = parseTextDocument('html',
+            `<p>A &lt;b&gt; note${mark}
+                here.</p><div>Loose${mark} text.</div><p>10<sup>2</sup> trees.</p>`);
+        expect(blocks.map(({ content }) => content))
+            .toEqual(['A <b> note1 here.', 'Loose1 text.', '102 trees.']);
+        expect(blocks[0].html).toMatch(/^A &lt;b&gt; note<sup /);
+        expect(read(blocks).skippedByRule).toEqual({ citations: 2 });
+        expect(read(blocks).sentences.map((s) => s.text).join(' ')).toMatch(/note here\. Loose text\./);
+    });
+
     test('EPUB semantics are read from the element and those around it', () => {
         const doc = new DOMParser().parseFromString(
             '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">' +
@@ -176,14 +188,16 @@ describe('skip rules (#203)', () => {
         expect(skipRoleForElement(doc.querySelector('h1'))).toBeNull();
     });
 
-    test('a PDF page number is marked only at the edge of the page', () => {
+    test('a PDF page number is marked only at the edge of the page', async () => {
         const line = (str, y) => ({ str, transform: [12, 0, 0, 12, 72, y], width: 200, height: 12 });
-        const blocks = blocksFromPdfTextContent({ items: [
+        const items = [
             line('First paragraph of the page ends here.', 700),
             line('12', 600),
             line('Second paragraph of the page ends here.', 500),
             line('Page 3 of 10', 40),
-        ] });
+        ];
+        const page = { getTextContent: async () => ({ items }) };
+        const blocks = await extractPdfPageBlocks({ numPages: 1, getPage: async () => page }, 1);
         expect(blocks.filter((block) => block.role).map((block) => block.content))
             .toEqual(['Page 3 of 10']);
     });

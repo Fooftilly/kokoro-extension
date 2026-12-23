@@ -383,6 +383,16 @@ function blocksFromParagraphs(paragraphs) {
     return blocks;
 }
 
+/** Speech blocks of one page, in reading order. */
+function pageBlocksFromRows(rows) {
+    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    // A page number stands alone at the top or bottom of the page.
+    for (const edge of new Set([blocks[0], blocks.at(-1)])) {
+        if (edge && PDF_PAGE_NUMBER.test(edge.content)) edge.role = 'navigation';
+    }
+    return blocks;
+}
+
 /**
  * Convert PDF.js text items into speech blocks with basic reading order:
  * top-to-bottom, left-to-right, with a coarse two-column split on body bands
@@ -393,13 +403,7 @@ export function blocksFromPdfTextContent(textContent, options = {}) {
     const rows = Array.isArray(textContent?.items)
         ? collectPdfTextRows(textContent, options)
         : (Array.isArray(textContent) ? textContent : []);
-    if (!rows.length) return [];
-    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
-    // A page number stands alone at the top or bottom of the page.
-    for (const edge of new Set([blocks[0], blocks.at(-1)])) {
-        if (edge && PDF_PAGE_NUMBER.test(edge.content)) edge.role = 'navigation';
-    }
-    return blocks;
+    return rows.length ? pageBlocksFromRows(rows) : [];
 }
 
 function byReadingOrder(a, b) {
@@ -746,7 +750,7 @@ export async function extractPdfPageBlocks(pdf, pageNumber, options = {}) {
             try { page.cleanup(); } catch { /* ignore */ }
         }
     }
-    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    const blocks = pageBlocksFromRows(rows);
     if (!blocks.length) {
         throw new Error(
             'This PDF page has no extractable text. Scanned or image-only ' +
