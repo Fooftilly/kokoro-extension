@@ -73,6 +73,19 @@
                 <option value="3.0">3.0x</option>
             </select>
         </div>
+        <div class="sleep-controls">
+            <label for="sleepTimer">Sleep timer</label>
+            <select id="sleepTimer" title="Pause playback later">
+                <option value="off" selected>Off</option>
+                <option value="5">5 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">60 minutes</option>
+                <option value="sentence">End of sentence</option>
+                <option value="chapter">End of chapter</option>
+            </select>
+            <span id="sleepRemaining" role="timer"></span>
+        </div>
         <div id="exportProgress" class="export-progress" hidden>
             <div class="export-progress-track" aria-hidden="true">
                 <div class="export-progress-fill" id="exportProgressFill"></div>

@@ -190,6 +190,7 @@ body.collapsed .content {
     overflow: visible;
 }
 
+body.collapsed .sleep-controls,
 body.collapsed .controls {
     flex-wrap: wrap;
     margin-top: 0;
@@ -353,12 +354,21 @@ audio {
     color: var(--text-color);
 }
 
+.sleep-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 12px;
+}
+
 .export-controls {
     display: flex;
     align-items: center;
     gap: 4px;
 }
 
+#sleepTimer,
 #exportScope {
     max-width: 9.5rem;
     padding: 4px;
