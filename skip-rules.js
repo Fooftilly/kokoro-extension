@@ -13,7 +13,6 @@ const RULE_FOR_ROLE = Object.freeze({
     navigation: 'navigation',
 });
 
-const EPUB_NAMESPACE = 'http://www.idpf.org/2007/ops';
 const ROLE_FOR_SEMANTICS = Object.freeze({
     footnote: 'footnote', footnotes: 'footnote', rearnote: 'footnote', rearnotes: 'footnote',
     endnote: 'footnote', endnotes: 'footnote',
@@ -64,9 +63,7 @@ export function skipRoleForElement(element) {
         const name = node.localName.toLowerCase();
         if (name === 'nav') return 'navigation';
         if (name === 'pre') return 'code';
-        const epubType = node.getAttributeNS(EPUB_NAMESPACE, 'type') ||
-            node.getAttribute('epub:type') || '';
-        const semantics = epubType + ' ' + (node.getAttribute('role') || '');
+        const semantics = (node.getAttribute('epub:type') || '') + ' ' + (node.getAttribute('role') || '');
         for (const token of semantics.toLowerCase().split(/\s+/)) {
             if (Object.hasOwn(ROLE_FOR_SEMANTICS, token)) return ROLE_FOR_SEMANTICS[token];
         }
