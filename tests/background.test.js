@@ -343,6 +343,8 @@ describe('background.js logic', () => {
         ['★ — ★', 'audio.mp3'],
         ['', 'audio.mp3'],
         ['語'.repeat(300), '語'.repeat(80) + '.mp3'],
+        ['𝗔'.repeat(300), '𝗔'.repeat(60) + '.mp3'],
+        ['a'.repeat(300), 'a'.repeat(80) + '.mp3'],
     ])('download filename for title "%s" (#265)', async (title, filename) => {
         const ua = jest.spyOn(navigator, 'userAgent', 'get')
             .mockReturnValue('Mozilla/5.0 Chrome/120.0.0.0');

@@ -546,6 +546,26 @@ describe('popup backend-loss resilience (#4)', () => {
         else expect(browser.permissions.request).not.toHaveBeenCalled();
     });
 
+    // Firefox accepts a match pattern with a port, but it never matches.
+    test.each([
+        ['https://localhost:8443/v1/', 'https://localhost/*'],
+        ['http://192.168.1.5:8880/v1/', 'http://192.168.1.5/*'],
+        ['https://[::1]:8443/v1/', 'https://[::1]/*'],
+    ])('Save of %s in Firefox requests a pattern without the port (#266)', async (url, origin) => {
+        browser.runtime.getURL = jest.fn(() => 'moz-extension://test/');
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.permissions.request.mockClear();
+        browser.permissions.contains.mockClear();
+        document.getElementById('apiUrl').value = url;
+        document.getElementById('saveApiUrl').click();
+        await flushAsync();
+        expect(browser.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
+        for (const [asked] of browser.permissions.contains.mock.calls) {
+            expect(asked).toEqual({ origins: [origin] });
+        }
+    });
+
     test('switching to FastAPI with an unsaved slashless URL loads its voices (#275)', async () => {
         global.fetch = jest.fn(async (url) => ({
             ok: true, status: 200,

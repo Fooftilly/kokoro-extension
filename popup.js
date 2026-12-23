@@ -249,7 +249,11 @@ function hostPermissionOriginInfo(apiUrl) {
         return { origin: null, invalidUrl: false };
     }
     try {
-        return { origin: `${new URL(apiUrl).origin}/*`, invalidUrl: false };
+        const { origin, protocol, hostname } = new URL(apiUrl);
+        // Firefox accepts a match pattern with a port, but it never matches.
+        const isFirefox = browser.runtime.getURL('/').startsWith('moz-extension:');
+        const base = isFirefox ? `${protocol}//${hostname}` : origin;
+        return { origin: `${base}/*`, invalidUrl: false };
     } catch {
         return { origin: null, invalidUrl: true };
     }
