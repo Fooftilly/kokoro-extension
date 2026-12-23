@@ -70,6 +70,7 @@ jest.mock('../audio-manager.js', () => ({
         setNormalizationOptions: jest.fn(),
         setCustomPronunciations: jest.fn(),
         getAudio: jest.fn().mockResolvedValue('data:audio/mpeg;base64,SUQz'),
+        async getPlayback(index) { return { url: await this.getAudio(index) }; },
         pinAudio: jest.fn(() => jest.fn()),
         retainWindow: jest.fn(),
         prioritizeNavigation: jest.fn(),
@@ -750,6 +751,75 @@ describe('overlay.js logic', () => {
         } finally {
             logger.mockRestore();
         }
+    });
+
+    describe('a clip that still arrives (#209)', () => {
+        const flush = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+        const audio = () => document.getElementById('audio');
+        const spinner = () => document.getElementById('loadingSpinner').style.display;
+        let clip;
+
+        beforeEach(async () => {
+            await new Promise((resolve) => { setTimeout(resolve, 100); });
+            const { AudioManager } = require('../audio-manager.js');
+            const manager = AudioManager.mock.results[0].value;
+            clip = { url: 'blob:arriving', times: {}, waitForRest: jest.fn() };
+            clip.failed = new Promise((resolve) => { clip.fail = jest.fn(resolve); });
+            clip.complete = new Promise((resolve, reject) => {
+                clip.finish = resolve;
+                clip.breakOff = reject;
+            });
+            manager.getPlayback = jest.fn(async () => clip);
+            document.getElementById('seekFwd').click();
+            await flush();
+            expect(audio().getAttribute('src')).toBe('blob:arriving');
+        });
+
+        test('shows that it waits, and asks for the rest once speech has run out', () => {
+            audio().dispatchEvent(new Event('waiting'));
+            expect(spinner()).toBe('block');
+            expect(clip.waitForRest).not.toHaveBeenCalled(); // nothing was heard yet
+            audio().dispatchEvent(new Event('playing'));
+            expect(spinner()).toBe('none');
+            audio().currentTime = 2;
+            audio().dispatchEvent(new Event('waiting'));
+            expect(clip.waitForRest).toHaveBeenCalledTimes(1);
+        });
+
+        test('goes on at the same place in the complete clip if it cannot be played', async () => {
+            audio().currentTime = 2;
+            audio().dispatchEvent(new Event('error'));
+            await flush();
+            expect(clip.fail).toHaveBeenCalled();
+            expect(spinner()).toBe('block');
+            clip.finish('blob:complete');
+            await flush();
+            expect(audio().getAttribute('src')).toBe('blob:complete');
+            expect(audio().currentTime).toBe(2);
+            expect(spinner()).toBe('none');
+        });
+
+        test('offers Retry if the rest never comes', async () => {
+            const logger = jest.spyOn(console, 'error').mockImplementation(() => {});
+            clip.fail(new Error('lost'));
+            clip.breakOff(new Error('lost'));
+            await flush();
+            expect(document.getElementById('status').textContent).toMatch(/^Error playing audio/);
+            expect(document.getElementById('retry').style.display).toBe('inline-flex');
+            logger.mockRestore();
+        });
+
+        test('a late failure does not touch the sentence that plays now', async () => {
+            const old = clip;
+            const { AudioManager } = require('../audio-manager.js');
+            AudioManager.mock.results[0].value.getPlayback = jest.fn(async () => ({ url: 'blob:newer' }));
+            document.getElementById('seekBack').click();
+            await flush();
+            old.fail(new Error('lost'));
+            old.finish('blob:old');
+            await flush();
+            expect(audio().getAttribute('src')).toBe('blob:newer');
+        });
     });
 
     test('successful navigation dismisses Retry after a failed sentence', async () => {

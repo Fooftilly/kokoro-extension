@@ -3,6 +3,7 @@ global.browser = {
     runtime: {
         onInstalled: { addListener: jest.fn() },
         onMessage: { addListener: jest.fn() },
+        onConnect: { addListener: jest.fn() },
         sendMessage: jest.fn(() => Promise.resolve()),
         getURL: jest.fn(path => `moz-extension://uuid/${path}`)
     },
@@ -618,6 +619,84 @@ describe('background.js logic', () => {
                 signal: expect.any(AbortSignal),
             })
         );
+    });
+
+    describe('server audio that is passed on while it arrives (#209)', () => {
+        const request = {
+            action: 'FETCH_TTS_AUDIO', requestId: 'r1',
+            endpoint: 'http://localhost:8880/v1/audio/speech', payload: { input: 'Hi' },
+        };
+        const settle = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+        let reads;
+
+        function connect({ name = 'kokoro-clip:r1', url = 'moz-extension://uuid/overlay.html' } = {}) {
+            const listeners = {};
+            const port = {
+                name, sender: { url }, postMessage: jest.fn(),
+                onMessage: { addListener: (listener) => { listeners.message = listener; } },
+                onDisconnect: { addListener: (listener) => { listeners.disconnect = listener; } },
+                acknowledge: () => { listeners.message({ received: true }); return settle(); },
+                close: () => { listeners.disconnect(); return settle(); },
+            };
+            browser.runtime.onConnect.addListener.mock.calls[0][0](port);
+            return port;
+        }
+
+        function respond(type = 'audio/mpeg', pieces = ['ab', '', 'c']) {
+            reads = 0;
+            fetch.mockResolvedValue({
+                ok: true, status: 200, headers: { get: () => type },
+                blob: async () => new Blob(pieces, { type }),
+                body: { getReader: () => ({
+                    cancel: jest.fn(async () => {}),
+                    async read() {
+                        const piece = pieces[reads++];
+                        return piece === undefined ? { done: true } :
+                            { done: false, value: Uint8Array.from(piece, (c) => c.charCodeAt(0)) };
+                    },
+                }) },
+            });
+        }
+        const send = () => browser.runtime.onMessage.addListener.mock.calls[0][0](request, {});
+
+        test('reads the next piece only after the player has the last one', async () => {
+            respond();
+            const port = connect();
+            const answer = send();
+            await settle();
+            expect(port.postMessage.mock.calls).toEqual([[{ chunk: btoa('ab') }]]);
+            expect(reads).toBe(1);
+            await port.acknowledge();
+            expect(port.postMessage).toHaveBeenLastCalledWith({ chunk: btoa('c') });
+            await port.acknowledge();
+            const result = await answer;
+            expect(result).toMatchObject({ success: true, sentBytes: 3 });
+            expect(result.firstBodyByteMs).toBeGreaterThanOrEqual(0);
+            expect(result.dataUrl).toBeUndefined();
+        });
+
+        test('a player that goes away stops the request', async () => {
+            respond();
+            const port = connect();
+            const answer = send();
+            await settle();
+            await port.close();
+            expect(await answer).toMatchObject({ success: false, aborted: true });
+            const [, options] = fetch.mock.calls.find(([url]) => url === request.endpoint);
+            expect(options.signal.aborted).toBe(true);
+            expect(reads).toBe(1);
+        });
+
+        test.each([
+            ['another format', 'audio/wav', {}],
+            ['a port of a web page', 'audio/mpeg', { url: 'https://example.com/' }],
+            ['a port for something else', 'audio/mpeg', { name: 'other:r1' }],
+        ])('%s gets nothing in pieces', async (_, type, options) => {
+            respond(type);
+            const port = connect(options);
+            expect(await send()).toMatchObject({ success: true, dataUrl: expect.any(String) });
+            expect(port.postMessage).not.toHaveBeenCalled();
+        });
     });
 
     test('CANCEL_FETCH_TTS_AUDIO aborts an in-flight FETCH_TTS_AUDIO', async () => {
