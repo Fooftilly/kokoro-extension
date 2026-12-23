@@ -599,23 +599,41 @@ describe('popup backend-loss resilience (#4)', () => {
         }
     });
 
-    test('switching to FastAPI with an unsaved slashless URL loads its voices (#275)', async () => {
+    /** Open the popup with `stored`, type `typed` without saving, select FastAPI. */
+    async function switchToFastApiWithTypedUrl(stored, typed) {
         global.fetch = jest.fn(async (url) => ({
             ok: true, status: 200,
             json: async () => (String(url).includes('voices')
                 ? { voices: ['af_alloy'] } : { status: 'healthy' }),
         }));
+        browser.storage.sync.get.mockImplementation(async defaults => ({
+            ...defaults, ttsBackend: 'fastapi', apiUrl: stored,
+        }));
         document.dispatchEvent(new Event('DOMContentLoaded'));
         await flushAsync();
         global.fetch.mockClear();
-        document.getElementById('apiUrl').value = 'http://localhost:8880/v1';
+        document.getElementById('apiUrl').value = typed;
         const radio = document.querySelector('input[name="ttsBackend"][value="fastapi"]');
         radio.checked = true;
         radio.dispatchEvent(new Event('change', { bubbles: true }));
         await flushAsync();
-        expect(global.fetch.mock.calls.map(([url]) => String(url)))
-            .toContain('http://localhost:8880/v1/audio/voices');
+        return global.fetch.mock.calls.map(([url]) => String(url));
+    }
+
+    test('switching to FastAPI with a slashless URL loads its voices (#275)', async () => {
+        const requests = await switchToFastApiWithTypedUrl(
+            'http://localhost:8880/v1/', 'http://localhost:8880/v1');
+        expect(requests).toContain('http://localhost:8880/v1/audio/voices');
         expect(document.getElementById('apiStatus').textContent).toMatch(/Connected/i);
+    });
+
+    test('switching to FastAPI does not report an unsaved URL as connected (#263)', async () => {
+        const typed = 'http://127.0.0.1:8881/v1/';
+        const requests = await switchToFastApiWithTypedUrl('http://127.0.0.1:8880/v1/', typed);
+        expect(requests.filter(url => url.includes('8881'))).toEqual([]);
+        expect(document.getElementById('apiUrl').value).toBe(typed);
+        expect(document.getElementById('apiStatus').textContent).not.toMatch(/Connected/i);
+        expect(document.getElementById('retryApi').style.display).not.toBe('none');
     });
 
     test('rejected permissions.request maps to permission (not network)', async () => {

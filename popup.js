@@ -1681,10 +1681,16 @@ document.addEventListener('DOMContentLoaded', () => {
             localActiveSetupIssue = null;
             localSetupHealthVersion++;
             syncVoiceUiForBackend('fastapi');
-            // The refresh drops results whose URL no longer matches the field.
+            // Playback uses the stored URL, so check that one. The refresh drops
+            // its result and offers Retry when the field holds an unsaved edit.
+            const stored = await browser.storage.sync.get({
+                apiUrl: POPUP_SYNC_DEFAULTS.apiUrl,
+            });
+            if (!radio.checked) return;
+            const storedUrl = normalizeApiUrl(stored.apiUrl);
             const apiUrlInput = document.getElementById('apiUrl');
-            apiUrlInput.value = normalizeApiUrl(apiUrlInput.value);
-            await refreshBackendStatus(apiUrlInput.value);
+            if (normalizeApiUrl(apiUrlInput.value) === storedUrl) apiUrlInput.value = storedUrl;
+            await refreshBackendStatus(storedUrl);
             return;
         }
         // Cancel any in-flight remote status/voice fetch when switching to local.
