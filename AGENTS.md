@@ -21,6 +21,8 @@ Guidance for humans and coding agents working in this repository.
 | `pronunciation-dictionary.js` | User pronunciation rules: validate, apply, import/export (#200) |
 | `audio-manager.js` | Playback / streaming audio handling |
 | `audio-export.js` | Scoped audio export (#197): sentence/chapter/article, WAV merge, no MP3 concat |
+| `sleep-timer.js` | Sleep timer for the player (#204) |
+| `media-controls.js` | Media keys and system media panel for the player (#204) |
 | `dom-utils.js`, `theme-init.js`, `transliteration-lite.js` | Shared helpers |
 | `build.js` | Builds Chrome + Firefox packages under `dist/`, generates manifests |
 | `tests/` | Jest unit tests (jsdom); Kokoro API is mocked |

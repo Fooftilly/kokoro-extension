@@ -9,6 +9,8 @@ import {
     listAvailableScopes,
     runScopedAudioExport,
 } from './audio-export.js';
+import { createSleepTimer, formatRemaining } from './sleep-timer.js';
+import { createMediaControls } from './media-controls.js';
 
 const statusEl = document.getElementById('status');
 const skipNoticeEl = document.getElementById('skipNotice');
@@ -80,6 +82,38 @@ let sessionAudioSettings = null;
 
 const audioManager = new AudioManager();
 const playPauseBtn = document.getElementById('playPause');
+const sleepSelect = document.getElementById('sleepTimer');
+const sleepRemainingEl = document.getElementById('sleepRemaining');
+
+const sleepTimer = createSleepTimer({
+    onChange({ mode, remaining }) {
+        if (sleepSelect) sleepSelect.value = mode;
+        if (sleepRemainingEl) {
+            sleepRemainingEl.textContent = remaining === null
+                ? '' : formatRemaining(remaining) + ' left';
+        }
+    },
+    onExpire() {
+        if (isPaused || reachedEnd) return;
+        pause();
+        if (sleepRemainingEl) sleepRemainingEl.textContent = 'Paused by timer';
+    },
+});
+
+const mediaControls = createMediaControls({
+    play() {
+        // A key press must not start audio behind the reader's file picker.
+        if ((isPaused || reachedEnd) && !readerPauseRequested) playPauseBtn.click();
+    },
+    pause: stopFromMediaKey,
+    stop: stopFromMediaKey,
+    previoustrack: () => seekBackBtn.click(),
+    nexttrack: () => seekFwdBtn.click(),
+});
+
+function stopFromMediaKey() {
+    if (!isPaused && !reachedEnd) playPauseBtn.click();
+}
 
 // Opt-in live-acceptance probe only — never telemetry. Harness sets
 // pendingAcceptanceProbe so Chromium long-form memory checks can read
@@ -215,6 +249,7 @@ function syncPlayPauseLabel() {
     if (!playPauseBtn) return;
     const paused = playPauseBtn.textContent === 'Play';
     playPauseBtn.setAttribute('aria-label', paused ? 'Play playback' : 'Pause playback');
+    mediaControls.setPaused(paused);
 }
 
 function isEditableKeyboardTarget(target) {
@@ -1123,6 +1158,7 @@ window.addEventListener('message', (event) => {
         // Invalidate an in-flight getAudio so a delayed result cannot start playing.
         navigationRequestId++;
         spinnerEl.style.display = 'none';
+        sleepTimer.cancel();
         pause();
     } else if (event.source === window.parent && event.origin === window.location.origin &&
         event.data === 'RESUME_READER_AUTOPLAY') {
@@ -1145,6 +1181,8 @@ window.addEventListener('message', (event) => {
     if (!sessionId) {
         if (event.data === 'RELOAD_DATA') {
             window.hasReceivedData = true;
+            // On a webpage this is another article; a reader changes chapters.
+            if (onOriginWebpage()) sleepTimer.cancel();
             void initialize();
         }
         return;
@@ -1159,6 +1197,9 @@ window.addEventListener('message', (event) => {
     if (readerSnapshot?.pendingReaderSessionId === sessionId &&
         revision <= readerSnapshot.pendingReaderReloadRevision) return;
 
+    // Chapters of one document share the timer; another document does not.
+    if (readerSnapshot && snapshot.pendingDocumentGeneration !==
+        readerSnapshot.pendingDocumentGeneration) sleepTimer.cancel();
     readerSnapshot = snapshot;
     void initialize();
 });
@@ -1187,6 +1228,12 @@ seekFwdBtn.addEventListener('click', () => {
     navigate(currentIndex + 1);
 });
 
+if (sleepSelect) {
+    // Only documents have chapters; a webpage ends by itself.
+    if (onOriginWebpage()) sleepSelect.querySelector('[value="chapter"]')?.remove();
+    sleepSelect.addEventListener('change', () => sleepTimer.set(sleepSelect.value));
+}
+
 speedSelect.addEventListener('change', (e) => {
     audioEl.playbackRate = parseFloat(e.target.value);
 });
@@ -1205,6 +1252,9 @@ retryBtn.addEventListener('click', () => {
 audioEl.addEventListener('ended', () => {
     // A manual skip during the gap must cancel this obsolete automatic step.
     const endedRequestId = navigationRequestId;
+    // Before the step below, which keeps a pause and so starts nothing.
+    const chapter = currentChapterRange({ sentences, currentIndex, chapterStarts });
+    sleepTimer.sentenceEnded({ chapterEnded: currentIndex === chapter.end - 1 });
     setTimeout(() => {
         if (endedRequestId !== navigationRequestId) return;
         if (continuousReaderEnabled && !isLastChapter && !readerPauseRequested && !isPaused &&
@@ -1226,6 +1276,7 @@ audioEl.addEventListener('play', () => {
     isPaused = false;
     reachedEnd = false; // media keys start the element without resume()
     playPauseBtn.textContent = "Pause";
+    if (sleepRemainingEl?.textContent.startsWith('Paused')) sleepRemainingEl.textContent = '';
     syncPlayPauseLabel();
     syncOriginPageHighlight();
 });
@@ -1256,6 +1307,7 @@ window.addEventListener('message', (event) => {
         const titleEl = document.getElementById('pageTitle');
         if (titleEl) {
             titleEl.textContent = event.data.title;
+            mediaControls.setTitle(event.data.title);
         }
     }
 });
@@ -1296,6 +1348,7 @@ async function readPendingPlaybackData({ preferencesOnly }) {
 
 async function initialize({ retry = false } = {}) {
     const loadId = ++initializationRequestId;
+    const wasPaused = isPaused;
     const scrollRevisionAtStart = autoScrollChangeRevision;
     const highlightRevisionAtStart = highlightOnPageChangeRevision;
     clearOriginPageHighlight();
@@ -1394,6 +1447,7 @@ async function initialize({ retry = false } = {}) {
     window.kokoroCustomPronunciations = data.pendingCustomPronunciations || {};
 
     titleEl.textContent = data.pendingTitle || "Kokoro TTS";
+    mediaControls.setTitle(titleEl.textContent);
 
     // Set defaults
     if (data.defaultSpeed) {
@@ -1451,7 +1505,7 @@ async function initialize({ retry = false } = {}) {
     // Default to true for regular websites (where pendingAutoplay is missing),
     // but respect the EPUB reader's preference if provided.
     // Pause pressed while this chapter was loading applies to it.
-    const pausedWhileLoading = awaitingNextChapter && isPaused;
+    const pausedWhileLoading = isPaused && (awaitingNextChapter || !wasPaused);
     awaitingNextChapter = false;
     const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested &&
         !pausedWhileLoading;

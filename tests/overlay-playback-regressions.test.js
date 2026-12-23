@@ -27,6 +27,7 @@ describe('overlay playback with the real audio manager', () => {
     let failSynthesis;
     let audio;
     let listeners;
+    let mediaKeys;
     const button = id => document.getElementById(id);
     const status = () => button('status').textContent;
     const fetched = text => requests.filter(request => request.text === text);
@@ -84,6 +85,14 @@ describe('overlay playback with the real audio manager', () => {
         URL.revokeObjectURL = jest.fn();
         Element.prototype.scrollIntoView = jest.fn();
         window.focus = jest.fn();
+        mediaKeys = {};
+        Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: {
+            setActionHandler: jest.fn((action, handler) => {
+                if (action === 'stop') throw new TypeError('Unknown action');
+                mediaKeys[action] = handler;
+            }),
+        } });
+        window.MediaMetadata = function (metadata) { Object.assign(this, metadata); };
         window.DOMPurify = require('dompurify');
         document.body.innerHTML = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)[1];
         document.body.querySelectorAll('script').forEach(script => script.remove());
@@ -203,6 +212,123 @@ describe('overlay playback with the real audio manager', () => {
         expect(button('playPause').textContent).toBe('Play');
     });
 
+    describe('sleep timer (#204)', () => {
+        const setSleep = value => {
+            button('sleepTimer').value = value;
+            button('sleepTimer').dispatchEvent(new Event('change'));
+        };
+        const expectAsleep = () => {
+            expect(audio.paused).toBe(true);
+            expect(button('playPause').textContent).toBe('Play');
+            expect(button('sleepTimer').value).toBe('off');
+        };
+
+        test('pauses after the chosen time, also while a sentence is generated', async () => {
+            holdSynthesis = true;
+            await open(article('Story', 'Sentence one is here.', 'Sentence two is here.'));
+            await finish('Sentence one is here.');
+            setSleep('5');
+            expect(button('sleepRemaining').textContent).toBe('5:00 left');
+            await end();
+            const later = Date.now() + 300_000;
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+            await new Promise(resolve => setTimeout(resolve, 1100));
+            clock.mockRestore();
+            expect(button('sleepRemaining').textContent).toBe('Paused by timer');
+            await finish('Sentence two is here.');
+            expectAsleep();
+
+            button('playPause').click();
+            await flush();
+            expect(status()).toBe('Playing sentence 2/2');
+            expect(audio.paused).toBe(false);
+            expect(button('sleepRemaining').textContent).toBe('');
+        });
+
+        test('stops at the end of the sentence and continues with the next', async () => {
+            await open(article('Story', 'Sentence one is here.', 'Sentence two is here.'));
+            setSleep('sentence');
+            await end();
+            expectAsleep();
+            expect(audio.play).toHaveBeenCalledTimes(1);
+            button('playPause').click();
+            await flush();
+            expect(status()).toBe('Playing sentence 2/2');
+            expect(audio.paused).toBe(false);
+        });
+
+        test('another article on the page cancels the timer', async () => {
+            await open(article('Story', 'Sentence one is here.'));
+            expect(button('sleepTimer').querySelector('[value="chapter"]')).toBeNull();
+            setSleep('30');
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await flush();
+            expect(button('sleepTimer').value).toBe('off');
+            expect(button('sleepRemaining').textContent).toBe('');
+            expect(audio.paused).toBe(false);
+        });
+    });
+
+    test('another document in the reader cancels the timer, another chapter does not (#204)', async () => {
+        window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
+        try {
+            await open({});
+            const openChapter = async (revision, documentGeneration) => {
+                window.dispatchEvent(new MessageEvent('message', {
+                    source: window.parent, origin: window.location.origin,
+                    data: { type: 'KOKORO_READER_RELOAD', snapshot: {
+                        ...article('Chapter', 'Chapter text ' + revision + '.'),
+                        pendingReaderSessionId: 'tab',
+                        pendingReaderReloadRevision: revision,
+                        pendingDocumentGeneration: documentGeneration,
+                    } },
+                }));
+                await flush();
+                expect(button('text-display').textContent).toContain('text ' + revision);
+            };
+            await openChapter(1, 1);
+            button('sleepTimer').value = '30';
+            button('sleepTimer').dispatchEvent(new Event('change'));
+            await openChapter(2, 1);
+            expect(button('sleepTimer').value).toBe('30');
+            await openChapter(3, 2);
+            expect(button('sleepTimer').value).toBe('off');
+            expect(audio.paused).toBe(false);
+        } finally {
+            window.history.replaceState({}, '', window.location.pathname);
+        }
+    });
+
+    describe('media keys (#204)', () => {
+        test('control playback, and repeated presses do nothing more', async () => {
+            await open(article('Story', 'Sentence one is here.', 'Sentence two is here.'));
+            const session = navigator.mediaSession;
+            expect(session.metadata.title).toBe('Story');
+            expect(session.playbackState).toBe('playing');
+            mediaKeys.play();
+            expect(audio.paused).toBe(false);
+            mediaKeys.pause();
+            mediaKeys.pause();
+            expect(audio.paused).toBe(true);
+            expect(session.playbackState).toBe('paused');
+            mediaKeys.play();
+            await flush();
+            expect(audio.paused).toBe(false);
+            mediaKeys.nexttrack();
+            await flush();
+            expect(status()).toBe('Playing sentence 2/2');
+            mediaKeys.previoustrack();
+            await flush();
+            expect(status()).toBe('Playing sentence 1/2');
+        });
+
+        test('the player works in a browser without the API', async () => {
+            Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: undefined });
+            await open(article('Story', 'Sentence one is here.'));
+            expect(audio.paused).toBe(false);
+        });
+    });
+
     describe('continuous reading', () => {
         const fromReader = data => window.dispatchEvent(new MessageEvent('message', {
             data, source: window.parent, origin: window.location.origin,
@@ -248,6 +374,37 @@ describe('overlay playback with the real audio manager', () => {
             button('playPause').click();
             await openChapter(3, 'Chapter three text.'); // chosen by the user
             expect(audio.paused).toBe(false);
+        });
+
+        test('the end-of-chapter timer does not start the next chapter (#204)', async () => {
+            await openChapter(2, 'Chapter two starts. Chapter two ends.');
+            button('sleepTimer').value = 'chapter';
+            button('sleepTimer').dispatchEvent(new Event('change'));
+            await end();
+            expect(status()).toBe('Playing sentence 2/2');
+            expect(audio.paused).toBe(false);
+            await end();
+            expect(status()).toBe('Done');
+            expect(endedMessages()).toHaveLength(1);
+        });
+
+        test('a timer that expires while a chosen chapter loads keeps it paused (#204)', async () => {
+            await openChapter(2, 'Chapter two text.');
+            const loading = openChapter(3, 'Chapter three text.');
+            button('playPause').click(); // the timer pauses the same way
+            await loading;
+            expect(status()).toBe('Playing sentence 1/1');
+            expect(audio.paused).toBe(true);
+        });
+
+        test('Close cancels the timer, and media keys then start nothing (#204)', async () => {
+            button('sleepTimer').value = '15';
+            button('sleepTimer').dispatchEvent(new Event('change'));
+            fromReader('PAUSE_KOKORO_PLAYER');
+            expect(button('sleepTimer').value).toBe('off');
+            mediaKeys.play();
+            await flush();
+            expect(audio.paused).toBe(true);
         });
 
         test('a new document plays after Close while the next chapter loaded', async () => {
