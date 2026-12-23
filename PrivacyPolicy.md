@@ -1,6 +1,6 @@
 # Privacy Policy for Kokoro TTS Sender
 
-**Last Updated:** September 26, 2026
+**Last Updated:** December 23, 2026
 
 ## Introduction
 
@@ -16,6 +16,8 @@ Speech generation works by sending the text you select (or article content extra
 
 - **Text processing:** Selected or extracted text is sent only to your configured Kokoro-FastAPI endpoint to generate audio.
 - **Settings:** Preferences (API URL, voice selection, playback options, normalization toggles, theme, etc.) are stored primarily in the browser’s **`storage.sync`** API (with some values also mirrored in `storage.local`). When browser sync is enabled for your account, the browser provider (e.g. Chrome/Firefox) may synchronize those settings across your signed-in devices according to that provider’s policies. The extension author does not operate a separate settings sync service.
+- **Reading list:** If you add an article to the reading list, its text, title and web address are stored in this browser (**`storage.local`**, which is not synchronized) until you remove it, or until it is finished and a full list needs the space. Your position in the article is deleted with it.
+- **Document reader:** Reading positions and bookmarks for documents that you open, with the document's name, are also stored in `storage.local`.
 
 ## Third-party sharing
 

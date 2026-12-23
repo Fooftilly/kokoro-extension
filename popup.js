@@ -2382,6 +2382,28 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // --- Reading list (#201) ---
+    async function saveCurrentArticle(queue) {
+        setVoiceNote('readLaterStatus', 'Reading the page...');
+        try {
+            const result = await browser.runtime.sendMessage({ action: 'SAVE_ARTICLE', queue });
+            setVoiceNote('readLaterStatus',
+                result?.message || result?.error || 'The article could not be saved.', !result?.success);
+        } catch (error) {
+            setVoiceNote('readLaterStatus',
+                'The article could not be saved: ' + (error?.message || error), true);
+        }
+    }
+    document.getElementById('queueArticle')?.addEventListener('click', () => {
+        void saveCurrentArticle(true);
+    });
+    document.getElementById('saveArticle')?.addEventListener('click', () => {
+        void saveCurrentArticle(false);
+    });
+    document.getElementById('openReadingList')?.addEventListener('click', () => {
+        browser.tabs.create({ url: 'reader.html#list' });
+    });
+
     document.getElementById('pasteTextBtn')?.addEventListener('click', () => {
         browser.tabs.create({ url: 'reader.html#paste' });
     });

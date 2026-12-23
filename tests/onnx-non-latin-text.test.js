@@ -111,7 +111,7 @@ describe('text ONNX cannot read', () => {
     });
 
     /** Open `content` in the player as a chapter of the document reader. */
-    async function open(pendingTtsBackend, content) {
+    async function open(pendingTtsBackend, content, pendingAutoplay = false) {
         const add = window.addEventListener.bind(window);
         jest.spyOn(window, 'addEventListener').mockImplementation((...args) => {
             listeners.push(args);
@@ -136,7 +136,7 @@ describe('text ONNX cannot read', () => {
                 pendingText: content,
                 pendingContent: [{ type: 'text', content }],
                 pendingTitle: 'Chapter',
-                pendingAutoplay: false,
+                pendingAutoplay,
                 pendingTtsBackend,
                 pendingReaderReloadRevision: 1,
                 pendingDocumentExportAvailable: true,
@@ -190,6 +190,14 @@ describe('text ONNX cannot read', () => {
         expect(status()).toMatch(/Could not save audio: The ONNX backend reads only English/);
         expect(browser.downloads.download).not.toHaveBeenCalled();
     });
+
+    test.each([[true, [1]], [false, []]])(
+        'the reader hears that nothing can be read, with autoplay %s (#201)', async (autoplay, expected) => {
+            await open('onnx', RUSSIAN, autoplay);
+            expect(window.parent.postMessage.mock.calls.map(([message]) => message)
+                .filter((message) => message?.type === 'KOKORO_READER_PLAYBACK_FAILED')
+                .map(({ revision }) => revision)).toEqual(expected);
+        });
 
     test('an unknown English word still fails the export', async () => {
         await open('onnx', 'Hello zyxxy.');

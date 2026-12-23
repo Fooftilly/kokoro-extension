@@ -37,6 +37,27 @@
                 </div>
                 <p id="pasteNote" class="paste-note">Pasted text is not saved in the browser. It goes to your Kokoro server only if that is your selected backend.</p>
             </form>
+            <section class="paste-form" aria-labelledby="readLaterHeading">
+                <h2 id="readLaterHeading" class="read-later-heading" tabindex="-1">Reading list</h2>
+                <p id="readLaterEmpty" class="paste-note">No articles yet. Add one from the popup, or from the context menu of a web page.</p>
+                <ol id="readLaterList" class="read-later-list"></ol>
+                <div id="readLaterControls" hidden>
+                    <div class="paste-actions">
+                        <button id="readLaterPlay" type="button" class="nav-btn">Play queue</button>
+                        <button id="readLaterExport" type="button" class="nav-btn">Save list as file</button>
+                        <button id="readLaterRemoveFinished" type="button" class="nav-btn">Remove finished</button>
+                        <button id="readLaterClear" type="button" class="nav-btn">Remove all</button>
+                    </div>
+                    <p><label><input type="checkbox" id="readLaterContinue"> Go on to the next article in the queue</label></p>
+                    <p><label>If an article cannot be read
+                        <select id="readLaterOnFailure">
+                            <option value="stop">stop there</option>
+                            <option value="skip">go on to the next</option>
+                        </select></label></p>
+                    <p class="paste-note">These are copies of the text, stored only in this browser, for up to 50 articles. When the list is full, the oldest finished articles are removed. The text goes to your Kokoro server only if that is your selected backend.</p>
+                </div>
+                <p id="readLaterStatus" class="paste-note" role="status"></p>
+            </section>
             <button id="cancelDocumentPicker" type="button" class="nav-btn picker-cancel" hidden>Cancel</button>
             <div id="file-name-display" class="file-name-display">No file selected.</div>
             <div id="errorMsg" role="alert" style="color: red; margin-top: 10px; display: none;"></div>
@@ -47,7 +68,7 @@
     <div class="app-container">
         <div class="sidebar" id="sidebar">
             <div class="sidebar-header">
-                <h2>Chapters</h2>
+                <h2 id="sidebarHeading">Chapters</h2>
                 <button id="toggleSidebar" class="icon-btn" aria-label="Hide chapter sidebar" title="Hide chapters">«</button>
             </div>
             <div class="reader-file-actions">

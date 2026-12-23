@@ -14,6 +14,7 @@ Guidance for humans and coding agents working in this repository.
 | `backend-disclosure.js` | Popup / download footprint disclosure copy for the three backends (#58) |
 | `local-voice-mixing.js` | FastAPI vs MediaPipe vs ONNX voice prefs (#59): separate keys, single-voice / fixed-asset policy |
 | `site-profiles.js` | Settings per website: exact origin match, never the backend or server (#205) |
+| `read-later.js`, `read-later-panel.js` | Reading list: local copies of articles, the queue, and its panel in the reader (#201) |
 | `api-client.js` | Popup API helpers: voice-list normalization, connection/voice fetch error kinds |
 | `overlay.html` / `overlay.js` / `overlay.css` | In-page TTS player overlay |
 | `reader.html` / `reader.js` / `reader.css` | EPUB / DOCX / PDF / text reader page |

@@ -1584,11 +1584,18 @@ async function initialize({ retry = false } = {}) {
     }
     if (sentences.length === 0 && result.skippedCount > 0) {
         statusEl.textContent = ONNX_NOTHING_TO_READ;
+        if (shouldAutoplay) reportPlaybackFailure();
     } else if (nothingFromStart ||
         (sentences.length === 0 && Object.keys(result.skippedByRule || {}).length > 0)) {
         statusEl.textContent = 'Your skip settings leave nothing to read here.';
         if (continuesReading && shouldAutoplay) requestNextChapter();
     }
+}
+
+/** The reading list can go on to its next article (#201). */
+function reportPlaybackFailure() {
+    if (!Number.isSafeInteger(activeReaderRevision)) return;
+    postToHostPage({ type: 'KOKORO_READER_PLAYBACK_FAILED', revision: activeReaderRevision });
 }
 
 function requestNextChapter() {
@@ -2061,6 +2068,7 @@ async function navigate(index, forcePlay = null) {
         spinnerEl.style.display = 'none';
         if (e.name === 'AbortError') return;
         console.error("Playback error", e);
+        const wasPlaying = !isPaused;
         // Do not let Play resume the preceding sentence under the failed one's
         // highlight. Clear the stale media source and expose the recovery action.
         isPaused = true;
@@ -2072,6 +2080,7 @@ async function navigate(index, forcePlay = null) {
         statusEl.textContent = playbackErrorStatus();
         retryBtn.style.display = 'inline-flex';
         clearOriginPageHighlight();
+        if (wasPlaying) reportPlaybackFailure();
     }
 }
 
