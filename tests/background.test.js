@@ -223,6 +223,24 @@ describe('background.js logic', () => {
         }
     );
 
+    test('SHOW_PLAYER_IN_TAB injects a missing content script, for extension pages only', async () => {
+        const onMessage = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        const request = { action: 'SHOW_PLAYER_IN_TAB', tabId: 9 };
+        browser.tabs.sendMessage.mockReset();
+        browser.scripting.executeScript.mockClear();
+        await onMessage(request, { tab: { id: 3 } });
+        expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+
+        browser.tabs.sendMessage
+            .mockRejectedValueOnce(new Error('no receiver')) // SHOW_PLAYER
+            .mockRejectedValueOnce(new Error('no receiver')) // PING
+            .mockResolvedValueOnce({});
+        expect(await onMessage(request, {})).toEqual({ success: true });
+        expect(browser.scripting.executeScript).toHaveBeenCalledTimes(1);
+        expect(browser.tabs.sendMessage).toHaveBeenLastCalledWith(
+            9, { action: 'SHOW_PLAYER', mode: 'popup' });
+    });
+
     test('ONNX article action opens full local player and never sends server audio', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'onnx', apiUrl: 'http://private-server.example/v1/',
@@ -315,6 +333,32 @@ describe('background.js logic', () => {
         }));
         expect(fetch).not.toHaveBeenCalled();
         expect(browser.downloads).toBeUndefined();
+    });
+
+    test.each([
+        ['Вијести дана – РТЦГ', 'вијести_дана_ртцг.mp3'],
+        ['東京の天気', '東京の天気.mp3'],
+        ['Café résumé', 'café_résumé.mp3'],
+        ['../a\\b: "c"?', 'a_b_c.mp3'],
+        ['★ — ★', 'audio.mp3'],
+        ['', 'audio.mp3'],
+        ['語'.repeat(300), '語'.repeat(80) + '.mp3'],
+        ['𝗔'.repeat(300), '𝗔'.repeat(60) + '.mp3'],
+        ['a'.repeat(300), 'a'.repeat(80) + '.mp3'],
+    ])('download filename for title "%s" (#265)', async (title, filename) => {
+        const ua = jest.spyOn(navigator, 'userAgent', 'get')
+            .mockReturnValue('Mozilla/5.0 Chrome/120.0.0.0');
+        browser.downloads = { download: jest.fn(() => Promise.resolve(42)) };
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'fastapi', apiUrl: 'http://127.0.0.1:8880/v1/',
+            voice: 'af_sarah', mode: 'download', normalizationOptions: {},
+        });
+        const listener = browser.contextMenus.onClicked.addListener.mock.calls[0][0];
+        await listener({ menuItemId: 'send-to-kokoro', selectionText: 'Text' }, { id: 34, title });
+        expect(browser.downloads.download).toHaveBeenCalledWith(
+            expect.objectContaining({ filename }));
+        delete browser.downloads;
+        ua.mockRestore();
     });
 
     test('FastAPI download uses data URL on Chromium (blob: rejected in SW)', async () => {
@@ -440,7 +484,7 @@ describe('background.js logic', () => {
             payload: { input: 'Private text' },
         }, {});
         expect(result).toMatchObject({
-            success: false, kind: 'local-backend-not-installed', backend: 'mediapipe',
+            success: false, kind: 'local-backend-selected', backend: 'mediapipe',
         });
         expect(fetch.mock.calls.some(([url]) => String(url).includes('/audio/speech'))).toBe(false);
     });

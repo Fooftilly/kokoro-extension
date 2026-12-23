@@ -1,0 +1,203 @@
+/**
+ * @jest-environment jsdom
+ */
+// Uses the packaged libraries rather than mocks, so rule-order bugs between
+// compromise, the normalization rules and transliteration are visible.
+import nlp from 'compromise';
+import createDOMPurify from 'dompurify';
+import { processContent } from '../text-processor.js';
+
+describe('text normalization regressions', () => {
+    const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+    const saved = {};
+
+    beforeAll(() => {
+        for (const key of ['nlp', 'DOMPurify', 'transliterate']) saved[key] = window[key];
+        window.nlp = nlp;
+        window.DOMPurify = createDOMPurify(window);
+        require('../transliteration-lite.js');
+    });
+
+    afterAll(() => {
+        for (const [key, value] of Object.entries(saved)) window[key] = value;
+    });
+
+    const sentencesOf = (content) =>
+        processContent([{ type: 'text', content }], segmenter).sentences;
+    const speak = (content) => sentencesOf(content).map((s) => s.text).join(' ');
+
+    describe('non-Latin sentences (#250)', () => {
+        test.each([
+            ['Cyrillic', 'Привет, мир. Это тест.', /^Privet, mir\. Eto test\.$/],
+            ['Greek', 'Καλημέρα κόσμε.', /^Kalimera kosme\.$/],
+            ['Japanese', '日本語の文章です。これはテストです。', /^日本語の文章です。 ?これはテストです。$/],
+            ['Hindi', 'यह एक परीक्षण है।', /^यह एक परीक्षण है।$/],
+        ])('keeps %s text', (_name, input, expected) => {
+            expect(speak(input)).toMatch(expected);
+        });
+
+        test('keeps every sentence of a mixed paragraph in order', () => {
+            expect(speak('Hello there. Привет, мир. Goodbye now.'))
+                .toBe('Hello there. Privet, mir. Goodbye now.');
+        });
+
+        test('displays the same text that it speaks after merging', () => {
+            const [sentence, ...rest] = sentencesOf('Hello there. Привет! ok then we go.');
+            expect(rest).toHaveLength(0);
+            expect(sentence.html).toBe('Hello there. Привет! ok then we go.');
+            expect(sentence.sourceText).toBe('Hello there. Привет! ok then we go.');
+        });
+
+        test('displays a merged sentence in full across a dropped punctuation-only segment', () => {
+            const [sentence] = sentencesOf('Hello there! *** ! ok then we go.');
+            expect(sentence.html).toBe('Hello there! *** ! ok then we go.');
+        });
+
+        test('does not merge a paragraph of unspaced script into one sentence', () => {
+            const one = '今日はとても天気が良いので公園まで歩いて行きました。';
+            expect(sentencesOf(one.repeat(6))).toHaveLength(6);
+        });
+
+        test('still drops punctuation-only text', () => {
+            expect(sentencesOf('* * *')).toHaveLength(0);
+            expect(sentencesOf('…!?')).toHaveLength(0);
+        });
+    });
+
+    describe('abbreviations (#251)', () => {
+        test.each([
+            'They flew to Sri Lanka.',
+            'The JRE is required.',
+            'I use VSCode daily.',
+            'I use VS Code daily.',
+            'Vsync is on.',
+            'He sat.',
+            'The couple will wed.',
+            'The Earth orbits the Sun.',
+        ])('leaves "%s" unchanged', (input) => {
+            expect(speak(input)).toBe(input);
+        });
+
+        test('keeps the sentence break after a lowercase "sun."', () => {
+            expect(speak('We sat in the sun. Then we left.')).toBe('We sat in the sun. Then we left.');
+        });
+
+        test('does not turn plural TVs into "versus"', () => {
+            expect(speak('Old TVs are heavy.')).toBe('Old T Vs are heavy.');
+        });
+
+        test.each([
+            ['Mr. Smith vs. Jones.', /Smith versus Jones/],
+            ['Cats vs dogs.', /Cats versus dogs/],
+            ['John Smith Jr. arrived.', /Smith Junior arrived/],
+            ['John Smith Sr. arrived.', /Smith Senior arrived/],
+            ['Plan for Mon. and Tue.', /Monday and Tuesday/],
+            ['Closed Sat., Jan 3', /Saturday, January third/],
+            ['The Fri. deadline moved.', /The Friday deadline/],
+            ['The Tues. and Thurs. classes.', /The Tuesday and Thursday classes/],
+            ['Team A Vs. Team B tonight.', /Team A versus Team B/],
+            ['Plan A Vs Plan B compared.', /Plan A versus Plan B/],
+        ])('still expands "%s"', (input, expected) => {
+            expect(speak(input)).toMatch(expected);
+        });
+    });
+
+    describe('hash cleanup (#252)', () => {
+        test.each([
+            ['Fixed in issue #123 last week.', 'Fixed in issue number 123 last week.'],
+            ['He ranked #10 in the world.', 'He ranked number 10 in the world.'],
+            ['C#-based tools.', 'C#-based tools.'],
+            ['A claim.#fn1', 'A claim.'],
+        ])('"%s" becomes "%s"', (input, expected) => {
+            expect(speak(input)).toBe(expected);
+        });
+    });
+
+    describe('number suffixes (#253)', () => {
+        test.each([
+            'The test ran for 30 s.',
+            'Wait 20 s before retrying.',
+            'Rated 1 in 10 people.',
+            'We have 5 in total.',
+            'Only 2 in stock.',
+        ])('leaves "%s" unchanged', (input) => {
+            expect(speak(input)).toBe(input);
+        });
+
+        test('does not take "2-in-1" for inches', () => {
+            expect(speak('A 2-in-1 laptop.')).toBe('A 2 in 1 laptop.');
+        });
+
+        test.each([
+            ['Music of the 1930s.', 'Music of the 19 thirties.'],
+            ["Music of the '80s.", 'Music of the eighties.'],
+            ['Music of the ’80s.', 'Music of the eighties.'],
+            ['It is 12 in. long.', 'It is 12 inches long.'],
+            ['It measures 12 in, roughly.', 'It measures 12 inches, roughly.'],
+            ['Size 5 in x 7 in', 'Size 5 inches by 7 inches'],
+            ['A 27in monitor.', 'A 27 inches monitor.'],
+            ['It is 12in. long.', 'It is 12 inches long.'],
+            ['A 24in. x 36in. print.', 'A 24 inches by 36 inches print.'],
+            ['A 12-in pipe.', 'A 12 inches pipe.'],
+            ['A 27IN screen.', 'A 27 inches screen.'],
+            ['A 24inx36in poster.', 'A 24 inches by 36 inches poster.'],
+            ['A 24x36in poster.', 'A 24 by 36 inches poster.'],
+            ['Fits 10in-12in tablets.', 'Fits 10 inches to 12 inches tablets.'],
+            ['Sizes 10in–12in fit.', 'Sizes 10 inches to 12 inches fit.'],
+            ['Sizes 10in - 12in fit.', 'Sizes 10 inches to 12 inches fit.'],
+            ['A 5in by 7in card.', 'A 5 inches by 7 inches card.'],
+            ['He said "it is 12 in" today.', 'He said "it is 12 inches" today.'],
+            ['The 6 in/15 cm pipe.', 'The 6 inches/15 centimeters pipe.'],
+            ['The pipe is 12 in…', 'The pipe is 12 inches…'],
+        ])('still expands "%s"', (input, expected) => {
+            expect(speak(input)).toBe(expected);
+        });
+    });
+
+    test('a dictionary word after "in" keeps it a preposition', () => {
+        require('../pronunciation-dictionary.js');
+        window.kokoroCustomPronunciations = {
+            version: 1, rules: [{ match: 'stock', replacement: 'stawk', enabled: true }],
+        };
+        try {
+            expect(speak('Only 2 in stock.')).toBe('Only 2 in stawk.');
+        } finally {
+            delete window.kokoroCustomPronunciations;
+        }
+    });
+
+    describe('numeric dates (#254)', () => {
+        test.each([
+            ['Due 12-25-2023 at noon.', 'Due the twenty fifth of December, 2023 at noon.'],
+            ['Due 12/25/2023 at noon.', 'Due the twenty fifth of December, 2023 at noon.'],
+            ['Born 07-04-1990', 'Born the fourth of July, 1990'],
+            ['Due 25.12.2023 at noon.', 'Due the twenty fifth of December, 2023 at noon.'],
+            ['From 1990-2000 it grew.', 'From 1990 to 2 thousand it grew.'],
+            ['Open 12/25-12/31/2023.', 'Open December twenty fifth to the thirty first of December, 2023.'],
+            ['Open 1/5-1/10/2024.', 'Open January fifth to the tenth of January, 2024.'],
+            ['Open 12/25 - 12/31/2023.', 'Open December twenty fifth to the thirty first of December, 2023.'],
+            ['Open 24.12-31.12.2023.', 'Open 24.12 to the thirty first of December, 2023.'],
+        ])('"%s" becomes "%s"', (input, expected) => {
+            expect(speak(input)).toBe(expected);
+        });
+    });
+
+    test.each([
+        ['Живот', 'Život'],
+        ['Чаша', 'Čaša'],
+        ['Ђурђевак', 'Đurđevak'],
+        ['Џип', 'Džip'],
+        ['Ауто-пут', 'Auto-put'],
+        ['Шест-седам', 'Šest-sedam'],
+    ])('speaks %s the same as %s (#255)', (cyrillic, latin) => {
+        expect(speak(`Hello ${cyrillic} here.`)).toBe(speak(`Hello ${latin} here.`));
+    });
+
+    test.each([
+        ['This is a state-of-the-art design.', 'This is a state of the art design.'],
+        ['We met one-to-one.', 'We met one to one.'],
+        ['My brother-in-law is well-known.', 'My brother in law is well known.'],
+    ])('replaces every hyphen in "%s" (#273)', (input, expected) => {
+        expect(speak(input)).toBe(expected);
+    });
+});

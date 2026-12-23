@@ -162,6 +162,39 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(saved.apiUrl).toContain('192.168.1.10');
     });
 
+    test.each([
+        ['http://192.168.1.5', 'autoScroll'],
+        ['http://127.0.0.1:88', 'defaultSpeed'],
+    ])('autosave keeps the stored API URL while %s is being typed (#263)', async (draft, control) => {
+        browser.permissions.contains.mockResolvedValue(false);
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.storage.sync.set.mockClear();
+        const input = document.getElementById('apiUrl');
+        input.value = draft;
+        document.getElementById(control).dispatchEvent(new Event('change'));
+        await flushAsync();
+
+        expect(browser.storage.sync.set).toHaveBeenCalledTimes(1);
+        expect(browser.storage.sync.set.mock.calls[0][0]).not.toHaveProperty('apiUrl');
+        expect(browser.storage.sync.set.mock.calls[0][0]).toHaveProperty(control);
+        expect(input.value).toBe(draft);
+        expect(document.getElementById('status').textContent).toBe('Settings saved.');
+    });
+
+    test('Retry commits the API URL it checks (#263)', async () => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.storage.sync.set.mockClear();
+        document.getElementById('apiUrl').value = 'http://192.168.1.10:8880/v1/';
+        document.getElementById('retryApi').click();
+        await flushAsync();
+        expect(browser.permissions.request).toHaveBeenCalled();
+        expect(browser.storage.sync.set).toHaveBeenCalledWith({
+            apiUrl: 'http://192.168.1.10:8880/v1/',
+        });
+    });
+
     test('invalid saved backend displays a controlled save error without reverting to FastAPI', async () => {
         browser.storage.sync.get.mockImplementation(async defaults => ({
             ...defaults, ttsBackend: 'missing-local-engine',
@@ -528,6 +561,79 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(order.indexOf('request')).toBeLessThan(order.indexOf('storage'));
         expect(document.getElementById('apiStatus').textContent).toMatch(/permission/i);
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['https://localhost:8443/v1/', ['https://localhost:8443/*']],
+        ['https://127.0.0.1:8443/v1/', ['https://127.0.0.1:8443/*']],
+        ['http://localhost:8880/v1/', null],
+        ['http://127.0.0.1:8880/v1/', null],
+    ])('Save of %s requests only origins the manifest does not grant (#266)', async (url, origins) => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.permissions.request.mockClear();
+        document.getElementById('apiUrl').value = url;
+        document.getElementById('saveApiUrl').click();
+        await flushAsync();
+        if (origins) expect(browser.permissions.request).toHaveBeenCalledWith({ origins });
+        else expect(browser.permissions.request).not.toHaveBeenCalled();
+    });
+
+    // Firefox accepts a match pattern with a port, but it never matches.
+    test.each([
+        ['https://localhost:8443/v1/', 'https://localhost/*'],
+        ['http://192.168.1.5:8880/v1/', 'http://192.168.1.5/*'],
+        ['https://[::1]:8443/v1/', 'https://[::1]/*'],
+    ])('Save of %s in Firefox requests a pattern without the port (#266)', async (url, origin) => {
+        browser.runtime.getURL = jest.fn(() => 'moz-extension://test/');
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        browser.permissions.request.mockClear();
+        browser.permissions.contains.mockClear();
+        document.getElementById('apiUrl').value = url;
+        document.getElementById('saveApiUrl').click();
+        await flushAsync();
+        expect(browser.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
+        for (const [asked] of browser.permissions.contains.mock.calls) {
+            expect(asked).toEqual({ origins: [origin] });
+        }
+    });
+
+    /** Open the popup with `stored`, type `typed` without saving, select FastAPI. */
+    async function switchToFastApiWithTypedUrl(stored, typed) {
+        global.fetch = jest.fn(async (url) => ({
+            ok: true, status: 200,
+            json: async () => (String(url).includes('voices')
+                ? { voices: ['af_alloy'] } : { status: 'healthy' }),
+        }));
+        browser.storage.sync.get.mockImplementation(async defaults => ({
+            ...defaults, ttsBackend: 'fastapi', apiUrl: stored,
+        }));
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        global.fetch.mockClear();
+        document.getElementById('apiUrl').value = typed;
+        const radio = document.querySelector('input[name="ttsBackend"][value="fastapi"]');
+        radio.checked = true;
+        radio.dispatchEvent(new Event('change', { bubbles: true }));
+        await flushAsync();
+        return global.fetch.mock.calls.map(([url]) => String(url));
+    }
+
+    test('switching to FastAPI with a slashless URL loads its voices (#275)', async () => {
+        const requests = await switchToFastApiWithTypedUrl(
+            'http://localhost:8880/v1/', 'http://localhost:8880/v1');
+        expect(requests).toContain('http://localhost:8880/v1/audio/voices');
+        expect(document.getElementById('apiStatus').textContent).toMatch(/Connected/i);
+    });
+
+    test('switching to FastAPI does not report an unsaved URL as connected (#263)', async () => {
+        const typed = 'http://127.0.0.1:8881/v1/';
+        const requests = await switchToFastApiWithTypedUrl('http://127.0.0.1:8880/v1/', typed);
+        expect(requests.filter(url => url.includes('8881'))).toEqual([]);
+        expect(document.getElementById('apiUrl').value).toBe(typed);
+        expect(document.getElementById('apiStatus').textContent).not.toMatch(/Connected/i);
+        expect(document.getElementById('retryApi').style.display).not.toBe('none');
     });
 
     test('rejected permissions.request maps to permission (not network)', async () => {
