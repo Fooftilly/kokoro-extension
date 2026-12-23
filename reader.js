@@ -4,7 +4,7 @@ import {
     decodeTextDocument,
     parseTextDocument,
 } from './document-formats.js';
-import { isNoteMark, skipRoleForElement } from './skip-rules.js';
+import { isNoteMark, isOnlyLinks, skipRoleForElement } from './skip-rules.js';
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
 import {
     DOCUMENT_EXPORT_LIMITS,
@@ -1779,13 +1779,16 @@ function appendMergedTextBlocks(mergedBlocks, blocks) {
             const last = mergedBlocks[mergedBlocks.length - 1];
             const lastText = last.content.trim();
             const currText = b.content.trim();
-            if (lastText && currText) {
+            // A skip rule may leave out only one of them (#203). This must not depend
+            // on the settings, or a change would move saved positions.
+            const separate = (last.role || null) !== (b.role || null) ||
+                isOnlyLinks(lastText) || isOnlyLinks(currText);
+            if (lastText && currText && !separate) {
                 const endsInNoPunct = !/[.!?!"”']$/.test(lastText);
                 const startsLower = /^[a-z]/.test(currText);
                 if (endsInNoPunct || startsLower) {
                     last.content += ' ' + b.content;
                     last.html += ' ' + b.html;
-                    if (last.role !== b.role) delete last.role; // Mixed text is read.
                     separators++;
                     if (b.ids && b.ids.length > 0) {
                         last.ids = [...new Set([...(last.ids || []), ...b.ids])];
