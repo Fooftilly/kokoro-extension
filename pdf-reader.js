@@ -568,6 +568,8 @@ function orderPdfTextItems(rows) {
 /** Text ending in a space or any hyphen continues without an added space. */
 const LINE_BREAKABLE_END = /[\s\u00ad\u2010\u2011-]$/;
 const STARTS_LOWERCASE = /^\p{Ll}/u;
+/** A lettered or Roman-numbered clause, such as "b)" or "iv.". */
+const LIST_LABEL = /^(?:[a-z]|[ivx]{2,5})[.)]\s/;
 /** Largest gap joined when a page does not show its own line pitch. */
 const DEFAULT_LINE_JOIN_GAP = 16;
 /** Largest line pitch relative to the font size: just above double spacing. */
@@ -699,7 +701,7 @@ function groupPdfParagraphs(orderedItems) {
         const limit = STARTS_LOWERCASE.test(line.text)
             ? line.fontSize * WIDEST_LINE_SPACING : limits.get(size) || 0;
         const joins = gap < DEFAULT_LINE_JOIN_GAP ||
-            (size === Math.round(prev.fontSize) && gap < limit &&
+            (size === Math.round(prev.fontSize) && gap < limit && !LIST_LABEL.test(line.text) &&
                 looksWrapped(prev, line, gap, typicalWidth));
         if (joins) paragraphs.push(joinPdfLines(paragraphs.pop(), line.text));
         else paragraphs.push(line.text);

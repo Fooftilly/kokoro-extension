@@ -682,6 +682,12 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
             ])).toEqual(['Body one two three four.', 'Quoted one two three four.']);
         });
 
+        test('keeps lettered clauses apart (#281)', () => {
+            const clauses = [['a. The tenant pays.', 700], ['b. The landlord repairs.', 680],
+                ['iii) Both sign.', 660]];
+            expect(lines(clauses)).toEqual(clauses.map(([text]) => text));
+        });
+
         test('keeps a large title apart from the line below it (#281)', () => {
             expect(lines([
                 ['Annual Report', 700, 60, 350], ['Prepared by the committee', 670, 12, 140],
@@ -705,6 +711,7 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
             ['a soft hyphen', 'The infor\u00ad', 'mation was useful.', 'The information was useful.'],
             ['a soft hyphen between digits', 'See pages 10\u00ad', '12 for more.', 'See pages 10-12 for more.'],
             ['U+2010', 'The infor\u2010', 'mation was useful.', 'The information was useful.'],
+            ['U+2010 before a short ending', 'It has no informa\u2010', 'tion. None.', 'It has no information. None.'],
             ['U+2010 before a capital', 'The Anglo\u2010', 'Saxon era.', 'The Anglo\u2010Saxon era.'],
             ['U+2011', 'A well\u2011', 'known fact.', 'A well\u2011known fact.'],
             ['an ASCII hyphen', 'A well-', 'known fact.', 'A well-known fact.'],
