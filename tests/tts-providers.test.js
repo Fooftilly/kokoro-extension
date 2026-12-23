@@ -77,11 +77,15 @@ describe('three-way provider selection (#54)', () => {
         expect(mediapipe.outputFormats).toEqual(['wav']);
     });
 
-    test('not-yet-implemented local selection reports failure without a remote fallback', () => {
+    test('a selected local engine refuses the server request without a remote fallback', () => {
         expect(unavailableResponse(ONNX)).toEqual(expect.objectContaining({
-            success: false, kind: 'local-backend-not-installed', backend: ONNX,
+            success: false, kind: 'local-backend-selected', backend: ONNX,
         }));
         expect(unavailableResponse(MEDIAPIPE).error).toMatch(/No text was sent to a server/);
+        for (const backend of [ONNX, MEDIAPIPE]) {
+            expect(unavailableResponse(backend).error).toMatch(/is now selected.*Reload/);
+            expect(unavailableResponse(backend).error).not.toMatch(/installed/);
+        }
         expect(() => unavailableResponse(FASTAPI)).toThrow();
     });
 });

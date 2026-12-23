@@ -49,11 +49,12 @@ document.querySelectorAll('[role="tab"]').forEach((tab) => {
 });
 
 // Save/Load Logic
-// Helper to check if URL is localhost
+// Loopback URLs covered by the default host permissions, which are http: only.
 const isLocalhost = (url) => {
     try {
         const u = new URL(url);
-        return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+        return u.protocol === 'http:' &&
+            (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
     } catch {
         return false;
     }
@@ -248,7 +249,11 @@ function hostPermissionOriginInfo(apiUrl) {
         return { origin: null, invalidUrl: false };
     }
     try {
-        return { origin: `${new URL(apiUrl).origin}/*`, invalidUrl: false };
+        const { origin, protocol, hostname } = new URL(apiUrl);
+        // Firefox accepts a match pattern with a port, but it never matches.
+        const isFirefox = browser.runtime.getURL('/').startsWith('moz-extension:');
+        const base = isFirefox ? `${protocol}//${hostname}` : origin;
+        return { origin: `${base}/*`, invalidUrl: false };
     } catch {
         return { origin: null, invalidUrl: true };
     }
@@ -1669,7 +1674,10 @@ document.addEventListener('DOMContentLoaded', () => {
             localActiveSetupIssue = null;
             localSetupHealthVersion++;
             syncVoiceUiForBackend('fastapi');
-            await refreshBackendStatus(document.getElementById('apiUrl').value);
+            // The refresh drops results whose URL no longer matches the field.
+            const apiUrlInput = document.getElementById('apiUrl');
+            apiUrlInput.value = normalizeApiUrl(apiUrlInput.value);
+            await refreshBackendStatus(apiUrlInput.value);
             return;
         }
         // Cancel any in-flight remote status/voice fetch when switching to local.

@@ -79,6 +79,7 @@ function installDefaultPopupGlobals({
             request: jest.fn(async () => true),
         },
         runtime: {
+            getURL: jest.fn((path) => 'chrome-extension://test' + path),
             getManifest: jest.fn(() => ({ version: manifestVersion })),
             sendMessage: jest.fn(async () => ({ success: true })),
         },
