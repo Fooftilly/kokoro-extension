@@ -13,13 +13,7 @@ import {
     blocksSpeakableCharCount,
 } from './document-export-limits.js';
 
-export {
-    DOCUMENT_EXPORT_LIMITS,
-    assertDocumentCollectionBudget,
-    escapePlainTextAsHtml,
-    toTextOnlyExportBlocks,
-    blocksSpeakableCharCount,
-} from './document-export-limits.js';
+export { assertDocumentCollectionBudget } from './document-export-limits.js';
 
 export const EXPORT_SCOPE = Object.freeze({
     SENTENCE: 'sentence',
