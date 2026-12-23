@@ -3,7 +3,7 @@
  * an unused dependency to a temporary copy of the sources, and expects both, and
  * nothing for a page script, to be reported on top of the current findings.
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,14 +24,8 @@ function findings() {
 }
 
 try {
-    // Files that are not committed yet count too, for a run before the commit.
-    const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-        { cwd: root, encoding: 'utf8' })
-        .split('\0').filter((file) => file && fs.existsSync(path.join(root, file)));
-    for (const file of files) {
-        fs.mkdirSync(path.dirname(path.join(copy, file)), { recursive: true });
-        fs.copyFileSync(path.join(root, file), path.join(copy, file));
-    }
+    const skipped = new Set(['.env', '.git', 'dist', 'node_modules'].map((name) => path.join(root, name)));
+    fs.cpSync(root, copy, { recursive: true, filter: (source) => !skipped.has(source) });
     fs.symlinkSync(path.join(root, 'node_modules'), path.join(copy, 'node_modules'), 'junction');
     const before = findings();
 
