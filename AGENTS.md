@@ -18,6 +18,7 @@ Guidance for humans and coding agents working in this repository.
 | `reader.html` / `reader.js` / `reader.css` | EPUB / DOCX / PDF / text reader page |
 | `pdf-reader.js` | Local text PDF extraction via packaged PDF.js + CMaps (#198) |
 | `text-processor.js` | Text normalization / pronunciation prep before TTS |
+| `pronunciation-dictionary.js` | User pronunciation rules: validate, apply, import/export (#200) |
 | `audio-manager.js` | Playback / streaming audio handling |
 | `audio-export.js` | Scoped audio export (#197): sentence/chapter/article, WAV merge, no MP3 concat |
 | `dom-utils.js`, `theme-init.js`, `transliteration-lite.js` | Shared helpers |
