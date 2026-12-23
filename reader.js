@@ -358,6 +358,17 @@ async function flushProgressSave(write, record) {
     }
 }
 
+/** The heading that holds the saved block, not the first one in its file. */
+function resumeHeading(target, blocks) {
+    return resolveBookmarkHeadingForBlock({
+        flatToc,
+        blocks,
+        blockIndex: target.blockIndex,
+        fallbackItem: findTocOccurrence(
+            flatToc, target.chapterHref, target.chapterOccurrence),
+    });
+}
+
 /**
  * Offer Resume when the saved position still exists in this chapter. Otherwise
  * keep the record, which may match again under the other heading-scan setting.
@@ -375,7 +386,9 @@ function offerSavedPosition(record, blocks, firstHref) {
         return false;
     }
     if (!shouldOfferResumeChoice(target, firstHref)) return false;
-    showResumeBanner(target);
+    showResumeBanner({
+        ...target, label: resumeHeading(target, blocks)?.label || target.label,
+    });
     return true;
 }
 
@@ -2008,14 +2021,7 @@ clearBookmarksButton?.addEventListener('click', () => {
 resumeReadingButton?.addEventListener('click', () => {
     const target = pendingResumeTarget;
     if (!target || !Number.isInteger(target.blockIndex)) return;
-    // Select the heading that holds the saved block, not the first in its file.
-    const item = resolveBookmarkHeadingForBlock({
-        flatToc,
-        blocks: currentChapterCanonicalBlocks,
-        blockIndex: target.blockIndex,
-        fallbackItem: findTocOccurrence(
-            flatToc, target.chapterHref, target.chapterOccurrence),
-    });
+    const item = resumeHeading(target, currentChapterCanonicalBlocks);
     hideResumeBanner();
     if (!item) return;
     // Explicit Resume never autoplays — user presses Play in the overlay.

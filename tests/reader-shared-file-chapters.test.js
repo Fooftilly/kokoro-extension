@@ -155,6 +155,8 @@ describe('chapters that share one EPUB file', () => {
 
         await openBook({ toc: fileToc, scan: second });
         expect(banner().hidden).toBe(false);
+        expect(document.getElementById('resumeBannerText').textContent)
+            .toContain(second ? '"Two" (block 4)' : '"Whole file" (block 4)');
         document.getElementById('resumeReading').click();
         for (let i = 0; i < 50 && snapshots.length < 2; i++) await wait(10);
         expect(snapshots.at(-1).pendingStartIndex).toBe(3);
