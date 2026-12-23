@@ -220,6 +220,9 @@ button {
     margin-bottom: 5px;
 }
 
+.footer-buttons { display: flex; gap: 8px; margin-bottom: 4px; }
+.footer-buttons .primary-btn { flex: 1; margin: 0; }
+
 button:hover {
     background: #0056b3;
 }
@@ -938,6 +941,3 @@ button:hover {
     width: 100%;
     box-sizing: border-box;
 }
-
-.footer-buttons { display: flex; gap: 8px; margin-bottom: 4px; }
-.footer-buttons .primary-btn { flex: 1; margin: 0; }
