@@ -83,7 +83,8 @@ function headingLevel(block) {
     return /^h[1-6]$/.test(block.type) ? Number(block.type[1]) : 0;
 }
 
-function isOnlyLinks(text) {
+/** Text that is nothing but web addresses. */
+export function isOnlyLinks(text) {
     return text.split(/\s+/).every((word) => WEB_ADDRESS.test(word));
 }
 

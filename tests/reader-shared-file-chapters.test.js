@@ -135,6 +135,17 @@ describe('chapters that share one EPUB file', () => {
     const anchorToc = ['One', 'Two', 'Three'].map((label, i) => (
         { href: 'book.xhtml#s' + (i + 1), label }));
 
+    test('text that a skip rule could leave out is not joined to its neighbours (#203)', async () => {
+        body = '<p>An ordinary sentence.</p><p>https://example.com/page</p><p>and it goes on</p>' +
+            '<p>in here.</p><aside epub:type="footnote"><p>a note</p></aside>';
+        await openBook({ toc: fileToc });
+        expect(snapshots[0].pendingContent.map(({ content, role }) => [content, role || null]))
+            .toEqual([
+                ['An ordinary sentence.', null], ['https://example.com/page', null],
+                ['and it goes on in here.', null], ['a note', 'footnote'],
+            ]);
+    });
+
     test.each([
         ['normal', false, 7], ['continuous', true, 5],
     ])('%s mode publishes where the next chapters start (#267)', async (_, continuous, blocks) => {
