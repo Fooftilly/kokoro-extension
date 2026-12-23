@@ -115,19 +115,24 @@ const LATIN_ONLY = /[a-zA-Z0-9]/;
 /**
  * @param {object[]} blocks
  * @param {{ segment: Function }} segmenter
- * @param {{ latinOnly?: boolean, skipRules?: object }} [options]
+ * @param {{ latinOnly?: boolean, skipRules?: object, skipPlan?: object,
+ *   skipOffset?: number }} [options]
  *   latinOnly: leave out sentences without Latin letters or digits, for a
- *   backend that cannot speak them. skipRules: what to show but not read (#203)
+ *   backend that cannot speak them. skipRules: what to show but not read (#203).
+ *   skipPlan, skipOffset: findSkippedBlocks() of the chapter that these blocks
+ *   are a part of, and their place in it
  * @returns {{ sentences: object[], renderData: object[], skippedCount: number,
  *   skippedByRule: Object<string, number> }}
  */
-export function processContent(blocks, segmenter, { latinOnly = false, skipRules = {} } = {}) {
+export function processContent(blocks, segmenter, {
+    latinOnly = false, skipRules = {}, skipPlan = null, skipOffset = 0,
+} = {}) {
     const readable = latinOnly ? LATIN_ONLY : ANY_SCRIPT;
     let skippedCount = 0; // sentences left out only because of latinOnly
     const sentences = [];
     const renderData = [];
     let globalIndex = 0;
-    const { skipped, hasReferences } = findSkippedBlocks(blocks, skipRules);
+    const { skipped, hasReferences } = skipPlan || findSkippedBlocks(blocks, skipRules);
     const skippedByRule = {};
     const countSkipped = (rule, count = 1) => {
         if (count > 0) skippedByRule[rule] = (skippedByRule[rule] || 0) + count;
@@ -155,8 +160,9 @@ export function processContent(blocks, segmenter, { latinOnly = false, skipRules
             const plainText = tempDiv.textContent.replace(/[\n\r]/g, ' ');
             if (!plainText.trim()) return;
 
-            if (skipped.has(blockIndex)) {
-                countSkipped(skipped.get(blockIndex), /^h[1-6]$/.test(block.type) ? 0 : 1);
+            const skippedBy = skipped.get(blockIndex + skipOffset);
+            if (skippedBy) {
+                countSkipped(skippedBy, /^h[1-6]$/.test(block.type) ? 0 : 1);
                 renderData.push(renderBlockFor(block, { skipped: true, html }));
                 return;
             }

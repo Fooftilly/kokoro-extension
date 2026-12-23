@@ -2,9 +2,12 @@
  * @jest-environment jsdom
  */
 import { processContent } from '../text-processor.js';
-import { SKIP_RULES, normalizeSkipRules, skipRoleForElement } from '../skip-rules.js';
+import {
+    SKIP_RULES, findSkippedBlocks, normalizeSkipRules, skipRoleForElement,
+} from '../skip-rules.js';
 import { parseTextDocument } from '../document-formats.js';
 import { blocksFromPdfTextContent } from '../pdf-reader.js';
+import { flattenDocumentExportSentences } from '../audio-export.js';
 import { toTextOnlyExportBlocks } from '../document-export-limits.js';
 
 const ALL = Object.fromEntries(SKIP_RULES.map((rule) => [rule, true]));
@@ -95,6 +98,18 @@ describe('skip rules (#203)', () => {
         // Skipped text is still drawn, in its place.
         expect(result.renderData.map((block) => block.skipped === true))
             .toEqual([false, false, true, true, true, true, false, false]);
+    });
+
+    test('whole-document export skips the same passages, although it goes block by block', () => {
+        const blocks = [text('Many agree (Smith, 2020).'), text('https://example.com/a'),
+            { type: 'h2', content: 'References' }, text('Smith, J. (2020). A book.')];
+        const exported = flattenDocumentExportSentences({
+            chapters: [{ href: 'a', blocks }, { href: 'b', blocks: [text('The next chapter.')] }],
+            segmenter,
+            planChapter: (chapter) => findSkippedBlocks(chapter, ALL),
+            processContent: (part, seg, plan) => processContent(part, seg, { skipRules: ALL, ...plan }),
+        });
+        expect(exported.map((sentence) => sentence.text)).toEqual(['Many agree.', 'The next chapter.']);
     });
 
     test('a heading that only mentions references is read', () => {

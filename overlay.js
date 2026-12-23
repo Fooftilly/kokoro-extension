@@ -1,5 +1,5 @@
 import { processContent } from './text-processor.js';
-import { normalizeSkipRules } from './skip-rules.js';
+import { findSkippedBlocks, normalizeSkipRules } from './skip-rules.js';
 import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
     EXPORT_LIMITS,
@@ -771,10 +771,11 @@ const ONNX_NOTHING_TO_READ =
     'Choose another backend in the popup.';
 
 /** ONNX is English-only: one sentence in another script would stop it. */
-function processContentForBackend(blocks, segmenter, settingsSnapshot) {
+function processContentForBackend(blocks, segmenter, settingsSnapshot, chapterPlan = {}) {
     return resolveExportBackend(settingsSnapshot) === 'onnx'
-        ? processContent(blocks, segmenter, { latinOnly: true, skipRules: activeSkipRules() })
-        : processContent(blocks, segmenter, { skipRules: activeSkipRules() });
+        ? processContent(blocks, segmenter,
+            { latinOnly: true, skipRules: activeSkipRules(), ...chapterPlan })
+        : processContent(blocks, segmenter, { skipRules: activeSkipRules(), ...chapterPlan });
 }
 
 /** What the popup says to skip, and whether this document is read in full anyway. */
@@ -833,9 +834,10 @@ function documentExportSentences(chapters, settingsSnapshot) {
     try {
         const exported = flattenDocumentExportSentences({
             chapters,
-            processContent: (blocks, segmenter) => {
+            planChapter: blocks => findSkippedBlocks(blocks, activeSkipRules()),
+            processContent: (blocks, segmenter, chapterPlan) => {
                 const result = processContentForBackend(
-                    blocks, segmenter, settingsSnapshot);
+                    blocks, segmenter, settingsSnapshot, chapterPlan);
                 skippedCount += result.skippedCount || 0;
                 readableCount += result.sentences.length;
                 return result;
