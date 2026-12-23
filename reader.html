@@ -26,6 +26,17 @@
                     Scan EPUB headings instead of the publisher's chapter list
                 </label>
             </div>
+            <form id="pasteForm" class="paste-form">
+                <label for="pasteText">Or paste text</label>
+                <textarea id="pasteText" rows="5" autocomplete="off" aria-describedby="pasteCount pasteNote"></textarea>
+                <div id="pasteCount" class="paste-note"></div>
+                <div class="paste-actions">
+                    <button type="submit" class="nav-btn">Start reading</button>
+                    <button id="savePastedText" type="button" class="nav-btn">Save as TXT</button>
+                    <button id="clearPastedText" type="button" class="nav-btn">Clear</button>
+                </div>
+                <p id="pasteNote" class="paste-note">Pasted text is not saved in the browser. It goes to your Kokoro server only if that is your selected backend.</p>
+            </form>
             <button id="cancelDocumentPicker" type="button" class="nav-btn picker-cancel" hidden>Cancel</button>
             <div id="file-name-display" class="file-name-display">No file selected.</div>
             <div id="errorMsg" role="alert" style="color: red; margin-top: 10px; display: none;"></div>

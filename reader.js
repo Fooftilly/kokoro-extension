@@ -803,6 +803,64 @@ fileInput.addEventListener('change', (e) => {
     if (file) handleFile(file);
 });
 
+// --- Pasted text (#202) ---
+
+/** About three and a half hours of speech. */
+const MAX_PASTED_CHARACTERS = 200_000;
+const pasteText = document.getElementById('pasteText');
+
+function updatePasteCount() {
+    const left = MAX_PASTED_CHARACTERS - pasteText.value.length;
+    document.getElementById('pasteCount').textContent = left < 0
+        ? `${(-left).toLocaleString('en')} characters too many`
+        : `${left.toLocaleString('en')} characters left`;
+}
+
+function pastedFile() {
+    return new File([pasteText.value], 'Pasted text', { type: 'text/plain' });
+}
+
+function showPasteProblem() {
+    let problem = '';
+    if (!pasteText.value.trim()) problem = 'Paste or type some text first.';
+    else if (pasteText.value.length > MAX_PASTED_CHARACTERS) {
+        problem = 'The text is too long. The limit is ' +
+            `${MAX_PASTED_CHARACTERS.toLocaleString('en')} characters.`;
+    }
+    errorMsg.textContent = problem;
+    errorMsg.style.display = problem ? 'block' : 'none';
+    if (problem) pasteText.focus();
+    return Boolean(problem);
+}
+
+if (pasteText) {
+    updatePasteCount();
+    pasteText.addEventListener('input', updatePasteCount);
+    document.getElementById('pasteForm').addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!showPasteProblem()) void handleFile(pastedFile(), { pasted: true });
+    });
+    document.getElementById('clearPastedText').addEventListener('click', () => {
+        pasteText.value = '';
+        updatePasteCount();
+        pasteText.focus();
+    });
+    document.getElementById('savePastedText').addEventListener('click', () => {
+        if (showPasteProblem()) return;
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(pastedFile());
+        link.download = 'Pasted text.txt';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    });
+    // The popup's "Paste Text" button opens this page with #paste.
+    if (window.location.hash === '#paste') {
+        pasteText.focus();
+        // The player takes the focus once when it starts.
+        playerFrame.addEventListener('load', () => pasteText.focus(), { once: true });
+    }
+}
+
 // Drag and Drop Handling — highlight the full picker overlay (#17), not only
 // the dashed drop card. Depth counting ignores child enter/leave flicker.
 let pickerDragDepth = 0;
@@ -843,7 +901,7 @@ filePickerOverlay.addEventListener('drop', (e) => {
     if (file) handleFile(file);
 }, false);
 
-async function handleFile(file) {
+async function handleFile(file, { pasted = false } = {}) {
     const requestId = ++fileRequestId;
     // Aborting abandoned reads prevents large EPUB buffers from accumulating
     // when a second file is selected before the first read completes.
@@ -862,7 +920,7 @@ async function handleFile(file) {
         const format = detectDocumentFormat(file);
         if (format === 'epub') await loadEpub(file, requestId);
         else if (format === 'pdf') await loadPdfDocument(file, requestId);
-        else await loadTextDocument(file, format, requestId);
+        else await loadTextDocument(file, format, requestId, pasted);
         // Only a successfully parsed and current document may hide the picker.
         if (requestId === fileRequestId) {
             clearPickerDragState();
@@ -1069,7 +1127,7 @@ async function loadEpub(file, requestId) {
 
 // Non-EPUB formats, including DOCX, use a single synthetic chapter and the same
 // sendToPlayer() storage/iframe path as EPUB. No fake EPUB.js Book is created.
-async function loadTextDocument(file, format, requestId) {
+async function loadTextDocument(file, format, requestId, pasted = false) {
     const sizeLimit = format === 'docx' ? MAX_DOCX_ARCHIVE_BYTES : MAX_TEXT_DOCUMENT_BYTES;
     if (Number.isFinite(file.size) && file.size > sizeLimit) {
         throw new Error(format === 'docx'
@@ -1080,7 +1138,8 @@ async function loadTextDocument(file, format, requestId) {
     if (requestId !== fileRequestId) return;
     const identityGeneration = ++documentIdentityGeneration;
     const priorProgressRevision = currentDocumentMeta?.progressRevision || 0;
-    const identityPromise = hashDocumentIdentity(
+    // Without an identity no position or bookmark of a pasted text is stored.
+    const identityPromise = pasted ? null : hashDocumentIdentity(
         file, format, bytes, identityGeneration).catch((error) => {
         console.warn('Cannot hash document for reader progress', error);
         return null;
@@ -1100,7 +1159,7 @@ async function loadTextDocument(file, format, requestId) {
     const oldPdf = pdfDocument;
     chapterRequestId++;
     book = null;
-    textDocument = { blocks, title: file.name };
+    textDocument = { blocks, title: file.name, pasted };
     pdfDocument = null;
     deferredChapterEndRevision = null;
     if (oldBook) retiringBooks.add(oldBook);
@@ -1215,8 +1274,8 @@ async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandid
         }
         await sendToPlayer(source.blocks, title || source.title,
             source.blocks.map(entry => entry.content).join(' ').slice(0, 100),
-            startIndex, requestId, null, false, currentToc[0]?.href || 'document:0',
-            { suppressAutoplay });
+            startIndex, requestId, null, source.pasted, currentToc[0]?.href || 'document:0',
+            { suppressAutoplay, keepOutOfStorage: source.pasted });
     } catch (error) {
         if (source !== textDocument || requestId !== chapterRequestId) return;
         chapterErrorMsg.textContent = 'Failed to load document: ' + String(error.message || error);
@@ -2205,7 +2264,10 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         // not: it gets the complete chapter directly, so open reader tabs don't
         // share its quota and a storage failure must not stop playback.
         try {
-            if (shouldDuplicateFlatPendingContent(chapterContent)) {
+            if (options.keepOutOfStorage) {
+                await browser.storage.local.remove(['pendingText', 'pendingContent']);
+                delete flatPending.pendingText;
+            } else if (shouldDuplicateFlatPendingContent(chapterContent)) {
                 flatPending.pendingContent = chapterContent;
             } else {
                 // Never leave the previous chapter's text beside this title.
