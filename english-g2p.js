@@ -108,7 +108,9 @@ function startsToken(scan) {
 }
 
 function readInitialism(scan) {
-    if (/[a-z'-]/i.test(scan.input[scan.offset - 1] || ' ')) return false;
+    // An apostrophe before the letters is part of a word only after a letter.
+    if (/(?:[a-z-]|[a-z]')$/i.test(
+        scan.input.slice(Math.max(0, scan.offset - 2), scan.offset))) return false;
     const run = matchInitialism(scan.input, scan.offset);
     if (!run) return false;
     for (const letter of run.split(/\s+/)) {
@@ -123,8 +125,12 @@ function readInitialism(scan) {
 /** "F B I 's": the dictionary entry for 's is the letter name, so add the sound. */
 function readDetachedPossessive(scan) {
     const previous = scan.tokens[scan.tokens.length - 1];
-    if (!previous?.phones || !/^\s's(?!['a-z]|-[a-z])/i.test(
-        scan.input.slice(scan.offset - 1, scan.offset + 4))) return false;
+    const rest = scan.input.slice(scan.offset - 1, scan.offset + 4);
+    // Lowercase only: "'S U Vs'" is a quoted initialism. Inside a quotation the
+    // closing mark may follow, as in "'F B I 's'".
+    const isPossessive = /^\s's(?!['a-z]|-[a-z])/.test(rest) ||
+        (scan.singleOpen && /^\s's'(?![a-z])/.test(rest));
+    if (!previous?.phones || !isPossessive) return false;
     previous.phones = withSuffixS(previous.phones);
     scan.offset += 2;
     return true;
@@ -132,7 +138,8 @@ function readDetachedPossessive(scan) {
 
 /** "'em", "'til", and "rock 'n' roll", but not a quoted 'round'. */
 function readElidedWord(scan, dictionary) {
-    if (scan.input[scan.offset] !== "'" || !startsToken(scan)) return false;
+    if (scan.input[scan.offset] !== "'" || !startsToken(scan) ||
+        matchInitialism(scan.input, scan.offset + 1)) return false;
     WORD.lastIndex = scan.offset + 1;
     const word = WORD.exec(scan.input)?.[0];
     if (!word) return false;

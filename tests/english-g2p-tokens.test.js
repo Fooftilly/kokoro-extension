@@ -5,7 +5,7 @@ import {
 
 // Entries copied from the pinned CMUdict revision.
 const dictionary = parseEnglishLexicon([
-    "'em AH0 M", "'n AH0 N", "'s EH1 S", 'a AH0', 'an AH0 N', 'are AA1 R', 'as AE1 Z', 'big B IH1 G',
+    "'em AH0 M", "'m AH0 M", 'm EH1 M', 's EH1 S', 'v V IY1', "'n AH0 N", "'s EH1 S", 'a AH0', 'an AH0 N', 'and AH0 N D', 'are AA1 R', 'as AE1 Z', 'big B IH1 G',
     'books B UH1 K S', 'budget B AH1 JH IH0 T', 'c S IY1', 't T IY1', 'good G UH1 D',
     'he HH IY1', 'hello HH AH0 L OW1', 'i AY1', 'is IH1 Z', 'left L EH1 F T', 'shirt SH ER1 T',
     "man's M AE1 N Z", 'many M EH1 N IY0', 'ms M IH1 Z', "o'brien OW0 B R AY1 AH0 N",
@@ -80,6 +80,12 @@ describe('ONNX English G2P punctuation and letters', () => {
         ["The M Ps' budget.", 'ðə ˈɛm pˈiz bˈʌʤɪt.'],
         ["The C E Os' budget.", 'ðə sˈi ˈi ˈoʊz bˈʌʤɪt.'],
         ["He said 'many P Cs' then.", 'hˈi sˈɛd “mˈɛni pˈi sˈiz” ðˈɛn.'],
+        // A single quotation mark directly before the letters.
+        ["Many 'P Cs' and 'C Ds' left.", 'mˈɛni “pˈi sˈiz” ənd “sˈi dˈiz” lˈɛft.'],
+        ['‘M Ps are big,’ he said.', '“ˈɛm pˈiz ˈɑɹ bˈɪɡ,” hˈi sˈɛd.'],
+        ["The 'S U Vs' are big.", 'ðə “ˈɛs jˈu vˈiz” ˈɑɹ bˈɪɡ.'],
+        ["He said 'A P Is are big' then.", 'hˈi sˈɛd “ˈeɪ pˈi ˈaɪz ˈɑɹ bˈɪɡ” ðˈɛn.'],
+        ["The 'F B I 's' budget.", 'ðə “ˈɛf bˈi ˈaɪz” bˈʌʤɪt.'],
         // "A" before one letter is the article.
         ['A T shirt is big.', 'ə tˈi ʃˈɚt ˈɪz bˈɪɡ.'],
         ["An A I 's budget.", 'ən ˈeɪ ˈaɪz bˈʌʤɪt.'],
