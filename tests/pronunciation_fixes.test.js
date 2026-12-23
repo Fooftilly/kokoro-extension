@@ -5,6 +5,8 @@ jest.mock('../dom-utils.js', () => ({
     findRange: jest.fn(() => null)
 }));
 
+require('../pronunciation-dictionary.js');
+
 describe('Pronunciation and Math Fixes', () => {
     let segmenter;
 
@@ -121,6 +123,52 @@ describe('Pronunciation and Math Fixes', () => {
         expect(runProcessor('Gramsci and state theory')).toContain('[Gramsci](/gram-shee/)');
         expect(runProcessor('Thomas Aquinas wrote')).toContain('[Thomas Aquinas](/tom-as a-kwi-nas/)');
         expect(runProcessor('Vuk Karadžić is a linguist')).toContain('[Vuk Karadzhitsh](/vook ka-ra-djetch/)');
+    });
+
+    test('Dictionary rules apply without NLP topic detection (#200)', () => {
+        window.kokoroCustomPronunciations = {
+            version: 1,
+            rules: [
+                {
+                    id: 'r1',
+                    match: 'SQL',
+                    replacement: 'sequel',
+                    enabled: true,
+                    caseSensitive: true,
+                    wordBoundary: true,
+                },
+            ],
+        };
+        expect(runProcessor('Write SQL queries')).toContain('sequel');
+        expect(runProcessor('Write sql queries')).toContain('sql');
+    });
+
+    test.each([
+        ['GPT-4o', 'gee pee tee four oh', 'Ask GPT-4o now.', 'Ask gee pee tee four oh now.'],
+        ['CO2', 'see oh two', 'Less CO2 is better.', 'Less see oh two is better.'],
+        // The replacement itself is not normalized either.
+        ['Foo', 'CO2', 'Measure Foo daily.', 'Measure CO2 daily.'],
+    ])('rule for %s matches the original wording, as in the preview', (match, replacement, text, spoken) => {
+        window.kokoroCustomPronunciations = { version: 1, rules: [{ match, replacement }] };
+        expect(runProcessor(text)).toBe(spoken);
+        expect(globalThis.KokoroPronunciationDictionary.buildTestSample(
+            text, [{ match, replacement, enabled: true }])).toBe(spoken);
+    });
+
+    test('a rule makes text without letters speakable, as in the preview', () => {
+        const rules = [
+            { match: '東京', replacement: 'Tokyo', enabled: true },
+            { match: '→', replacement: 'leads to', enabled: true },
+        ];
+        window.kokoroCustomPronunciations = { version: 1, rules };
+        const process = (text) => processContent(
+            [{ type: 'text', content: text, html: text }], segmenter).sentences;
+        expect(process('東京').map((s) => s.text)).toEqual(['Tokyo']);
+        expect(process('東京')[0].sourceText).toBe('東京');
+        expect(process('→').map((s) => s.text)).toEqual(['leads to']);
+        // Other scripts are read without a rule; symbols that no rule covers are skipped.
+        expect(process('大阪').map((s) => s.text)).toEqual(['大阪']);
+        expect(process('※')).toEqual([]);
     });
 
     test('Multilingual Phonetic Expansion', () => {
