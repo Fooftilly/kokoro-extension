@@ -91,14 +91,25 @@ function protectPronunciations(text) {
 }
 
 /** A pronunciation rule can make text without letters or digits readable. */
-function isSpeakable(text) {
-    const readable = /[\p{L}\p{N}]/u;
+function isSpeakable(text, readable) {
     if (readable.test(text)) return true;
     const pronunciations = protectPronunciations(text);
     return readable.test(pronunciations.restore(pronunciations.text));
 }
 
-export function processContent(blocks, segmenter) {
+const ANY_SCRIPT = /[\p{L}\p{N}]/u;
+const LATIN_ONLY = /[a-zA-Z0-9]/;
+
+/**
+ * @param {object[]} blocks
+ * @param {{ segment: Function }} segmenter
+ * @param {{ latinOnly?: boolean }} [options] latinOnly: leave out sentences
+ *   without Latin letters or digits, for a backend that cannot speak them
+ * @returns {{ sentences: object[], renderData: object[], skippedCount: number }}
+ */
+export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
+    const readable = latinOnly ? LATIN_ONLY : ANY_SCRIPT;
+    let skippedCount = 0; // sentences left out only because of latinOnly
     const sentences = [];
     const renderData = [];
     let globalIndex = 0;
@@ -133,7 +144,10 @@ export function processContent(blocks, segmenter) {
             for (const seg of rawSegments) {
                 const segText = seg.segment;
                 if (!segText.trim()) continue;
-                if (!isSpeakable(segText)) continue;
+                if (!isSpeakable(segText, readable)) {
+                    if (ANY_SCRIPT.test(segText)) skippedCount++;
+                    continue;
+                }
 
                 if (mergedSegments.length > 0) {
                     const last = mergedSegments[mergedSegments.length - 1];
@@ -964,5 +978,5 @@ export function processContent(blocks, segmenter) {
         }
     });
 
-    return { sentences, renderData };
+    return { sentences, renderData, skippedCount };
 }
