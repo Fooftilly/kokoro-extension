@@ -183,6 +183,31 @@ describe('text and markup conversion is inert and speech-safe', () => {
             .toEqual([['text', 'Chapter One'], ['text', joined]]);
     });
 
+    test('long lines are paragraphs even if the file has a blank line (#278)', () => {
+        const long = (name, end = '.') => name + ' paragraph' + ' goes on and on'.repeat(12) + end;
+        expect(read('text', ['My Story', '', 'Chapter One', long('First'), long('Second', ''),
+            long('Third')].join('\n')).map(([, content]) => content))
+            .toEqual(['My Story', 'Chapter One', long('First'), long('Second', ''), long('Third')]);
+        expect(read('text', [long('One', ''), long('Two', '')].join('\n'))).toHaveLength(2);
+    });
+
+    test.each([
+        ['indented code', ['Text:', '', '    <div class="box">', '\t<p>Hello</p>', '    </div>', 'After <b>it</b>.'],
+            ['Text:', '<div class="box"> <p>Hello</p> </div>', 'After it.']],
+        ['indented code after a heading that ends a list', ['- Item', '# Title', '', '    <br>'],
+            ['Item', 'Title', '<br>']],
+        ['a longer fence', ['````md', '```', '<p>in</p>', '```', '````', '<p>out</p>'],
+            ['``` <p>in</p> ```', 'out']],
+        ['another fence character', ['~~~', '```', '<p>in</p>', '~~~ no end', '~~~', '<p>out</p>'],
+            ['``` <p>in</p> ~~~ no end', 'out']],
+        ['nested items and item paragraphs, which are not code',
+            ['1. First', '', '    A <b>second</b> paragraph.', '', '    - Nested <i>item</i>', '',
+                'Text.', '', '    <br>'],
+            ['First', 'A second paragraph.', 'Nested item', 'Text.', '<br>']],
+    ])('Markdown keeps the contents of %s', (_name, lines, expected) => {
+        expect(read('markdown', lines.join('\n')).map(([, content]) => content)).toEqual(expected);
+    });
+
     test('HTML extracts readable paragraphs without scripts, styles, external elements or raw markup', () => {
         const text = '<html><head><style>.foo{color:red}</style></head><body>' +
             '<h1>Title &amp; Friends</h1><p>Safe <b>text</b> <a href="https://bad">link</a>.</p>' +

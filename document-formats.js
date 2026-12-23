@@ -92,18 +92,28 @@ function plainTextBlocks(text) {
         .filter(Boolean);
 }
 
-/**
- * Without blank lines, every line is a paragraph, except where an unfinished
- * long line shows that the text was wrapped at a fixed width.
- */
-function separateSingleLineParagraphs(text) {
-    const lines = text.trim().split(/\r\n?|\n/).map(line => line.trim());
-    if (lines.includes('')) return text;
-    return lines.reduce((joined, line, index) => {
+/** Text wrapped at a fixed width has no longer lines than this. */
+const MAX_WRAPPED_LINE = 120;
+
+/** Make every line a paragraph, except where an unfinished long line was wrapped. */
+function separateLines(passage) {
+    return passage.split('\n').map(line => line.trim()).reduce((joined, line, index, lines) => {
         const previous = lines[index - 1];
-        const wrapped = previous.length >= 40 && !/[.!?:;…。！？]["'”’»)\]」』]*$/.test(previous);
+        const wrapped = previous.length >= 40 && previous.length <= MAX_WRAPPED_LINE &&
+            !/[.!?:;…。！？]["'”’»)\]」』]*$/.test(previous);
         return joined + (wrapped ? '\n' : '\n\n') + line;
     });
+}
+
+/**
+ * Lines are paragraphs in a file without blank lines, and in any passage with
+ * a line too long for wrapped text.
+ */
+function separateSingleLineParagraphs(text) {
+    const hasBlankLine = text.trim().split(/\r\n?|\n/).some(line => !line.trim());
+    return normalizeTextLineBreaks(text).split(/\n\s*\n+/).map(passage => (
+        !hasBlankLine || passage.split('\n').some(line => line.trim().length > MAX_WRAPPED_LINE)
+            ? separateLines(passage) : passage)).join('\n\n');
 }
 
 const THEMATIC_BREAK = /^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -122,29 +132,45 @@ function markdownListItem(line, afterParagraph) {
 function markdownBlocks(text) {
     const blocks = [];
     let paragraph = [];
-    let paragraphKind = 'text'; // or 'quote' / 'list'
-    let fenced = false;
+    let paragraphKind = 'text'; // or 'quote' / 'list' / 'code'
+    let fence = ''; // the marker that opened the current code fence
+    let inList = false; // indented lines belong to an item, so they are not code
     const flush = (type = 'text') => {
         if (!paragraph.length) return;
         const joined = paragraph.join(' ');
-        const entry = block(type, fenced ? joined : cleanMarkdownInline(joined));
+        const entry = block(type, fence || paragraphKind === 'code'
+            ? joined : cleanMarkdownInline(joined));
         if (entry) blocks.push(entry);
         paragraph = [];
     };
     // Keep the text of code fences as text; never execute Markdown HTML.
     for (const rawLine of normalizeTextLineBreaks(text).split('\n')) {
         const line = rawLine.trim();
-        if (/^(`{3,}|~{3,})/.test(line)) {
-            flush();
-            fenced = !fenced;
-            continue;
-        }
         if (!line) {
             flush();
             continue;
         }
-        if (fenced) {
+        if (fence) {
+            // Only a bare run of the same character, at least as long, closes it.
+            if (line.startsWith(fence) && !line.replaceAll(fence[0], '')) {
+                flush();
+                fence = '';
+            } else {
+                paragraph.push(line);
+            }
+            continue;
+        }
+        const inCode = paragraph.length > 0 && paragraphKind === 'code';
+        if (/^(?: {4}| {0,3}\t)/.test(rawLine) && (inCode || (!paragraph.length && !inList))) {
+            paragraphKind = 'code';
             paragraph.push(line);
+            continue;
+        }
+        if (inCode) flush();
+        const opening = /^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
+        if (opening) {
+            flush();
+            fence = opening[1] || opening[2];
             continue;
         }
         const underline = /^(?:(=+)|-{2,})$/.exec(line);
@@ -154,11 +180,14 @@ function markdownBlocks(text) {
         }
         if (THEMATIC_BREAK.test(line)) {
             flush();
+            inList = false;
             continue;
         }
         const heading = /^(#{1,6})\s(.*)$/.exec(line);
         if (heading) {
             flush();
+            inList = false;
+            paragraphKind = 'text';
             // Closing hashes need a space before them: "# Learn C#" keeps its own.
             paragraph.push(heading[2].replace(/\s#+$/, ''));
             flush('h' + heading[1].length);
@@ -170,12 +199,14 @@ function markdownBlocks(text) {
         if (item !== null) {
             flush();
             paragraphKind = 'list';
+            inList = true;
             paragraph.push(item);
             continue;
         }
         if (!paragraph.length) {
             if (REFERENCE_DEFINITION.test(content)) continue;
             paragraphKind = quote ? 'quote' : 'text';
+            if (!/^\s/.test(rawLine)) inList = false;
         }
         paragraph.push(content);
     }
