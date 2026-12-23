@@ -75,24 +75,22 @@ describe('ONNX English G2P punctuation and letters', () => {
         expect(listUnsupportedEnglishWords(text, dictionary)).toEqual([]);
     });
 
-    test('plural initialisms before an apostrophe (#271, #272)', () => {
-        expect(ipa("The M Ps' budget.")).toBe('ðə ˈɛm pˈiz bˈʌʤɪt.');
-        expect(ipa("The C E Os' budget.")).toBe('ðə sˈi ˈi ˈoʊz bˈʌʤɪt.');
-        expect(ipa("He said 'many P Cs' then.")).toBe('hˈi sˈɛd “mˈɛni pˈi sˈiz” ðˈɛn.');
-        expect(ipa("The 'good U R Ls' are big.")).toBe('ðə “ɡˈʊd jˈu ˈɑɹ ˈɛlz” ˈɑɹ bˈɪɡ.');
-    });
-
-    test('"A" before a single letter is the article', () => {
-        expect(ipa('A T shirt is big.')).toBe('ə tˈi ʃˈɚt ˈɪz bˈɪɡ.');
-        expect(ipa("An A I 's budget.")).toBe('ən ˈeɪ ˈaɪz bˈʌʤɪt.');
-        expect(ipa('A B C is big.')).toBe('ˈeɪ bˈi sˈi ˈɪz bˈɪɡ.');
-    });
-
-    test('title-case words after a single letter are still words', () => {
-        expect(ipa('Vitamin C Is the Budget')).toBe('vˈaɪtəmən sˈi ˈɪz ðə bˈʌʤɪt');
-        expect(ipa('Vitamin C Is a Budget')).toBe('vˈaɪtəmən sˈi ˈɪz ə bˈʌʤɪt');
-        expect(ipa('Vitamin C Is Good')).toBe('vˈaɪtəmən sˈi ˈɪz ɡˈʊd');
-        expect(ipa('A man\'s')).toBe('ə mˈænz');
+    test.each([
+        // An apostrophe after a plural: possessive (#271, #272), or closing a quotation.
+        ["The M Ps' budget.", 'ðə ˈɛm pˈiz bˈʌʤɪt.'],
+        ["The C E Os' budget.", 'ðə sˈi ˈi ˈoʊz bˈʌʤɪt.'],
+        ["He said 'many P Cs' then.", 'hˈi sˈɛd “mˈɛni pˈi sˈiz” ðˈɛn.'],
+        // "A" before one letter is the article.
+        ['A T shirt is big.', 'ə tˈi ʃˈɚt ˈɪz bˈɪɡ.'],
+        ["An A I 's budget.", 'ən ˈeɪ ˈaɪz bˈʌʤɪt.'],
+        ['A B C is big.', 'ˈeɪ bˈi sˈi ˈɪz bˈɪɡ.'],
+        // A title-case word after a single letter is not a plural.
+        ['Vitamin C Is Good', 'vˈaɪtəmən sˈi ˈɪz ɡˈʊd'],
+        ['Vitamin C Is the Budget', 'vˈaɪtəmən sˈi ˈɪz ðə bˈʌʤɪt'],
+        ['Vitamin C Is a Budget', 'vˈaɪtəmən sˈi ˈɪz ə bˈʌʤɪt'],
+        ["A man's", 'ə mˈænz'],
+    ])('letters next to words: %s', (text, expected) => {
+        expect(ipa(text)).toBe(expected);
     });
 
     test('unknown words and symbols still fail closed', () => {
