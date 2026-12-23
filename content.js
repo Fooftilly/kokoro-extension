@@ -1,16 +1,25 @@
 // `var`, because this file can be injected into a page more than once.
 var LIST_REST_ATTR = 'data-kokoro-list-rest';
 
-/** Wrap what follows a nested list in its item, so it is read after that list. */
+/**
+ * Wrap what follows a nested list in its item, so it is read after that list.
+ * Uses ranges, because the list and the text can be in different wrappers.
+ */
 function separateTextAfterNestedLists(articleDoc) {
-    articleDoc.querySelectorAll('li > ul, li > ol').forEach(list => {
-        if (!list.querySelector('li')) return;
-        const rest = articleDoc.createElement('div');
-        rest.setAttribute(LIST_REST_ATTR, '');
-        while (list.nextSibling && !/^[OU]L$/.test(list.nextSibling.nodeName)) {
-            rest.appendChild(list.nextSibling);
-        }
-        if (rest.textContent.trim()) list.after(rest);
+    articleDoc.querySelectorAll('li').forEach(item => {
+        const lists = [...item.querySelectorAll('ul, ol')].filter(list =>
+            list.querySelector('li') && list.parentElement.closest('li') === item);
+        lists.forEach((list, i) => {
+            const range = articleDoc.createRange();
+            range.setStartAfter(list);
+            if (lists[i + 1]) range.setEndBefore(lists[i + 1]);
+            else range.setEndAfter(item.lastChild);
+            if (!range.toString().trim()) return;
+            const rest = articleDoc.createElement('div');
+            rest.setAttribute(LIST_REST_ATTR, '');
+            rest.append(range.extractContents());
+            list.after(rest);
+        });
     });
 }
 
@@ -658,6 +667,27 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         }
     }
 
+    /**
+     * Unique page element of the spoken block, and the references its text was
+     * matched without. An article is spoken without its footnote references; a
+     * selection still has them, also after the article was read.
+     * Highlight must not relocate a sentence to a different paragraph when the
+     * original block context disappeared or became ambiguous (#199).
+     */
+    function findSpokenBlock(sourceText, blockText) {
+        const entries = pageScrollTextIndex();
+        const find = candidates => highlightApi.findUniqueTextEntry(
+            candidates, sourceText, blockText, { requireBlockContext: true });
+        const match = find(entries);
+        if (match) return { element: match.element, footnoteIds: scrollTextFootnoteIds };
+        const needle = scrollNormalize(blockText) || scrollNormalize(sourceText);
+        // Found more than once: the references must not decide which one it is.
+        if (!scrollTextFootnoteIds?.size ||
+            entries.some(({ text }) => text.includes(needle))) return null;
+        const full = find(entries.map(({ element, fullText }) => ({ element, text: fullText })));
+        return full && { element: full.element, footnoteIds: null };
+    }
+
     function applyPageSpokenHighlight(sourceText, blockText) {
         if (!highlightApi?.findUniqueTextEntry ||
             !highlightApi?.findSentenceRangeInElement ||
@@ -665,17 +695,13 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             clearPageSpokenHighlight();
             return;
         }
-        const entries = pageScrollTextIndex();
-        // Highlight must not relocate a sentence to a different paragraph when
-        // the original block context disappeared or became ambiguous (#199).
-        const match = highlightApi.findUniqueTextEntry(
-            entries, sourceText, blockText, { requireBlockContext: true });
+        const match = findSpokenBlock(sourceText, blockText);
         if (!match?.element) {
             clearPageSpokenHighlight();
             return;
         }
         const range = highlightApi.findSentenceRangeInElement(
-            match.element, sourceText, scrollTextFootnoteIds);
+            match.element, sourceText, match.footnoteIds);
         if (!range) {
             clearPageSpokenHighlight();
             return;
@@ -774,13 +800,13 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     }
 
     function nestedItemLists(element) {
-        if (element.tagName !== 'LI' || !highlightApi?.isNestedItemList) return [];
+        if (!element.closest('li') || !highlightApi?.isNestedItemList) return [];
         return [...element.querySelectorAll('ul, ol')]
             .filter(list => highlightApi.isNestedItemList(list));
     }
 
     /** Scroll only if the spoken text is not comfortably in view already. */
-    function scrollToSpokenText(element, sourceText) {
+    function scrollToSpokenText(element, sourceText, footnoteIds) {
         const viewportHeight = window.innerHeight;
         let rect = element.getBoundingClientRect();
         let isTallList = false;
@@ -788,7 +814,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             // The item's own text can be far from the middle of its nested list.
             isTallList = rect.bottom - rect.top > viewportHeight;
             rect = highlightApi.findSentenceRangeInElement(
-                element, sourceText, scrollTextFootnoteIds)?.getBoundingClientRect() || rect;
+                element, sourceText, footnoteIds)?.getBoundingClientRect() || rect;
         }
         // Comfort zone: the middle 40% of the screen.
         if (rect.top >= viewportHeight * 0.3 && rect.bottom <= viewportHeight * 0.7) return;
@@ -804,7 +830,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         // A parent list item has its own sentence next to its nested items.
         const lists = nestedItemLists(element);
         return !lists.length || [...element.querySelectorAll(scrollTextSelector)]
-            .some(inner => !lists.some(list => list.contains(inner)));
+            .some(inner => !lists.some(list => list.contains(inner)) &&
+                highlightApi.readablePageText(inner));
     }
 
     function pageScrollTextIndex() {
@@ -846,6 +873,9 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                     text: highlightApi?.readablePageText
                         ? highlightApi.readablePageText(el, footnoteIds)
                         : scrollNormalize(el.textContent),
+                    // Same text, but with the footnote references.
+                    fullText: footnoteIds?.size && highlightApi?.readablePageText
+                        ? highlightApi.readablePageText(el) : '',
                 }))
                 .filter(entry => entry.text);
         }
@@ -883,9 +913,11 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             // context disambiguates short sentences, and all later sentences
             // reuse the same normalized text until the source page changes.
             const entries = pageScrollTextIndex();
-            const bestEntry = highlightApi?.findUniqueTextEntry
+            const spokenBlock = highlightApi?.findUniqueTextEntry
+                ? findSpokenBlock(sourceText, blockText) : null;
+            const bestEntry = spokenBlock || (highlightApi?.findUniqueTextEntry
                 ? highlightApi.findUniqueTextEntry(entries, sourceText, blockText)
-                : null;
+                : null);
             let bestMatch = bestEntry?.element || null;
             if (!bestMatch) {
                 const matches = (needle, exact = false) => entries.filter(({ text }) =>
@@ -898,7 +930,10 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                 bestMatch = options.length === 1 ? options[0].element : null;
             }
 
-            if (bestMatch) scrollToSpokenText(bestMatch, sourceText);
+            if (bestMatch) {
+                scrollToSpokenText(bestMatch, sourceText,
+                    spokenBlock ? spokenBlock.footnoteIds : scrollTextFootnoteIds);
+            }
         } else if (event.data && event.data.action === 'KOKORO_HIGHLIGHT_ON_PAGE') {
             applyPageSpokenHighlight(event.data.text, event.data.blockText);
         } else if (event.data && event.data.action === 'KOKORO_CLEAR_PAGE_HIGHLIGHT') {

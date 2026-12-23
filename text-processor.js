@@ -220,6 +220,11 @@ export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
                 let htmlFragment = segText;
 
                 if (range) {
+                    // Keep an image after the text of a list item: unlike one in
+                    // a paragraph, it has no block of its own.
+                    if (block.type === 'list-item' && !plainText.slice(seg.end).trim()) {
+                        range.setEndAfter(tempDiv.lastChild);
+                    }
                     const frag = range.cloneContents();
                     const span = document.createElement('span');
                     span.appendChild(frag);

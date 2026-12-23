@@ -155,4 +155,42 @@ describe('spoken article text is found again on the page', () => {
             delete Range.prototype.getBoundingClientRect;
         }
     });
+
+    test('finds a selection with its references after the article was read', async () => {
+        mount('<p id="target">The river floods every spring.<sup><a href="#fn1">1</a></sup> ' +
+            'Farmers plant after the water recedes.</p>' +
+            '<p>The river floods every spring. Farmers plant after the water recedes. Twice.</p>' +
+            '<ol><li id="fn1">See the regional survey.</li></ol>');
+        const block = 'The river floods every spring.1 Farmers plant after the water recedes.';
+        const selection = { sourceText: 'Farmers plant after the water recedes.', sourceBlockText: block };
+        const found = { id: 'target', text: 'Farmers plant after the water recedes.' };
+        globalThis.kokoroFootnoteIds = null;
+        expect(highlight(selection)).toEqual(found);
+        await readSentences();
+        expect(highlight(selection)).toEqual(found);
+        send('KOKORO_SCROLL_TO_BLOCK', selection);
+        expect(scrolled).toEqual({ id: 'target', block: 'center' });
+        // The article form is ambiguous here, so its reference must not decide.
+        expect(highlight({ ...selection, sourceBlockText: block.replace('1', '') })).toBeNull();
+    });
+
+    test.each([
+        ['around everything', '<div>Alpha one.<ul><li>Bravo two.</li></ul>Charlie three.</div>'],
+        ['around the list', '<span>Alpha one.</span><div><ul><li>Bravo two.</li></ul></div>' +
+            '<span>Charlie three.</span>'],
+    ])('keeps the order of a list item with a wrapper %s', async (_name, html) => {
+        mount('<ul><li id="outer">' + html + '</li></ul>');
+        const { content, sentences } = await readSentences();
+        const items = content.filter(b => b.type === 'list-item').map(b => b.content);
+        expect(items).toEqual(['Alpha one.', 'Bravo two.', 'Charlie three.']);
+        const spoken = sentences.filter(s => items.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(items);
+    });
+
+    test('keeps an image between the text of an item and its sub-list', async () => {
+        mount('<ul><li>Open the settings menu.<br><img src="https://example.com/shot.png">' +
+            '<ul><li>Choose the network tab.</li></ul></li></ul>');
+        const { renderData } = processContent((await parseArticle(document)).content, segmenter);
+        expect(JSON.stringify(renderData)).toContain('shot.png');
+    });
 });
