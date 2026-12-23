@@ -6,6 +6,21 @@
  * Overlay / reader UI wires synthesis + downloads on top of these helpers.
  */
 
+import {
+    DOCUMENT_EXPORT_LIMITS,
+    assertDocumentCollectionBudget,
+    escapePlainTextAsHtml,
+    blocksSpeakableCharCount,
+} from './document-export-limits.js';
+
+export {
+    DOCUMENT_EXPORT_LIMITS,
+    assertDocumentCollectionBudget,
+    escapePlainTextAsHtml,
+    toTextOnlyExportBlocks,
+    blocksSpeakableCharCount,
+} from './document-export-limits.js';
+
 export const EXPORT_SCOPE = Object.freeze({
     SENTENCE: 'sentence',
     CHAPTER: 'chapter',
@@ -15,8 +30,10 @@ export const EXPORT_SCOPE = Object.freeze({
 
 /** Documented hard caps — refuse rather than freeze the reader or grow without bound. */
 export const EXPORT_LIMITS = Object.freeze({
-    MAX_SENTENCES: 500,
-    MAX_CHARS: 120_000,
+    MAX_SENTENCES: DOCUMENT_EXPORT_LIMITS.MAX_SENTENCES,
+    MAX_CHARS: DOCUMENT_EXPORT_LIMITS.MAX_CHARS,
+    /** Cap chapters pulled into an Entire-document export. */
+    MAX_CHAPTERS: DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS,
     /** 30 minutes of 24 kHz mono PCM across the whole merged export. */
     MAX_PCM_SAMPLES: 24_000 * 60 * 30,
     MAX_CONCURRENCY: 1,
@@ -160,24 +177,33 @@ export function looksLikeMp3(bytes) {
 }
 
 /**
- * @param {{ sourceKind: 'article' | 'reader-chapter' | 'selection' }} opts
+ * @param {{
+ *   sourceKind: 'article' | 'reader-chapter' | 'selection',
+ *   documentExportAvailable?: boolean,
+ * }} opts
  * @returns {Array<{ id: string, available: boolean, reason?: string }>}
  */
-export function listAvailableScopes({ sourceKind }) {
+export function listAvailableScopes({
+    sourceKind,
+    documentExportAvailable = true,
+}) {
     const kind = sourceKind === 'reader-chapter' || sourceKind === 'article' ||
         sourceKind === 'selection'
         ? sourceKind
         : 'selection';
 
     if (kind === 'reader-chapter') {
+        const documentScope = documentExportAvailable === true
+            ? { id: EXPORT_SCOPE.DOCUMENT, available: true }
+            : {
+                id: EXPORT_SCOPE.DOCUMENT,
+                available: false,
+                reason: 'Entire-document export is not available for this file type yet',
+            };
         return [
             { id: EXPORT_SCOPE.SENTENCE, available: true },
             { id: EXPORT_SCOPE.CHAPTER, available: true },
-            {
-                id: EXPORT_SCOPE.DOCUMENT,
-                available: false,
-                reason: 'Entire-document (multi-chapter) export is deferred to a later slice',
-            },
+            documentScope,
         ];
     }
 
@@ -203,14 +229,150 @@ export function resolveExportIndices({ scope, currentIndex, sentenceCount }) {
     }
 
     if (scope === EXPORT_SCOPE.SENTENCE) return [currentIndex];
-    if (scope === EXPORT_SCOPE.CHAPTER || scope === EXPORT_SCOPE.ARTICLE) {
+    if (scope === EXPORT_SCOPE.CHAPTER || scope === EXPORT_SCOPE.ARTICLE ||
+        scope === EXPORT_SCOPE.DOCUMENT) {
+        // Document scope uses a pre-flattened multi-chapter sentence list.
         return Array.from({ length: sentenceCount }, (_, i) => i);
     }
-    if (scope === EXPORT_SCOPE.DOCUMENT) {
-        throw new Error(
-            'Entire-document export is not available yet (multi-chapter deferred)');
-    }
     throw new RangeError('Unknown export scope: ' + String(scope));
+}
+
+function usableDocumentChapterBlocks(chapter) {
+    if (!Array.isArray(chapter?.blocks)) return [];
+    return chapter.blocks.filter(block => {
+        if (!block || typeof block !== 'object') return false;
+        if (typeof block.content === 'string' && block.content.trim()) return true;
+        if (typeof block.html === 'string' && block.html.trim()) return true;
+        return false;
+    });
+}
+
+function chapterHasSpeakableContent(chapter) {
+    if (usableDocumentChapterBlocks(chapter).length > 0) return true;
+    return typeof chapter?.text === 'string' && Boolean(chapter.text.trim());
+}
+
+/**
+ * Normalize a document-export chapter into processContent blocks.
+ * Prefer usable structured blocks; fall back to escaped plain text when the
+ * block list is empty or contains only null/blank entries.
+ */
+export function normalizeDocumentChapterBlocks(chapter) {
+    const usable = usableDocumentChapterBlocks(chapter);
+    if (usable.length > 0) return usable;
+    const plain = typeof chapter?.text === 'string' ? chapter.text.trim() : '';
+    if (!plain) return [];
+    return [{
+        type: 'text',
+        content: plain,
+        html: escapePlainTextAsHtml(plain),
+    }];
+}
+
+/**
+ * Raw character weight for the representation normalizeDocumentChapterBlocks
+ * will actually process (usable blocks, else plain-text fallback).
+ */
+export function documentChapterRawCharCount(chapter) {
+    const usable = usableDocumentChapterBlocks(chapter);
+    if (usable.length > 0) return blocksSpeakableCharCount(usable);
+    return typeof chapter?.text === 'string' ? chapter.text.length : 0;
+}
+
+/**
+ * Validate ordered chapter parts before sentence flattening.
+ * Accepts structured `blocks` and/or plain `text`.
+ * @param {{ chapters: Array<{ href?: string, label?: string, text?: string, blocks?: object[] }> }} opts
+ */
+export function assertDocumentChapterPlan({ chapters }) {
+    if (!Array.isArray(chapters) || chapters.length === 0) {
+        throw new RangeError('Document export requires at least one chapter');
+    }
+    if (chapters.length > EXPORT_LIMITS.MAX_CHAPTERS) {
+        throw new RangeError(
+            'Export exceeds the ' + EXPORT_LIMITS.MAX_CHAPTERS +
+            '-chapter limit; export chapters individually');
+    }
+    let nonempty = 0;
+    let rawChars = 0;
+    for (let i = 0; i < chapters.length; i++) {
+        const chapter = chapters[i];
+        if (!chapter || typeof chapter !== 'object') {
+            throw new TypeError('Document chapter missing at index ' + i);
+        }
+        if (!Array.isArray(chapter.blocks) && typeof chapter.text !== 'string') {
+            throw new TypeError(
+                'Document chapter needs blocks or text at index ' + i);
+        }
+        if (chapterHasSpeakableContent(chapter)) nonempty += 1;
+        rawChars += documentChapterRawCharCount(chapter);
+        if (rawChars > EXPORT_LIMITS.MAX_CHARS) {
+            throw new RangeError(
+                'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
+                '-character length limit; choose a smaller scope');
+        }
+    }
+    if (nonempty === 0) {
+        throw new RangeError('Document export found no readable chapter text');
+    }
+}
+
+/**
+ * Flatten ordered chapter blocks into player sentences via processContent.
+ * Enforces running sentence/char budgets while flattening (fail early).
+ *
+ * @param {{
+ *   chapters: Array<{ text?: string, label?: string, blocks?: object[] }>,
+ *   processContent: Function,
+ *   segmenter: { segment: Function },
+ * }} opts
+ * @returns {Array<{ text: string }>}
+ */
+export function flattenDocumentExportSentences({
+    chapters,
+    processContent,
+    segmenter,
+}) {
+    assertDocumentChapterPlan({ chapters });
+    if (typeof processContent !== 'function') {
+        throw new TypeError('Document export requires processContent');
+    }
+    if (!segmenter || typeof segmenter.segment !== 'function') {
+        throw new TypeError('Document export requires an Intl sentence segmenter');
+    }
+    const sentences = [];
+    let chars = 0;
+    for (const chapter of chapters) {
+        const blocks = normalizeDocumentChapterBlocks(chapter);
+        if (blocks.length === 0) continue;
+        for (const block of blocks) {
+            const remainingSentenceBudget =
+                EXPORT_LIMITS.MAX_SENTENCES - sentences.length;
+            const result = processContent([block], segmenter);
+            const parts = Array.isArray(result?.sentences) ? result.sentences : [];
+            let emitted = 0;
+            for (const part of parts) {
+                if (typeof part?.text !== 'string' || !part.text.trim()) continue;
+                emitted += 1;
+                if (emitted > remainingSentenceBudget) {
+                    throw new RangeError(
+                        'Export exceeds the ' + EXPORT_LIMITS.MAX_SENTENCES +
+                        '-sentence limit; split the document or export a smaller scope');
+                }
+                chars += part.text.length;
+                if (chars > EXPORT_LIMITS.MAX_CHARS) {
+                    throw new RangeError(
+                        'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
+                        '-character length limit; choose a smaller scope');
+                }
+                sentences.push({ text: part.text });
+            }
+        }
+    }
+    if (sentences.length === 0) {
+        throw new RangeError('Document export produced no speakable sentences');
+    }
+    return sentences;
 }
 
 /**
