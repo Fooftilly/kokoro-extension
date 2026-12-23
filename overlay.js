@@ -3,6 +3,7 @@ import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
     EXPORT_LIMITS,
     EXPORT_SCOPE,
+    currentChapterRange,
     flattenDocumentExportSentences,
     assertExportBounds,
     listAvailableScopes,
@@ -47,6 +48,7 @@ function boundReaderSessionId() {
 }
 // Availability comes from the document reader's chapter snapshot.
 let documentExportAvailable = false;
+let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
 let loadedIndex = null; // sentence whose clip is in audioEl.src
 let reachedEnd = false; // finished playing; Play repeats the last sentence
@@ -1006,6 +1008,9 @@ async function executeScopedSaveAudioExport({
     await runScopedAudioExport({
         scope,
         currentIndex: indexForExport,
+        chapterRange: currentChapterRange({
+            sentences: sentencesForExport, currentIndex: indexForExport, chapterStarts,
+        }),
         sentences: sentencesForExport,
         backend: resolveExportBackend(settingsSnapshot),
         title: titleForExport,
@@ -1278,7 +1283,8 @@ async function readPendingPlaybackData({ preferencesOnly }) {
             'pendingCustomPronunciations', 'pendingStartIndex',
             'pendingAutoplay', 'pendingContinuousReader',
             'pendingReaderReloadRevision',
-            'pendingDocumentExportAvailable', 'pendingReaderSessionId',
+            'pendingDocumentExportAvailable', 'pendingChapterStarts',
+            'pendingReaderSessionId',
             ...AUDIO_SETTINGS_KEYS,
         );
     }
@@ -1313,6 +1319,7 @@ async function initialize({ retry = false } = {}) {
     continuousReaderEnabled = false;
     activeReaderRevision = null;
     documentExportAvailable = false;
+    chapterStarts = [];
     sessionAudioSettings = null;
     showSkipNotice(0);
     audioManager.clear();
@@ -1365,6 +1372,8 @@ async function initialize({ retry = false } = {}) {
         ? data.pendingReaderReloadRevision : null;
     documentExportAvailable = urlParams.get('waitForData') === 'true' &&
         data.pendingDocumentExportAvailable === true;
+    chapterStarts = Array.isArray(data.pendingChapterStarts)
+        ? data.pendingChapterStarts.filter(Number.isInteger) : [];
 
     if (!data.pendingText) {
         statusEl.textContent = "Extracting article...";

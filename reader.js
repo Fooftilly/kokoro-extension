@@ -44,6 +44,7 @@ import {
     planBookmarkRemove,
     planBookmarkClear,
     prepareBookmarkForCurrentToc,
+    resolveBookmarkHeadingForBlock,
     resolveBookmarkJump,
     shouldAcceptReadingProgress,
     tocOccurrence,
@@ -148,6 +149,8 @@ let progressSaveTimer = null;
 let progressSaveInFlight = 0;
 /** Validated resume target waiting on explicit Resume (never autoplays). */
 let pendingResumeTarget = null;
+/** Set while a saved record could not be matched; see keepsSavedProgress. */
+let unmatchedResume = null;
 // Bound the legacy flat pending* payload, which shares the extension quota.
 const MAX_FLAT_PENDING_CONTENT_BYTES = 1_000_000;
 /** Full chapter blocks for fingerprinting (independent of continuous-reader truncation). */
@@ -355,6 +358,53 @@ async function flushProgressSave(write, record) {
     }
 }
 
+/** The heading that holds the saved block, not the first one in its file. */
+function resumeHeading(target, blocks) {
+    return resolveBookmarkHeadingForBlock({
+        flatToc,
+        blocks,
+        blockIndex: target.blockIndex,
+        fallbackItem: findTocOccurrence(
+            flatToc, target.chapterHref, target.chapterOccurrence),
+    });
+}
+
+/**
+ * Offer Resume when the saved position still exists in this chapter. Otherwise
+ * keep the record, which may match again under the other heading-scan setting.
+ * @returns {boolean} whether the Resume banner is shown
+ */
+function offerSavedPosition(record, blocks, firstHref) {
+    const target = resolveResumeTarget({
+        record,
+        flatToc,
+        chapterFingerprint: fingerprintChapterBlocks(blocks),
+        chapterBlockCount: blocks.length,
+    });
+    if (!target.ok) {
+        unmatchedResume = { requestId: chapterRequestId, openingBlock: null };
+        return false;
+    }
+    if (!shouldOfferResumeChoice(target, firstHref)) return false;
+    showResumeBanner({
+        ...target, label: resumeHeading(target, blocks)?.label || target.label,
+    });
+    return true;
+}
+
+/**
+ * The player reports its opening block before anything has been read. That is
+ * the first block with speech, so not always block 0.
+ */
+function keepsSavedProgress(blockIndex) {
+    if (unmatchedResume?.requestId === chapterRequestId) {
+        unmatchedResume.openingBlock ??= blockIndex;
+        if (unmatchedResume.openingBlock === blockIndex) return true;
+    }
+    unmatchedResume = null;
+    return false;
+}
+
 function scheduleProgressSave(blockIndex) {
     // Overlay init emits progress at block 0 while the resume banner is up.
     // Persisting that would clobber the saved position before the user chooses.
@@ -363,6 +413,7 @@ function scheduleProgressSave(blockIndex) {
     if (!shouldPersistProgressUpdate({ resumeDecisionPending: Boolean(pendingResumeTarget) })) {
         return;
     }
+    if (keepsSavedProgress(blockIndex)) return;
     const meta = currentDocumentMeta;
     if (!meta?.documentId) return;
     const playbackBlocks = currentChapterBlocks;
@@ -688,11 +739,12 @@ async function offerResumeOrStart() {
         activateFirstPlayableChapter();
         return;
     }
-    const href = record.chapterHref || flatToc[0].href;
-    const item = findTocOccurrence(flatToc, href, record.chapterOccurrence) || flatToc[0];
+    // The other heading-scan setting lists the same file under another href.
+    const saved = prepareBookmarkForCurrentToc(record, flatToc);
     // Load the saved chapter at index 0 (no autoplay). After blocks are ready,
     // validate fingerprint/range and offer Resume without unexpected audio.
-    activateChapter(item, false, 0, { resumeCandidate: record });
+    activateChapter(saved.item || flatToc[0], false, 0,
+        { resumeCandidate: saved.record || record });
 }
 
 function resetPickerState() {
@@ -1154,18 +1206,7 @@ async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandid
         let suppressAutoplay = Boolean(resumeCandidate) ||
             Number.isInteger(forcedStartIndex) || Boolean(bookmarkJump);
         if (resumeCandidate && forcedStartIndex === 0 && !bookmarkJump) {
-            const target = resolveResumeTarget({
-                record: resumeCandidate,
-                flatToc,
-                chapterFingerprint: fingerprintChapterBlocks(source.blocks),
-                chapterBlockCount: source.blocks.length,
-            });
-            if (shouldOfferResumeChoice(target, flatToc[0]?.href)) {
-                showResumeBanner(target);
-                startIndex = 0;
-            } else if (!target.ok) {
-                void clearCurrentDocumentProgress();
-            }
+            offerSavedPosition(resumeCandidate, source.blocks, flatToc[0]?.href);
         }
         if (bookmarkJump) {
             const playback = applyBookmarkJumpPlayback(bookmarkJump, source.blocks);
@@ -1190,19 +1231,8 @@ function resolvePdfPagePlaybackStart(blocks, forcedStartIndex, resumeCandidate,
     let suppressAutoplay = Boolean(resumeCandidate) ||
         Number.isInteger(forcedStartIndex) || Boolean(bookmarkJump);
     if (resumeCandidate && forcedStartIndex === 0 && !bookmarkJump) {
-        const target = resolveResumeTarget({
-            record: resumeCandidate,
-            flatToc,
-            chapterFingerprint: fingerprintChapterBlocks(blocks),
-            chapterBlockCount: blocks.length,
-        });
-        if (shouldOfferResumeChoice(
-            target, pdfDocument?.firstTextHref || flatToc[0]?.href)) {
-            showResumeBanner(target);
-            startIndex = 0;
-        } else if (!target.ok) {
-            void clearCurrentDocumentProgress();
-        }
+        offerSavedPosition(
+            resumeCandidate, blocks, pdfDocument?.firstTextHref || flatToc[0]?.href);
     }
     if (bookmarkJump) {
         const playback = applyBookmarkJumpPlayback(bookmarkJump, blocks);
@@ -1791,18 +1821,9 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
     }
 
     if (options.resumeCandidate && !options.bookmarkJump) {
-        const target = resolveResumeTarget({
-            record: options.resumeCandidate,
-            flatToc,
-            chapterFingerprint: fingerprintChapterBlocks(mergedBlocks),
-            chapterBlockCount: mergedBlocks.length,
-        });
-        if (shouldOfferResumeChoice(target, flatToc[0]?.href)) {
-            showResumeBanner(target);
+        if (offerSavedPosition(options.resumeCandidate, mergedBlocks, flatToc[0]?.href)) {
             startIndex = 0;
             suppressAutoplay = true;
-        } else if (!target.ok) {
-            void clearCurrentDocumentProgress();
         }
     }
 
@@ -2000,7 +2021,7 @@ clearBookmarksButton?.addEventListener('click', () => {
 resumeReadingButton?.addEventListener('click', () => {
     const target = pendingResumeTarget;
     if (!target || !Number.isInteger(target.blockIndex)) return;
-    const item = findTocOccurrence(flatToc, target.chapterHref, target.chapterOccurrence);
+    const item = resumeHeading(target, currentChapterCanonicalBlocks);
     hideResumeBanner();
     if (!item) return;
     // Explicit Resume never autoplays — user presses Play in the overlay.
@@ -2069,6 +2090,18 @@ function updateActiveChapter(blockIndex) {
     }
 }
 
+/** Blocks at which a chapter list entry of this file starts, in order. */
+function chapterStartBlocks(blocks, sourceHref) {
+    const base = String(sourceHref || '').split('#')[0];
+    const starts = flatToc.flatMap(({ href }) => {
+        const [entryBase, fragment] = href.split('#');
+        if (entryBase !== base || !fragment) return [];
+        const id = decodedChapterId(fragment);
+        return blocks.findIndex(block => block.ids?.includes(id));
+    });
+    return [...new Set(starts)].filter(index => index > 0).sort((a, b) => a - b);
+}
+
 async function sendToPlayer(content, title, textPreview, startIndex, requestId, requestedBook,
     continuePlaying = false, sourceHref = null, options = {}) {
     const settings = await browser.storage.sync.get([
@@ -2124,6 +2157,8 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         pendingNormalizationOptions: settings.normalizationOptions,
         pendingCustomPronunciations: settings.customPronunciations,
         pendingStartIndex: startIndex,
+        pendingChapterStarts: requestedBook
+            ? chapterStartBlocks(chapterContent, sourceHref) : [],
         pendingAutoplay: options.suppressAutoplay
             ? false
             : (continuePlaying || settings.autoplayReader === true),
@@ -2679,6 +2714,27 @@ window.addEventListener('message', (event) => {
             event.data.readerSessionId,
         );
     }
+});
+
+/** The player shows the last published chapter, so earlier books can go. */
+function commitRenderedChapter() {
+    const { sourceBook } = lastPublishedReload;
+    if (lastPublishedReload.requestId === chapterRequestId) {
+        renderedChapterRevision = lastPublishedReload.revision;
+        renderedChapterRequestId = chapterRequestId;
+        renderedChapterContinuous = lastPublishedReload.continuousReader;
+        renderedChapterHref = lastPublishedReload.chapterHref;
+        renderedChapterSourceBook = sourceBook;
+        renderedTextDocument = sourceBook ? null : textDocument;
+        renderedPdfDocument = sourceBook || textDocument ? null : pdfDocument;
+        renderedChapterItem = lastPublishedReload.chapterItem;
+        renderedNextChapter = lastPublishedReload.nextChapter;
+    }
+    lastPublishedReload = null;
+    releaseRetiredBooks();
+}
+
+window.addEventListener('message', (event) => {
     // Accept a successful reload only from our own extension iframe and
     // only for the latest published chapter of the currently selected book.
     // Earlier acknowledgements must not free images still in use by the player.
@@ -2687,23 +2743,7 @@ window.addEventListener('message', (event) => {
         event.data.readerSessionId === readerSessionId &&
         lastPublishedReload?.revision === event.data.revision &&
         lastPublishedReload.sourceBook === book) {
-        if (lastPublishedReload.requestId === chapterRequestId) {
-            renderedChapterRevision = event.data.revision;
-            renderedChapterRequestId = chapterRequestId;
-            renderedChapterContinuous = lastPublishedReload.continuousReader;
-            renderedChapterHref = lastPublishedReload.chapterHref;
-            renderedChapterSourceBook = lastPublishedReload.sourceBook;
-            renderedTextDocument = lastPublishedReload.sourceBook
-                ? null
-                : textDocument;
-            renderedPdfDocument = lastPublishedReload.sourceBook
-                ? null
-                : (textDocument ? null : pdfDocument);
-            renderedChapterItem = lastPublishedReload.chapterItem;
-            renderedNextChapter = lastPublishedReload.nextChapter;
-        }
-        lastPublishedReload = null;
-        releaseRetiredBooks();
+        commitRenderedChapter();
     }
     // Only the current EPUB iframe can request continuity; preserve valid
     // completions while a replacement picker is open, then handle them on
