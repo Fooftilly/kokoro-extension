@@ -125,6 +125,7 @@ jobs:
                 'browser-polyfill.min.js',
                 'tts-providers.js',
                 'local-voice-mixing.js',
+                'site-profiles.js',
                 'toolbar-status.js',
                 'model-catalog-lite.js',
                 'local-model-readiness.js',
