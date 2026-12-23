@@ -518,6 +518,17 @@ export class AudioManager {
         return work;
     }
 
+    /** All of a clip that arrived in pieces, as a URL like that of any other clip. */
+    completeClip(clip, sentBytes) {
+        if (!clip?.bytes || clip.bytes !== sentBytes) {
+            throw new Error('The audio did not arrive completely');
+        }
+        clip.complete();
+        const url = URL.createObjectURL(clip.toBlob());
+        this.objectUrls.add(url);
+        return url;
+    }
+
     async remoteAudio(text, data, onRequestStart = () => {}, { entry = null } = {}) {
         if (!data.pendingApiUrl) throw new Error('Missing API URL');
         const endpoint = new URL('audio/speech', data.pendingApiUrl).href;
@@ -557,14 +568,7 @@ export class AudioManager {
             if (!result || !result.success) {
                 throw new Error(result?.error || 'Background fetch failed');
             }
-            if (result.dataUrl) return result.dataUrl;
-            if (!clip?.bytes || clip.bytes !== result.sentBytes) {
-                throw new Error('The audio did not arrive completely');
-            }
-            clip.complete();
-            const url = URL.createObjectURL(clip.toBlob());
-            this.objectUrls.add(url);
-            return url;
+            return result.dataUrl || this.completeClip(clip, result.sentBytes);
         } catch (error) {
             clip?.fail(error);
             throw error;
