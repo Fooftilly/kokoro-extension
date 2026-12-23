@@ -124,6 +124,10 @@ describe('text normalization regressions', () => {
             expect(speak(input)).toBe(input);
         });
 
+        test('does not take "2-in-1" for inches', () => {
+            expect(speak('A 2-in-1 laptop.')).toBe('A 2 in 1 laptop.');
+        });
+
         test.each([
             ['Music of the 1930s.', 'Music of the 19 thirties.'],
             ["Music of the '80s.", 'Music of the eighties.'],
@@ -132,6 +136,12 @@ describe('text normalization regressions', () => {
             ['It measures 12 in, roughly.', 'It measures 12 inches, roughly.'],
             ['Size 5 in x 7 in', 'Size 5 inches by 7 inches'],
             ['A 27in monitor.', 'A 27 inches monitor.'],
+            ['It is 12in. long.', 'It is 12 inches long.'],
+            ['A 24in. x 36in. print.', 'A 24 inches by 36 inches print.'],
+            ['A 12-in pipe.', 'A 12 inches pipe.'],
+            ['A 27IN screen.', 'A 27 inches screen.'],
+            ['A 24inx36in poster.', 'A 24 inches by 36 inches poster.'],
+            ['A 24x36in poster.', 'A 24 by 36 inches poster.'],
             ['A 5in by 7in card.', 'A 5 inches by 7 inches card.'],
             ['He said "it is 12 in" today.', 'He said "it is 12 inches" today.'],
             ['The 6 in/15 cm pipe.', 'The 6 inches/15 centimeters pipe.'],

@@ -217,8 +217,10 @@ export function processContent(blocks, segmenter) {
                 const pronunciations = protectPronunciations(segText);
                 let spokenText = pronunciations.text;
 
-                // An attached "27in" is always a measurement; compromise would split it.
-                spokenText = spokenText.replace(/\b(\d+)in\b/g, '$1 inches');
+                // Attached inches ("27in", "12in.", "12-in", "24inx36in") are always a
+                // measurement, unlike "12 in"; compromise would split them. Not "2-in-1".
+                spokenText = spokenText.replace(
+                    /(?:(?<![\p{L}\d_])|(?<=\d(?:in)?x))(\d+)(?:in(?=x\d|\b)|-in\b(?!-))\.?/giu, '$1 inches');
 
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
