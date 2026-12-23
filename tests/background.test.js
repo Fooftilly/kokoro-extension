@@ -223,6 +223,24 @@ describe('background.js logic', () => {
         }
     );
 
+    test('SHOW_PLAYER_IN_TAB injects a missing content script, for extension pages only', async () => {
+        const onMessage = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        const request = { action: 'SHOW_PLAYER_IN_TAB', tabId: 9 };
+        browser.tabs.sendMessage.mockReset();
+        browser.scripting.executeScript.mockClear();
+        await onMessage(request, { tab: { id: 3 } });
+        expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+
+        browser.tabs.sendMessage
+            .mockRejectedValueOnce(new Error('no receiver')) // SHOW_PLAYER
+            .mockRejectedValueOnce(new Error('no receiver')) // PING
+            .mockResolvedValueOnce({});
+        expect(await onMessage(request, {})).toEqual({ success: true });
+        expect(browser.scripting.executeScript).toHaveBeenCalledTimes(1);
+        expect(browser.tabs.sendMessage).toHaveBeenLastCalledWith(
+            9, { action: 'SHOW_PLAYER', mode: 'popup' });
+    });
+
     test('ONNX article action opens full local player and never sends server audio', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'onnx', apiUrl: 'http://private-server.example/v1/',

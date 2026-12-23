@@ -57,6 +57,13 @@ describe('strict text decoding', () => {
             .toBe('Hi');
     });
 
+    test('ignores one DOS end-of-file marker only at the end of the document', () => {
+        expect(decodeTextDocument(utf8('A readable line.\x1a'))).toBe('A readable line.');
+        expect(() => decodeTextDocument(utf8('A\x1aB'))).toThrow(/binary/);
+        expect(() => decodeTextDocument(utf8('A\x1a\x1a'))).toThrow(/binary/);
+        expect(() => decodeTextDocument(utf8('\x1a'))).toThrow(/no readable text/);
+    });
+
     test('rejects invalid encodings, null bytes, empty text, and oversized files', () => {
         expect(() => decodeTextDocument(asBuffer([0xff, 0xff])))
             .toThrow(/Cannot decode/);
@@ -70,6 +77,17 @@ describe('strict text decoding', () => {
 });
 
 describe('text and markup conversion is inert and speech-safe', () => {
+    test.each([
+        ['text', '\f'],
+        ['text', '\v'],
+        ['markdown', '\f'],
+        ['markdown', '\v'],
+    ])('opens %s with %j as a paragraph break', (format, separator) => {
+        const text = decodeTextDocument(utf8(`First paragraph.${separator}Second paragraph.`));
+        expect(parseTextDocument(format, text).map(block => block.content))
+            .toEqual(['First paragraph.', 'Second paragraph.']);
+    });
+
     test('plain text is divided into paragraphs and escapes markup', () => {
         const blocks = parseTextDocument('text', 'First <statement> & company.\n\nSecond paragraph.');
         expect(blocks).toHaveLength(2);

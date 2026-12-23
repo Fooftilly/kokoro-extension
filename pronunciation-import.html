@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Kokoro — Import pronunciation dictionary</title>
+    <link rel="stylesheet" href="benchmark.css">
+</head>
+<body>
+    <main>
+        <h1>Import pronunciation dictionary</h1>
+        <section>
+            <p>Choose a JSON file made with <strong>Export JSON</strong>. Its rules replace your current dictionary after you confirm.</p>
+            <label for="pronunciationImportFile">Pronunciation dictionary JSON file</label>
+            <input type="file" id="pronunciationImportFile" accept="application/json,.json">
+            <p id="pronunciationImportStatus" role="status" aria-live="polite"></p>
+        </section>
+    </main>
+    <script src="browser-polyfill.min.js"></script>
+    <script src="pronunciation-dictionary.js"></script>
+    <script src="pronunciation-import.js"></script>
+</body>
+</html>

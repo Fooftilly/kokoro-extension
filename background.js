@@ -347,6 +347,17 @@ async function ensureContentScript(tabId) {
     }
 }
 
+/** Show the player in a tab, injecting the content script if it is missing. */
+async function showPlayerInTab(tabId, mode) {
+    try {
+        await browser.tabs.sendMessage(tabId, { action: "SHOW_PLAYER", mode });
+    } catch (err) {
+        console.log("Show player failed, trying to inject...", err);
+        await ensureContentScript(tabId);
+        await browser.tabs.sendMessage(tabId, { action: "SHOW_PLAYER", mode });
+    }
+}
+
 async function handleTtsAction(tab, actionType, selectionText = "") {
     let text = "";
     let structuredContent = null;
@@ -510,23 +521,10 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
 
             // Send message to the active tab to show the overlay
             try {
-                await browser.tabs.sendMessage(tab.id, {
-                    action: "SHOW_PLAYER",
-                    mode: isArticleMode ? 'full' : 'popup'
-                });
-            } catch (err) {
-                // Retry injection
-                console.log("Show player failed, trying to inject...", err);
-                try {
-                    await ensureContentScript(tab.id);
-                    await browser.tabs.sendMessage(tab.id, {
-                        action: "SHOW_PLAYER",
-                        mode: isArticleMode ? 'full' : 'popup'
-                    });
-                } catch (finalErr) {
-                    notify("Kokoro TTS Error", "Could not open player. Try refreshing the page.");
-                    console.error(finalErr);
-                }
+                await showPlayerInTab(tab.id, isArticleMode ? 'full' : 'popup');
+            } catch (finalErr) {
+                notify("Kokoro TTS Error", "Could not open player. Try refreshing the page.");
+                console.error(finalErr);
             }
         }
 
@@ -642,6 +640,15 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
             await handleTtsAction(sender.tab, "send-to-kokoro", request.text);
         }
         return;
+    }
+    // Extension pages only: a content script must not open players in other tabs.
+    if (request.action === "SHOW_PLAYER_IN_TAB" && !sender?.tab) {
+        try {
+            await showPlayerInTab(request.tabId, 'popup');
+            return { success: true };
+        } catch (error) {
+            return { success: false, error: String(error?.message || error) };
+        }
     }
     if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
         return ttsBackendCapabilitiesResponse(request);
