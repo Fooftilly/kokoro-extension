@@ -58,6 +58,8 @@ let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
 let loadedIndex = null; // sentence whose clip is in audioEl.src
 let reachedEnd = false; // finished playing; Play repeats the last sentence
+/** The skip rules left nothing from the chosen place on, so nothing was started. */
+let nothingFromStart = false;
 let awaitingNextChapter = false; // the reader was asked for the next chapter
 let isLastChapter = false; // the reader answered that there is none
 /** Document data this player loaded first; Retry must not read another tab's. */
@@ -808,7 +810,7 @@ function toggleSkippedText() {
     readingSkippedText = !readingSkippedText;
     ownPlaybackData = {
         ...ownPlaybackData,
-        pendingStartIndex: sentences[currentIndex]?.blockIndex ??
+        pendingStartIndex: (nothingFromStart ? null : sentences[currentIndex]?.blockIndex) ??
             ownPlaybackData?.pendingStartIndex,
         pendingAutoplay: !isPaused && !reachedEnd,
     };
@@ -1411,6 +1413,7 @@ async function initialize({ retry = false } = {}) {
     currentIndex = 0;
     loadedIndex = null;
     reachedEnd = false;
+    nothingFromStart = false;
     isLastChapter = false;
     const retryData = retry ? ownPlaybackData : null;
     ownPlaybackData = retryData;
@@ -1550,7 +1553,8 @@ async function initialize({ retry = false } = {}) {
     }
 
     // The starting block may have nothing to read; go on from there, not from the top.
-    const startSentenceIndex = sentences.findIndex(s => s.blockIndex >= (data.pendingStartIndex || 0));
+    const startBlock = data.pendingStartIndex || 0;
+    const startSentenceIndex = sentences.findIndex(s => s.blockIndex >= startBlock);
     const initialIndex = startSentenceIndex !== -1
         ? startSentenceIndex : Math.max(0, sentences.length - 1);
 
@@ -1562,10 +1566,20 @@ async function initialize({ retry = false } = {}) {
     awaitingNextChapter = false;
     const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested &&
         !pausedWhileLoading;
-    navigate(initialIndex, shouldAutoplay);
+    // A file can hold several chapters: do not go back to the one before a skipped
+    // one. "Skip again" does go back, to the last sentence that is read.
+    nothingFromStart = !retry && startSentenceIndex === -1 &&
+        result.renderData.some((block, index) => index >= startBlock && block.skipped);
+    if (nothingFromStart) {
+        currentIndex = initialIndex;
+        showPlaybackEnd();
+    } else {
+        navigate(initialIndex, shouldAutoplay);
+    }
     if (sentences.length === 0 && result.skippedCount > 0) {
         statusEl.textContent = ONNX_NOTHING_TO_READ;
-    } else if (sentences.length === 0 && Object.keys(result.skippedByRule || {}).length > 0) {
+    } else if (nothingFromStart ||
+        (sentences.length === 0 && Object.keys(result.skippedByRule || {}).length > 0)) {
         statusEl.textContent = 'Your skip settings leave nothing to read here.';
         if (continuesReading && shouldAutoplay) requestNextChapter();
     }
@@ -1909,6 +1923,7 @@ async function navigate(index, forcePlay = null) {
         return;
     }
     reachedEnd = false;
+    nothingFromStart = false;
     const requestId = ++navigationRequestId;
 
     // Capture current intention before we pause (which clobbers isPaused)
