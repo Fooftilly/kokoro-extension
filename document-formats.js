@@ -146,14 +146,9 @@ function markdownBlocks(text) {
     };
     const lines = normalizeTextLineBreaks(text).split('\n');
     let commentsEnd = true; // false once a comment has no end in the rest of the file
-    // Keep the text of code fences as text; never execute Markdown HTML.
-    for (let i = 0; i < lines.length; i++) {
-        const rawLine = lines[i];
-        const line = rawLine.trim();
-        if (!line) {
-            flush();
-            continue;
-        }
+
+    // Each of these returns whether it has dealt with the line.
+    function readCode(rawLine, line) {
         if (fence) {
             // Only a bare run of the same character, at least as long, closes it.
             if (line.startsWith(fence) && !line.replaceAll(fence[0], '')) {
@@ -162,54 +157,56 @@ function markdownBlocks(text) {
             } else {
                 paragraph.push(line);
             }
-            continue;
+            return true;
         }
         const inCode = paragraph.length > 0 && paragraphKind === 'code';
         if (/^(?: {4}| {0,3}\t)/.test(rawLine) && (inCode || (!paragraph.length && !inList))) {
             paragraphKind = 'code';
             paragraph.push(line);
-            continue;
+            return true;
         }
         if (inCode) flush();
-        if (commentsEnd && line.startsWith('<!--') && !COMMENT_END.test(line.slice(4))) {
-            // Skip a comment over several lines, which may contain blank ones.
-            let last = i + 1;
-            while (last < lines.length && !COMMENT_END.test(lines[last])) last++;
-            commentsEnd = last < lines.length;
-            if (commentsEnd) {
-                flush();
-                const end = COMMENT_END.exec(lines[last]);
-                lines[last] = lines[last].slice(end.index + end[0].length).trim();
-                i = last - 1; // read what follows the comment
-                continue;
-            }
-        }
         const opening = /^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
-        if (opening) {
-            flush();
-            fence = opening[1] || opening[2];
-            continue;
-        }
+        if (!opening) return false;
+        flush();
+        fence = opening[1] || opening[2];
+        return true;
+    }
+
+    /** Skip a comment over several lines, which may contain blank ones. */
+    function skipComment(line, index) {
+        if (!commentsEnd || !line.startsWith('<!--') || COMMENT_END.test(line.slice(4))) return false;
+        let last = index + 1;
+        while (last < lines.length && !COMMENT_END.test(lines[last])) last++;
+        commentsEnd = last < lines.length;
+        if (!commentsEnd) return false;
+        flush();
+        const end = COMMENT_END.exec(lines[last]);
+        lines.fill('', index, last);
+        lines[last] = lines[last].slice(end.index + end[0].length).trim();
+        return true;
+    }
+
+    function readHeadingOrBreak(line) {
         const underline = /^(?:(=+)|-{2,})$/.exec(line);
         if (underline && paragraph.length && paragraphKind === 'text') {
             flush(underline[1] ? 'h1' : 'h2');
-            continue;
-        }
-        if (THEMATIC_BREAK.test(line)) {
-            flush();
-            inList = false;
-            continue;
+            return true;
         }
         const heading = /^(#{1,6})\s(.*)$/.exec(line);
+        if (!heading && !THEMATIC_BREAK.test(line)) return false;
+        flush();
+        inList = false;
         if (heading) {
-            flush();
-            inList = false;
             paragraphKind = 'text';
             // Closing hashes need a space before them: "# Learn C#" keeps its own.
             paragraph.push(heading[2].replace(/\s#+$/, ''));
             flush('h' + heading[1].length);
-            continue;
         }
+        return true;
+    }
+
+    function readText(rawLine, line) {
         // A ">" can also end a tag that was opened on an earlier line.
         const quote = !(line.startsWith('>') && endsInsideTag(paragraph)) &&
             /^>\s?(.*)$/.exec(line);
@@ -220,15 +217,24 @@ function markdownBlocks(text) {
             paragraphKind = 'list';
             inList = true;
             paragraph.push(item);
-            continue;
+            return;
         }
         if (!paragraph.length) {
-            if (REFERENCE_DEFINITION.test(content)) continue;
+            if (REFERENCE_DEFINITION.test(content)) return;
             paragraphKind = quote ? 'quote' : 'text';
             if (!/^\s/.test(rawLine)) inList = false;
         }
         paragraph.push(content);
     }
+
+    // Keep the text of code as text; never execute Markdown HTML.
+    lines.forEach((_, index) => {
+        const rawLine = lines[index]; // skipComment changes later lines
+        const line = rawLine.trim();
+        if (!line) flush();
+        else if (!readCode(rawLine, line) && !skipComment(line, index) &&
+            !readHeadingOrBreak(line)) readText(rawLine, line);
+    });
     flush();
     return blocks;
 }
