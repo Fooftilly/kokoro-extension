@@ -85,6 +85,23 @@
                 </div>
             </section>
 
+            <section id="siteProfileSection" class="settings-block" aria-labelledby="siteProfileHeading">
+                <h2 id="siteProfileHeading" class="section-heading">This website</h2>
+                <p id="siteProfileNote" class="note"></p>
+                <button type="button" id="siteProfileCreate" class="secondary-btn" hidden>Save profile for this site</button>
+                <div id="siteProfileControls" hidden>
+                    <div class="flex-item">
+                        <input type="checkbox" id="siteProfileEnabled" class="checkbox-radio">
+                        <label for="siteProfileEnabled" class="inline-label">Use this site's profile</label>
+                    </div>
+                </div>
+                <details id="siteProfileDetails" hidden>
+                    <summary>Saved site profiles</summary>
+                    <div id="siteProfileList" class="pronunciation-rule-list" role="list" aria-label="Saved site profiles"></div>
+                </details>
+                <p id="siteProfileStatus" class="note" role="status"></p>
+            </section>
+
             <section class="settings-block" aria-labelledby="voiceHeading">
                 <h2 id="voiceHeading" class="section-heading">Voice</h2>
                 <label id="voiceSectionLabel" class="subsection-label">Voice mixer</label>
@@ -400,6 +417,7 @@
     <script src="api-client.js"></script>
     <script src="backend-disclosure.js"></script>
     <script src="local-voice-mixing.js"></script>
+    <script src="site-profiles.js"></script>
     <script src="pronunciation-dictionary.js"></script>
     <script src="voice-presets.js"></script>
     <script src="voice-preview.js"></script>

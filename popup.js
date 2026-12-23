@@ -113,6 +113,11 @@ if (!PronunciationDict) {
     throw new Error('KokoroPronunciationDictionary required (load pronunciation-dictionary.js first)');
 }
 
+const SiteProfiles = globalThis.KokoroSiteProfiles;
+if (!SiteProfiles) {
+    throw new Error('KokoroSiteProfiles required (load site-profiles.js first)');
+}
+
 // Loaded via popup.html (Jest assigns both).
 const VoicePresets = globalThis.KokoroVoicePresets;
 const VoicePreview = globalThis.KokoroVoicePreview;
@@ -813,7 +818,18 @@ function selectedBackendValue() {
     return document.querySelector('input[name="ttsBackend"]:checked')?.value;
 }
 
+/** The origin whose profile the form edits, or null while it edits the general settings. */
+let editedSite = null;
+
+/** Local copies are general settings, which open players follow. */
+async function mirrorSettingsLocally(settings, site) {
+    const local = site ? SiteProfiles.splitSettings(settings).general : settings;
+    if (Object.keys(local).length > 0) await browser.storage.local.set(local);
+}
+
+/** While a site profile is edited, what it can hold is stored there, not in general. */
 function persistPopupSettings(settings, requestedBackend, selectionVersion) {
+    const site = editedSite;
     const pending = backendWriteTail.catch(() => {}).then(async () => {
         const current = { ...settings };
         if (Object.hasOwn(current, 'ttsBackend') &&
@@ -831,7 +847,14 @@ function persistPopupSettings(settings, requestedBackend, selectionVersion) {
             else current.onnxVoiceAsset = normalized;
         }
         if (Object.keys(current).length === 0) return false;
-        await browser.storage.sync.set(current);
+        const { profile, general } = site
+            ? SiteProfiles.splitSettings(current) : { profile: {}, general: current };
+        if (Object.keys(profile).length > 0) {
+            await changeSiteProfile(site, (saved) => saved && ({
+                ...saved, settings: { ...saved.settings, ...profile },
+            }));
+        }
+        if (Object.keys(general).length > 0) await browser.storage.sync.set(general);
         return Object.hasOwn(current, 'ttsBackend');
     });
     backendWriteTail = pending.catch(() => {});
@@ -937,7 +960,7 @@ async function resolveHostPermissionGranted(apiUrl, ttsBackend, permissionReques
 
 /** Take back an ONNX voice choice, unless a preset has filled in the form since. */
 async function showStoredOnnxVoice(formRevision) {
-    const stored = await browser.storage.sync.get({
+    const stored = await readFormSettings({
         onnxVoiceAsset: POPUP_SYNC_DEFAULTS.onnxVoiceAsset,
     });
     const onnxInput = document.getElementById('onnxVoiceAsset');
@@ -1020,11 +1043,12 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         if (formRevision !== voiceFormRevision) return saveOptions(false, options);
         // 1. Persist settings while retaining the previously saved backend when
         // the local model is unavailable (no silent FastAPI fallback).
+        const site = editedSite;
         await persistPopupSettings(settings, ttsBackend, selectionVersion);
-        await browser.storage.local.set({
+        await mirrorSettingsLocally({
             defaultSpeed, defaultVolume, autoScroll, highlightOnPage, autoplayReader,
             continuousReader, showFloatingButton, normalizationOptions, skipRules, theme,
-        });
+        }, site);
 
         // 2. Host permission for non-local URL (never call request() here after awaits)
         const hasPerm = !options.commitApiUrl || await resolveHostPermissionGranted(
@@ -1174,15 +1198,18 @@ function applyGeneralFormFields(items) {
     document.getElementById('norm_symbol').checked = norm.replace_remaining_symbols;
 }
 
+function popupDefaults() {
+    return {
+        ...POPUP_SYNC_DEFAULTS,
+        onnxVoiceAsset: LocalVoice.ONNX_FIXED_VOICE_ASSET || POPUP_SYNC_DEFAULTS.onnxVoiceAsset,
+        localVoice: LocalVoice.DEFAULT_MEDIAPIPE_VOICE || LocalVoice.DEFAULT_LOCAL_VOICE ||
+            POPUP_SYNC_DEFAULTS.localVoice,
+    };
+}
+
 const restoreOptions = async () => {
     try {
-        const defaults = {
-            ...POPUP_SYNC_DEFAULTS,
-            onnxVoiceAsset: LocalVoice.ONNX_FIXED_VOICE_ASSET || POPUP_SYNC_DEFAULTS.onnxVoiceAsset,
-            localVoice: LocalVoice.DEFAULT_MEDIAPIPE_VOICE || LocalVoice.DEFAULT_LOCAL_VOICE ||
-                POPUP_SYNC_DEFAULTS.localVoice,
-        };
-        const items = await browser.storage.sync.get(defaults);
+        const items = await browser.storage.sync.get(popupDefaults());
 
         applyThemeFromSettings(items.theme);
         document.getElementById('apiUrl').value = items.apiUrl;
@@ -1488,6 +1515,7 @@ async function testPronunciationWithActiveBackend() {
             pendingTitle: 'Pronunciation test',
             pendingNormalizationOptions: sync.normalizationOptions || POPUP_SYNC_DEFAULTS.normalizationOptions,
             pendingCustomPronunciations: PronunciationDict.serializeForStorage(pronunciationRules),
+            pendingSiteSettings: null,
             pendingAutoplay: true,
         });
         const opened = await browser.runtime.sendMessage({
@@ -1788,8 +1816,9 @@ async function applyVoicePreset(preset) {
         const defaultSpeed = document.getElementById('defaultSpeed').value;
         const settings = { ttsBackend: preset.backend, defaultSpeed };
         attachVoicePreference(settings, preset.backend);
+        const site = editedSite;
         const persisted = await persistPopupSettings(settings, preset.backend, version);
-        await browser.storage.local.set({ defaultSpeed });
+        await mirrorSettingsLocally({ defaultSpeed }, site);
         if (!persisted || version !== backendSelectionVersion) {
             if (applyVersion === presetApplyVersion) setVoiceNote('voicePresetStatus', '');
             return false;
@@ -1811,11 +1840,13 @@ async function applyVoicePreset(preset) {
     }
 }
 
+function describeServerVoice(voice) {
+    return parseVoiceString(voice).map(({ id, weight }) => (
+        weight === 1 ? id : id + ' ' + Math.round(weight * 100) + '%')).join(', ');
+}
+
 function describeVoicePreset(preset) {
-    const voice = preset.backend === 'fastapi'
-        ? parseVoiceString(preset.voice).map(({ id, weight }) => (
-            weight === 1 ? id : id + ' ' + Math.round(weight * 100) + '%')).join(', ')
-        : preset.voice;
+    const voice = preset.backend === 'fastapi' ? describeServerVoice(preset.voice) : preset.voice;
     return VoicePresets.BACKEND_LABELS[preset.backend] + ' · ' + voice + ' · ' + preset.speed + 'x';
 }
 
@@ -1900,6 +1931,185 @@ function bindVoicePresetUi() {
     });
 }
 
+// --- Site profiles (#205) ---
+
+/** Origin of the page that the popup was opened on, or null. */
+let currentSite = null;
+let siteProfiles = {};
+let siteProfileWriteTail = Promise.resolve();
+let formSiteRequest = 0;
+
+/** Stored settings as the form shows them, with those of the edited site. */
+async function readFormSettings(defaults, site = editedSite) {
+    const stored = await browser.storage.sync.get(defaults);
+    const profile = SiteProfiles.getProfile(siteProfiles, site);
+    if (!profile) return stored;
+    const own = SiteProfiles.splitSettings(profile.settings || {}).profile;
+    return {
+        ...stored,
+        ...Object.fromEntries(Object.entries(own).filter(([key]) => key in defaults)),
+    };
+}
+
+/**
+ * Change one profile on the latest stored list, in order. A change that
+ * returns null removes the profile.
+ */
+function changeSiteProfile(site, change) {
+    const operation = siteProfileWriteTail.then(async () => {
+        const key = SiteProfiles.STORAGE_KEY;
+        const stored = await browser.storage.local.get({ [key]: {} });
+        const profiles = { ...stored[key] };
+        const profile = change(SiteProfiles.getProfile(profiles, site));
+        if (profile) profiles[site] = profile;
+        else delete profiles[site];
+        await browser.storage.local.set({ [key]: profiles });
+        siteProfiles = profiles;
+        renderSiteProfiles();
+    });
+    siteProfileWriteTail = operation.catch(() => {});
+    return operation;
+}
+
+/** Switch the form between the general settings and those of the current site. */
+async function showFormFor(site) {
+    const request = ++formSiteRequest;
+    const items = await readFormSettings(popupDefaults(), site);
+    if (request !== formSiteRequest) return;
+    // Together with the fields, so that no save mixes two sets of settings.
+    editedSite = site;
+    // The backend is general, and its choice may still be waiting for a check.
+    applyVoiceFieldsFromSettings({ ...items, ttsBackend: selectedBackendValue() });
+    applyGeneralFormFields(items);
+    voiceFormRevision++;
+    renderSiteProfiles();
+}
+
+/** Every voice choice is kept, whichever backend is in use later. */
+function profileSettingsFromForm() {
+    return {
+        voice: serializeVoiceString(currentVoices),
+        mediaPipeVoice: LocalVoice.normalizeLocalVoiceId(
+            document.getElementById('mediaPipeVoice').value),
+        onnxVoiceAsset: selectedOnnxVoiceAsset(),
+        defaultSpeed: document.getElementById('defaultSpeed').value,
+        defaultVolume: document.getElementById('defaultVolume').value,
+        autoScroll: document.getElementById('autoScroll').checked,
+        highlightOnPage: document.getElementById('highlightOnPage').checked,
+        normalizationOptions: readNormalizationOptionsFromForm(),
+        skipRules: readSkipRulesFromForm(),
+    };
+}
+
+/** Run one action from the site section, and say how it went. */
+async function runSiteProfileAction(action, doneMessage) {
+    try {
+        await action();
+        setVoiceNote('siteProfileStatus', doneMessage);
+        return true;
+    } catch (error) {
+        setVoiceNote('siteProfileStatus',
+            'Could not save the profile: ' + (error?.message || error), true);
+        renderSiteProfiles();
+        return false;
+    }
+}
+
+function createSiteProfile() {
+    const site = currentSite;
+    const settings = profileSettingsFromForm();
+    return runSiteProfileAction(async () => {
+        await changeSiteProfile(site, () => ({ enabled: true, settings }));
+        await showFormFor(site);
+    }, 'Profile saved.');
+}
+
+function setSiteProfileEnabled(enabled) {
+    const site = currentSite;
+    return runSiteProfileAction(async () => {
+        await changeSiteProfile(site, (saved) => saved && ({ ...saved, enabled }));
+        await showFormFor(enabled ? site : null);
+    }, enabled ? 'Profile turned on.' : 'Profile turned off.');
+}
+
+function removeSiteProfile(site) {
+    return runSiteProfileAction(async () => {
+        await changeSiteProfile(site, () => null);
+        if (editedSite === site) await showFormFor(null);
+    }, 'Profile removed.');
+}
+
+function siteProfileNote(profile) {
+    if (!currentSite) return 'Site profiles are for web pages. Open one to give it its own settings.';
+    if (!profile) return currentSite + ' uses your general settings.';
+    if (editedSite !== currentSite) {
+        return 'The profile for ' + currentSite + ' is off. It uses your general settings.';
+    }
+    return 'Voice, playback, normalization, scrolling, highlighting and skip choices that you ' +
+        'change now apply only to ' + currentSite + '. The backend and all other settings are general.';
+}
+
+function siteProfileRow([site, profile]) {
+    const row = document.createElement('div');
+    row.className = 'pronunciation-rule-row';
+    row.setAttribute('role', 'listitem');
+    const main = document.createElement('div');
+    main.className = 'pronunciation-rule-main';
+    const name = document.createElement('div');
+    name.className = 'pronunciation-rule-match';
+    name.textContent = site;
+    const details = document.createElement('div');
+    details.className = 'pronunciation-rule-replacement';
+    const voice = describeServerVoice(profile.settings?.voice || '');
+    details.textContent = [
+        profile.enabled ? 'On' : 'Off', voice, profile.settings?.defaultSpeed + 'x',
+    ].filter(Boolean).join(' · ');
+    main.append(name, details);
+    const actions = document.createElement('div');
+    actions.className = 'pronunciation-rule-actions';
+    actions.append(voicePresetButton('Remove', { name: 'the profile for ' + site },
+        () => { void removeSiteProfile(site); }));
+    row.append(main, actions);
+    return row;
+}
+
+function renderSiteProfiles() {
+    const profile = SiteProfiles.getProfile(siteProfiles, currentSite);
+    const entries = Object.entries(siteProfiles).sort(([a], [b]) => a.localeCompare(b));
+    document.getElementById('siteProfileNote').textContent = siteProfileNote(profile);
+    document.getElementById('siteProfileCreate').hidden = !currentSite || Boolean(profile);
+    document.getElementById('siteProfileControls').hidden = !profile;
+    document.getElementById('siteProfileEnabled').checked = profile?.enabled === true;
+    document.getElementById('siteProfileDetails').hidden = entries.length === 0;
+    document.getElementById('siteProfileList').replaceChildren(...entries.map(siteProfileRow));
+}
+
+/** After the general settings are shown: find this page's profile, if any. */
+async function loadSiteProfile() {
+    try {
+        const [tabs, stored] = await Promise.all([
+            browser.tabs.query({ active: true, currentWindow: true }),
+            browser.storage.local.get({ [SiteProfiles.STORAGE_KEY]: {} }),
+        ]);
+        currentSite = SiteProfiles.siteForUrl(tabs?.[0]?.url);
+        siteProfiles = stored[SiteProfiles.STORAGE_KEY] || {};
+        renderSiteProfiles();
+        if (SiteProfiles.getProfile(siteProfiles, currentSite)?.enabled === true) {
+            await showFormFor(currentSite);
+        }
+    } catch (error) {
+        console.warn('Kokoro: site profiles are unavailable', error);
+    }
+}
+
+function bindSiteProfileUi() {
+    document.getElementById('siteProfileCreate').addEventListener('click', () => {
+        void createSiteProfile();
+    });
+    const enabled = document.getElementById('siteProfileEnabled');
+    enabled.addEventListener('change', () => { void setSiteProfileEnabled(enabled.checked); });
+}
+
 const searchInput = document.getElementById('voiceSearch');
 const dropdown = document.getElementById('voiceDropdown');
 
@@ -1975,7 +2185,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
-    restoreOptions();
+    void restoreOptions().then(loadSiteProfile);
 
     // Display version
     try {
@@ -1989,6 +2199,7 @@ document.addEventListener('DOMContentLoaded', () => {
     bindPronunciationUi();
     bindVoicePreviewUi();
     bindVoicePresetUi();
+    bindSiteProfileUi();
 
     // Setup Autosave Listeners
     const inputs = document.querySelectorAll('input, select');
@@ -1998,7 +2209,7 @@ document.addEventListener('DOMContentLoaded', () => {
             input.id === 'onnxVoiceAsset' ||
             input.name === 'ttsBackend' ||
             // The preview sample is not stored, and presets have their own Save (#206).
-            (input.id && /^voicePre(view|set)/.test(input.id)) ||
+            (input.id && /^(voicePre(view|set)|siteProfile)/.test(input.id)) ||
             // Pronunciation editor has its own Save rule / import persistence (#200).
             (input.id && input.id.startsWith('pronunciation'))) return;
 
@@ -2283,6 +2494,9 @@ if (typeof module !== 'undefined' && module.exports) {
             pronunciationRules = Array.isArray(rules) ? rules.slice() : [];
         },
         applyVoicePreset,
+        createSiteProfile,
+        setSiteProfileEnabled,
+        removeSiteProfile,
         saveVoicePreset,
         renameVoicePreset,
         removeVoicePreset,

@@ -60,6 +60,7 @@ describe('popup settings IA + shortcuts (#194 2+4)', () => {
             .map((el) => el.textContent.trim());
         expect(headings).toEqual([
             'How you listen',
+            'This website',
             'Voice',
             'Playback defaults',
             'Page & reader',

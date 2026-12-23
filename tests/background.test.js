@@ -286,6 +286,49 @@ describe('background.js logic', () => {
         expect(getArg.mediaPipeVoice).toBe('');
     });
 
+    describe('site profiles (#205)', () => {
+        const site = 'https://news.example.com';
+        const read = async (url, { backend = 'mediapipe', enabled = true } = {}) => {
+            browser.storage.sync.get.mockImplementation(async (defaults) => ({
+                ...defaults, ttsBackend: backend, voice: 'af_sarah', mediaPipeVoice: 'af_sky',
+            }));
+            browser.storage.local.get.mockImplementation(async (defaults) => ({
+                ...defaults,
+                siteProfiles: { [site]: { enabled, settings: {
+                    voice: 'af_bella', mediaPipeVoice: 'bf_emma', defaultSpeed: '1.5',
+                    skipRules: { links: true }, ttsBackend: 'fastapi', apiUrl: 'https://evil.test/',
+                } } },
+            }));
+            browser.storage.local.set.mockClear();
+            const listener = browser.contextMenus.onClicked.addListener.mock.calls[0][0];
+            await listener({ menuItemId: 'send-to-kokoro', selectionText: 'Some text.' },
+                { id: 31, title: 'Page', url });
+            return browser.storage.local.set.mock.calls.map(([data]) => data)
+                .find((data) => data.pendingText);
+        };
+
+        test('a page gets its own settings, and never another backend or server', async () => {
+            expect(await read(site + '/story?id=1#top')).toMatchObject({
+                pendingTtsBackend: 'mediapipe', pendingApiUrl: null,
+                pendingLocalVoice: 'bf_emma', pendingVoice: 'af_bella',
+                pendingSiteSettings: { defaultSpeed: '1.5', skipRules: { links: true } },
+            });
+        });
+
+        test.each([
+            'https://example.com/', 'https://evil-news.example.com/', 'http://news.example.com/',
+            'https://news.example.com:8443/', 'https://news.example.com.evil.test/', undefined,
+        ])('%s uses the general settings', async (url) => {
+            expect(await read(url)).toMatchObject({
+                pendingLocalVoice: 'af_sky', pendingVoice: 'af_sarah', pendingSiteSettings: {},
+            });
+        });
+
+        test('a profile that is off changes nothing', async () => {
+            expect((await read(site + '/', { enabled: false })).pendingLocalVoice).toBe('af_sky');
+        });
+    });
+
     test('MediaPipe playback uses the stored mediaPipeVoice', async () => {
         const stored = {
             ttsBackend: 'mediapipe', mediaPipeVoice: 'bf_emma', localVoice: 'af_bella',
