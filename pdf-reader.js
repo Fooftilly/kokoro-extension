@@ -235,6 +235,9 @@ function rowFromTextItem(item) {
         x: transform ? Number(transform[4]) || 0 : 0,
         y: transform ? Number(transform[5]) || 0 : 0,
         width: Number(item.width) || 0,
+        // Vertical glyph scale: the font size in points for ordinary text.
+        fontSize: transform
+            ? Math.hypot(Number(transform[2]) || 0, Number(transform[3]) || 0) : 0,
     };
 }
 
@@ -561,6 +564,17 @@ function orderPdfTextItems(rows) {
         .concat(orderedBody)
         .concat(sortPdfReadingOrder(below));
 }
+
+/** Text ending in a space or any hyphen continues without an added space. */
+const LINE_BREAKABLE_END = /[\s\u00ad\u2010\u2011-]$/;
+const STARTS_LOWERCASE = /^\p{Ll}/u;
+/** A lettered or Roman-numbered clause, such as "b)" or "iv.". */
+const LIST_LABEL = /^(?:[a-z]|[ivx]{2,5})[.)]\s/;
+/** Largest gap joined when a page does not show its own line pitch. */
+const DEFAULT_LINE_JOIN_GAP = 16;
+/** Largest line pitch relative to the font size: just above double spacing. */
+const WIDEST_LINE_SPACING = 2.6;
+
 /**
  * Decide whether two same-line PDF.js runs should be concatenated or spaced.
  * Contiguous fragments (font/style splits inside a word or number) sit within
@@ -568,7 +582,7 @@ function orderPdfTextItems(rows) {
  * Never treat a backwards horizontal jump as contiguous.
  */
 function joinPdfSameLineFragments(prev, next, currentText) {
-    if (/[\s-]$/.test(currentText) || /^\s/.test(next.str)) {
+    if (LINE_BREAKABLE_END.test(currentText) || /^\s/.test(next.str)) {
         return currentText + next.str;
     }
     const prevRight = prev.x + (Number(prev.width) || 0);
@@ -587,29 +601,115 @@ function joinPdfSameLineFragments(prev, next, currentText) {
     return currentText + ' ' + next.str;
 }
 
-function groupPdfParagraphs(orderedItems) {
-    if (!orderedItems.length) return [];
-    const paragraphs = [];
-    let current = orderedItems[0].str;
-    let prev = orderedItems[0];
-    for (let i = 1; i < orderedItems.length; i++) {
-        const item = orderedItems[i];
-        const yGap = Math.abs(prev.y - item.y);
-        const sameLine = yGap < 4;
-        if (sameLine) {
-            current = joinPdfSameLineFragments(prev, item, current);
-        } else if (yGap < 16) {
-            current += (/[\s-]$/.test(current) ? '' : ' ') + item.str;
+/**
+ * Group ordered runs into visual lines. A raised or lowered run, such as a
+ * footnote marker, stays in its line, and the widest run gives the line its
+ * baseline and font size.
+ */
+function groupPdfLines(orderedItems) {
+    const lines = [];
+    let line = null;
+    let prev = null;
+    for (const item of orderedItems) {
+        const yGap = prev ? Math.abs(prev.y - item.y) : Infinity;
+        const right = item.x + item.width;
+        // A marker sits beside the text; a line under a large title overlaps it.
+        const beside = () => line.runs.every((run) => (
+            item.x >= run.x + run.width - 1 || right <= run.x + 1));
+        if (yGap < 4 ||
+            (yGap < Math.max(prev?.fontSize || 0, item.fontSize) * 0.6 && beside())) {
+            line.text = yGap < 4 ? joinPdfSameLineFragments(prev, item, line.text)
+                : joinPdfLines(line.text, item.str);
+            line.runs.push(item);
+            line.left = Math.min(line.left, item.x);
+            line.right = Math.max(line.right, right);
+            if (item.width > line.main.width) line.main = item;
         } else {
-            const trimmed = current.replace(/\s+/g, ' ').trim();
-            if (trimmed) paragraphs.push(trimmed);
-            current = item.str;
+            line = { text: item.str, runs: [item], left: item.x, right, main: item };
+            lines.push(line);
         }
         prev = item;
     }
-    const trimmed = current.replace(/\s+/g, ' ').trim();
-    if (trimmed) paragraphs.push(trimmed);
-    return paragraphs;
+    return lines.map(({ text, left, right, main }) => (
+        { text, width: right - left, y: main.y, fontSize: main.fontSize }));
+}
+
+/** Value at a quartile (1 = lower, 3 = upper) of a non-empty list. */
+function quartile(values, n) {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor((sorted.length - 1) * n / 4)];
+}
+
+/**
+ * Largest gap that still continues a paragraph, for each rounded font size.
+ * Text set wider than the default limit gets one from its own line pitch, so
+ * 1.5- and double-spaced text is not split per line. The pitch is the lower
+ * quartile of plausible gaps, because paragraph gaps only ever raise it.
+ */
+function lineJoinGaps(lines) {
+    const gapsBySize = new Map();
+    for (let i = 1; i < lines.length; i++) {
+        const { y, fontSize } = lines[i];
+        const gap = lines[i - 1].y - y;
+        const size = Math.round(fontSize);
+        if (size !== Math.round(lines[i - 1].fontSize) ||
+            gap < fontSize * 0.8 || gap > fontSize * WIDEST_LINE_SPACING) continue;
+        if (gapsBySize.has(size)) gapsBySize.get(size).push(gap);
+        else gapsBySize.set(size, [gap]);
+    }
+    const limits = new Map();
+    for (const [size, gaps] of gapsBySize) {
+        const pitch = quartile(gaps, 1);
+        if (gaps.length > 1 && pitch >= DEFAULT_LINE_JOIN_GAP) limits.set(size, pitch * 1.25);
+    }
+    return limits;
+}
+
+/** Whether a line is long enough to have wrapped, not a one-line paragraph. */
+function looksWrapped(line, next, gap, typicalWidth) {
+    if (!line.width) return true;
+    // In widely spaced text, a page of only short lines is a list or a letter,
+    // or a narrow column if the next line goes on in lowercase.
+    const minimum = gap > line.fontSize * 1.5 && !STARTS_LOWERCASE.test(next.text)
+        ? line.fontSize * 15 : 0;
+    return line.width >= Math.max(typicalWidth * 0.7, minimum);
+}
+
+function joinPdfLines(current, next) {
+    // A soft hyphen between letters is the line break's. So is U+2010 before a
+    // lowercase letter. An ASCII "-" is kept: "well-/known" looks the same.
+    if ((/\p{L}\u00ad$/u.test(current) && /^\p{L}/u.test(next)) ||
+        (/\p{L}\u2010$/u.test(current) && STARTS_LOWERCASE.test(next))) {
+        return current.slice(0, -1) + next;
+    }
+    return current + (LINE_BREAKABLE_END.test(current) ? '' : ' ') + next;
+}
+
+function groupPdfParagraphs(orderedItems) {
+    const lines = groupPdfLines(orderedItems);
+    if (!lines.length) return [];
+    const limits = lineJoinGaps(lines);
+    const typicalWidth = quartile(lines.map((line) => line.width), 3);
+    const paragraphs = [lines[0].text];
+    for (let i = 1; i < lines.length; i++) {
+        const prev = lines[i - 1];
+        const line = lines[i];
+        const gap = Math.abs(prev.y - line.y);
+        const size = Math.round(line.fontSize);
+        // A full line followed by a lowercase word goes on, whatever the page's
+        // pitch, which single-spaced quotations of the same size can lower.
+        const limit = STARTS_LOWERCASE.test(line.text)
+            ? line.fontSize * WIDEST_LINE_SPACING : limits.get(size) || 0;
+        const joins = gap < DEFAULT_LINE_JOIN_GAP ||
+            (size === Math.round(prev.fontSize) && gap < limit && !LIST_LABEL.test(line.text) &&
+                looksWrapped(prev, line, gap, typicalWidth));
+        if (joins) paragraphs.push(joinPdfLines(paragraphs.pop(), line.text));
+        else paragraphs.push(line.text);
+    }
+    // Any soft hyphen left is a drawn one: some PDFs map "-" to U+00AD.
+    return paragraphs
+        .map((text) => text.replace(/\u00ad/g, '-').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
 }
 
 export async function extractPdfPageBlocks(pdf, pageNumber, options = {}) {
