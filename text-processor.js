@@ -231,6 +231,9 @@ export function processContent(blocks, segmenter, { latinOnly = false } = {}) {
                 const pronunciations = protectPronunciations(segText);
                 let spokenText = pronunciations.text;
 
+                // Compromise reads "10in-12in" as a range, but not after the rule below.
+                spokenText = spokenText.replace(/(\din)\b\.?\s*[-–]\s*(?=\d+(?:\.\d+)?in\b)/gi, '$1 to ');
+
                 // Attached inches ("27in", "12in.", "12-in", "24inx36in") are always a
                 // measurement, unlike "12 in"; compromise would split them. Not "2-in-1".
                 spokenText = spokenText.replace(
