@@ -50,6 +50,8 @@ let documentExportAvailable = false;
 let isPaused = false;
 let loadedIndex = null; // sentence whose clip is in audioEl.src
 let reachedEnd = false; // finished playing; Play repeats the last sentence
+let awaitingNextChapter = false; // the reader was asked for the next chapter
+let isLastChapter = false; // the reader answered that there is none
 /** Document data this player loaded first; Retry must not read another tab's. */
 let ownPlaybackData = null;
 let ignoreNextPause = false;
@@ -1120,10 +1122,13 @@ window.addEventListener('message', (event) => {
     } else if (event.source === window.parent && event.origin === window.location.origin &&
         event.data === 'RESUME_READER_AUTOPLAY') {
         readerPauseRequested = false;
+        awaitingNextChapter = false; // a new document replaces that chapter
     } else if (event.source === window.parent &&
         event.origin === window.location.origin &&
         event.data?.type === 'KOKORO_READER_LAST_CHAPTER' &&
         event.data.revision === activeReaderRevision) {
+        awaitingNextChapter = false;
+        isLastChapter = true;
         showPlaybackEnd();
     } else if (event.data && event.data.action === 'KOKORO_OVERLAY_STATE') {
         applyOverlayChromeState(event.data);
@@ -1197,9 +1202,10 @@ audioEl.addEventListener('ended', () => {
     const endedRequestId = navigationRequestId;
     setTimeout(() => {
         if (endedRequestId !== navigationRequestId) return;
-        if (continuousReaderEnabled && !readerPauseRequested && !isPaused &&
+        if (continuousReaderEnabled && !isLastChapter && !readerPauseRequested && !isPaused &&
             currentIndex === sentences.length - 1 &&
             Number.isSafeInteger(activeReaderRevision)) {
+            awaitingNextChapter = true;
             statusEl.textContent = 'Loading next chapter...';
             postToHostPage({
                 type: 'KOKORO_READER_CHAPTER_ENDED',
@@ -1213,6 +1219,7 @@ audioEl.addEventListener('ended', () => {
 
 audioEl.addEventListener('play', () => {
     isPaused = false;
+    reachedEnd = false; // media keys start the element without resume()
     playPauseBtn.textContent = "Pause";
     syncPlayPauseLabel();
     syncOriginPageHighlight();
@@ -1300,6 +1307,7 @@ async function initialize({ retry = false } = {}) {
     currentIndex = 0;
     loadedIndex = null;
     reachedEnd = false;
+    isLastChapter = false;
     const retryData = retry ? ownPlaybackData : null;
     ownPlaybackData = retryData;
     continuousReaderEnabled = false;
@@ -1433,7 +1441,11 @@ async function initialize({ retry = false } = {}) {
 
     // Default to true for regular websites (where pendingAutoplay is missing),
     // but respect the EPUB reader's preference if provided.
-    const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested;
+    // Pause pressed while this chapter was loading applies to it.
+    const pausedWhileLoading = awaitingNextChapter && isPaused;
+    awaitingNextChapter = false;
+    const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested &&
+        !pausedWhileLoading;
     navigate(initialIndex, shouldAutoplay);
     if (sentences.length === 0 && result.skippedCount > 0) {
         statusEl.textContent = ONNX_NOTHING_TO_READ;
@@ -1751,8 +1763,11 @@ function resume() {
 async function navigate(index, forcePlay = null) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
-        // Next during the last sentence has nowhere to go; let it finish.
-        if (!isPaused && !audioEl.paused && !audioEl.ended) return;
+        // Next during the last sentence has nowhere to go; let it finish,
+        // also when its audio is still being generated.
+        const generating = sentences.length > 0 && loadedIndex !== currentIndex;
+        const playing = !audioEl.paused && !audioEl.ended;
+        if (!isPaused && (generating || playing)) return;
         showPlaybackEnd();
         clearOriginPageHighlight();
         return;
