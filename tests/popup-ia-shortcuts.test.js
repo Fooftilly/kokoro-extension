@@ -61,6 +61,7 @@ describe('popup settings IA + shortcuts (#194 2+4)', () => {
         expect(headings).toEqual([
             'How you listen',
             'This website',
+            'Reading list',
             'Voice',
             'Playback defaults',
             'Page & reader',

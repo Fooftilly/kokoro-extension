@@ -55,6 +55,7 @@ Verified against the current source (not aspirational):
 - **Overlay playback** — play/pause, previous/next sentence, speed & volume; in-player **Space** play/pause and **Left/Right** (or `,` / `.`) prev/next when the player is focused; optional auto-scroll on the origin page with a “comfort zone” to reduce jumpiness. Compact mode is **draggable** with a persisted, viewport-clamped position, and **collapsible** (including full→floating) without stopping audio; Close still tears down the player. The player shows which backend is speaking (Server / MediaPipe / ONNX).
 - **Floating mic button** — optional on-page control (can be disabled in settings).
 - **Document reader** — open EPUB, DOCX, PDF (text-based), TXT, Markdown, or HTML from the popup; optional EPUB autoplay and continuous chapter playback.
+- **Reading list** — keep copies of web articles from the popup or the page's context menu, and play them one after another in the reader. Only the text is kept, in this browser (up to 50 articles). A copy does not change when the page does.
 - **Pasted text** — **Read Pasted Text** in the popup reads up to 200,000 characters that you paste or type. The text is not saved in the browser.
 - **Themes** — light/dark toggle in the popup.
 - **Keyboard shortcuts** — browser commands: Alt+A read article, Alt+, / Alt+. previous/next sentence, Alt+W close overlay; Firefox also suggests Alt+M for Open Document. Chrome does not assign a default Open Document shortcut (manifest limit of four suggested keys) — set one at `chrome://extensions/shortcuts`, or in Firefox via Add-ons → Manage extension shortcuts, or use the popup **Open Document** button. Overlay Space / Left / Right (or `,` / `.`) are in-player keys on both browsers and do not use those extension-command slots.
@@ -68,6 +69,7 @@ Verified against the current source (not aspirational):
 - That endpoint may be **localhost**, another machine on your **LAN**, or a **remote** host you choose. If you point it at a remote server, text leaves your browser over the network to that server.
 - If the configured URL uses **`http://`** (not **`https://`**) to a non-local host, that text is sent **unencrypted in transit**. LAN HTTP Kokoro setups remain supported; prefer HTTPS whenever the path is not a trusted local network.
 - Settings (API URL, voices, playback options, etc.) are stored primarily via **`browser.storage.sync`** (some values are also kept in `storage.local`). If browser sync is enabled, Chrome/Firefox may sync those settings through your browser account across devices; the extension does not run its own sync backend.
+- Articles in the **reading list** (text, title and web address) are stored in `storage.local`, which is not synced, until you remove them, or until they are finished and a full list needs the space. Reading positions and bookmarks of documents are stored there too.
 - There is **no** built-in telemetry or analytics in this extension.
 - See [`PrivacyPolicy.md`](./PrivacyPolicy.md) for the store-facing policy text.
 
