@@ -90,6 +90,7 @@ export default [
       'audio-manager.js',
       'audio-export.js',
       'sleep-timer.js',
+      'skip-rules.js',
       'media-controls.js',
       'document-export-limits.js',
       'model-data-store.js',

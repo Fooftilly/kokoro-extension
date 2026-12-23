@@ -212,6 +212,7 @@ function setupDOM() {
         <div id="timeEstimate"></div>
         <div id="loadingSpinner"></div>
         <div id="status">Ready</div>
+        <div id="skipRuleNotice" hidden><span id="skipRuleText"></span><button id="skipRuleToggle"></button></div>
         <div id="text-display"></div>
         <audio id="audio"></audio>
         <button id="playPause" aria-label="Pause playback">Pause</button>
@@ -980,6 +981,7 @@ describe('overlay.js logic', () => {
             expect(processContent).toHaveBeenCalledWith(
                 ownSnapshot.pendingContent,
                 expect.any(Intl.Segmenter),
+                expect.anything(),
             );
             expect(window.parent.postMessage.mock.calls.some(([message]) =>
                 message?.type === 'KOKORO_READER_RELOAD_READY' &&
@@ -1075,6 +1077,7 @@ describe('overlay.js logic', () => {
             expect(processContent).toHaveBeenCalledWith(
                 [{ type: 'text', content: '\u00a0' }],
                 expect.any(Intl.Segmenter),
+                expect.anything(),
             );
             expect(requested).toBe(true);
             expect(document.getElementById('status').textContent)

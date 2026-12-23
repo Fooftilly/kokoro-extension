@@ -40,7 +40,21 @@ describe('popup settings IA + shortcuts (#194 2+4)', () => {
         popup = harness.loadPopupModule();
     });
 
-    test('General tab lists How you listen → Voice → Playback → Page & reader', () => {
+    test('skip rules are off at first and saved when chosen (#203)', async () => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await new Promise((resolve) => setTimeout(resolve));
+        const boxes = [...document.querySelectorAll('input[id^="skip_"]')];
+        expect(boxes.map((box) => box.checked)).toEqual(boxes.map(() => false));
+        document.getElementById('skip_references').click();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(browser.storage.sync.set).toHaveBeenLastCalledWith(expect.objectContaining({
+            skipRules: {
+                citations: false, references: true, links: false, code: false, navigation: false,
+            },
+        }));
+    });
+
+    test('General tab lists How you listen → Voice → Playback → Page & reader → Skip', () => {
         const general = document.getElementById('general');
         const headings = [...general.querySelectorAll('.section-heading')]
             .map((el) => el.textContent.trim());
@@ -49,6 +63,7 @@ describe('popup settings IA + shortcuts (#194 2+4)', () => {
             'Voice',
             'Playback defaults',
             'Page & reader',
+            'Skip when reading',
         ]);
 
         const how = document.getElementById('howListenHeading').closest('.settings-block');

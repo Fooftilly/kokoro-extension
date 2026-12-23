@@ -49,6 +49,7 @@ Verified against the current source (not aspirational):
 - **Stream or download** — stream audio into the overlay player, or download a file.
 - **Voice mixer** — search voices from the API and blend multiple voices with weights.
 - **Text normalization** (toggleable) — contractions, transliteration of non-Latin scripts, dates/numbers, units, URLs, emails, phones, and related pronunciation prep in `text-processor.js`.
+- **Skip when reading** (off by default) — leave out citations and footnotes, reference lists, web addresses on their own, code in Markdown and HTML files, and navigation or PDF page numbers. The text stays visible, and one click in the player reads it after all.
 - **Overlay playback** — play/pause, previous/next sentence, speed & volume; in-player **Space** play/pause and **Left/Right** (or `,` / `.`) prev/next when the player is focused; optional auto-scroll on the origin page with a “comfort zone” to reduce jumpiness. Compact mode is **draggable** with a persisted, viewport-clamped position, and **collapsible** (including full→floating) without stopping audio; Close still tears down the player. The player shows which backend is speaking (Server / MediaPipe / ONNX).
 - **Floating mic button** — optional on-page control (can be disabled in settings).
 - **Document reader** — open EPUB, DOCX, PDF (text-based), TXT, Markdown, or HTML from the popup; optional EPUB autoplay and continuous chapter playback.

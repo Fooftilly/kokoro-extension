@@ -185,6 +185,33 @@
                 </div>
             </section>
 
+            <section class="settings-block" aria-labelledby="skipHeading">
+                <h2 id="skipHeading" class="section-heading">Skip when reading</h2>
+                <p class="note">Skipped text stays visible in the player, where you can also have it read.</p>
+                <div class="flex-column page-reader-toggles">
+                    <div class="flex-item">
+                        <input type="checkbox" id="skip_citations" class="checkbox-radio">
+                        <label for="skip_citations" class="inline-label">Citations and footnotes, such as [3]</label>
+                    </div>
+                    <div class="flex-item mt-2">
+                        <input type="checkbox" id="skip_references" class="checkbox-radio">
+                        <label for="skip_references" class="inline-label">Reference lists</label>
+                    </div>
+                    <div class="flex-item mt-2">
+                        <input type="checkbox" id="skip_links" class="checkbox-radio">
+                        <label for="skip_links" class="inline-label">Web addresses on their own line</label>
+                    </div>
+                    <div class="flex-item mt-2">
+                        <input type="checkbox" id="skip_code" class="checkbox-radio">
+                        <label for="skip_code" class="inline-label">Code in Markdown and HTML files</label>
+                    </div>
+                    <div class="flex-item mt-2">
+                        <input type="checkbox" id="skip_navigation" class="checkbox-radio">
+                        <label for="skip_navigation" class="inline-label">Navigation and PDF page numbers</label>
+                    </div>
+                </div>
+            </section>
+
             <details id="shortcutsCheatSheet" class="shortcuts-sheet">
                 <summary>Keyboard shortcuts</summary>
                 <p id="shortcutsIntro" class="note shortcuts-intro">

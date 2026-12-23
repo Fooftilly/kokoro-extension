@@ -4,11 +4,13 @@ import {
     decodeTextDocument,
     parseTextDocument,
 } from './document-formats.js';
+import { isNoteMark, skipRoleForElement } from './skip-rules.js';
 import { MAX_DOCX_ARCHIVE_BYTES, parseDocxDocument } from './docx-reader.js';
 import {
     DOCUMENT_EXPORT_LIMITS,
     MAX_EPUB_EXPORT_SECTION_BYTES,
     assertDocumentCollectionBudget,
+    escapePlainTextAsHtml,
     toTextOnlyExportBlocks,
     blocksSpeakableCharCount,
 } from './document-export-limits.js';
@@ -1783,6 +1785,7 @@ function appendMergedTextBlocks(mergedBlocks, blocks) {
                 if (endsInNoPunct || startsLower) {
                     last.content += ' ' + b.content;
                     last.html += ' ' + b.html;
+                    if (last.role !== b.role) delete last.role; // Mixed text is read.
                     separators++;
                     if (b.ids && b.ids.length > 0) {
                         last.ids = [...new Set([...(last.ids || []), ...b.ids])];
@@ -1949,11 +1952,13 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
     const usedIds = new Set();
     let pendingIds = [];
 
-    function descendantSpeakableText(node) {
+    /** asHtml: escaped, and with note marks still recognizable to skip rules. */
+    function descendantSpeakableText(node, asHtml = false) {
         if (!node) return '';
         if (node.nodeType === Node.TEXT_NODE ||
             node.nodeType === Node.CDATA_SECTION_NODE) {
-            return node.textContent || '';
+            const own = node.textContent || '';
+            return asHtml ? escapePlainTextAsHtml(own) : own;
         }
         if (node.nodeType !== Node.ELEMENT_NODE) {
             return '';
@@ -1963,7 +1968,10 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
         }
         let text = '';
         for (const child of node.childNodes) {
-            text += descendantSpeakableText(child);
+            text += descendantSpeakableText(child, asHtml);
+        }
+        if (asHtml && isNoteMark(node)) {
+            return '<sup role="doc-noteref">' + text + '</sup>';
         }
         return text;
     }
@@ -2001,9 +2009,15 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 
                 const type = ['p', 'li', 'blockquote'].includes(tagName) ? 'text' : tagName;
                 const content = descendantSpeakableText(node).trim();
-                blocks.push(resolveImages
+                const entry = resolveImages
                     ? { type, content, ids: [...pendingIds], html: node.innerHTML }
-                    : { type, content });
+                    : { type, content };
+                if (!resolveImages && node.querySelector('sup, [role="doc-noteref"]')) {
+                    entry.exportHtml = descendantSpeakableText(node, true).trim();
+                }
+                const role = skipRoleForElement(node);
+                if (role) entry.role = role;
+                blocks.push(entry);
                 pendingIds = []; // Reset after assigning to a block
             } else if (tagName === 'img') {
                 if (resolveImages) {

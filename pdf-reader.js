@@ -372,6 +372,8 @@ async function collectRowsFromPageStream(page, limits = {}) {
     return collectRowsFromAsyncIterable(stream, streamLimits);
 }
 
+const PDF_PAGE_NUMBER = /^(?:[-–]\s*)?(?:page\s+)?\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?(?:\s*[-–])?$/i;
+
 function blocksFromParagraphs(paragraphs) {
     const blocks = [];
     for (const paragraph of paragraphs) {
@@ -392,7 +394,12 @@ export function blocksFromPdfTextContent(textContent, options = {}) {
         ? collectPdfTextRows(textContent, options)
         : (Array.isArray(textContent) ? textContent : []);
     if (!rows.length) return [];
-    return blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    // A page number stands alone at the top or bottom of the page.
+    for (const edge of new Set([blocks[0], blocks.at(-1)])) {
+        if (edge && PDF_PAGE_NUMBER.test(edge.content)) edge.role = 'navigation';
+    }
+    return blocks;
 }
 
 function byReadingOrder(a, b) {

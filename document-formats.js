@@ -1,5 +1,7 @@
 // Plain-document parsing for the reader. This module never executes file HTML,
 // loads external resources or creates unsanitized markup for the speech player.
+import { skipRoleForElement } from './skip-rules.js';
+
 export const MAX_TEXT_DOCUMENT_BYTES = 4 * 1024 * 1024;
 
 const extensions = new Map([
@@ -141,6 +143,7 @@ function markdownBlocks(text) {
         const joined = paragraph.join(' ');
         const entry = block(type, fence || paragraphKind === 'code'
             ? joined : cleanMarkdownInline(joined));
+        if (entry && (fence || paragraphKind === 'code')) entry.role = 'code';
         if (entry) blocks.push(entry);
         paragraph = [];
     };
@@ -334,7 +337,7 @@ function htmlBlocks(text) {
     }
 
     const containers = new Set([
-        'div', 'section', 'article', 'main', 'header', 'footer',
+        'div', 'section', 'article', 'main', 'header', 'footer', 'nav', 'aside',
         'ul', 'ol', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
     ]);
 
@@ -342,9 +345,13 @@ function htmlBlocks(text) {
         // Inline descendants belong to the same sentence: splitting a
         // <div>Read<em>er</em>.</div> at every text node loses "er" and ".".
         let inlineText = '';
+        const add = (entry, element) => {
+            if (!entry) return;
+            const role = skipRoleForElement(element);
+            results.push(role ? { ...entry, role } : entry);
+        };
         const flush = () => {
-            const entry = block('text', inlineText);
-            if (entry) results.push(entry);
+            add(block('text', inlineText), container);
             inlineText = '';
         };
         for (const node of container.childNodes) {
@@ -360,8 +367,7 @@ function htmlBlocks(text) {
                 flush();
             } else if (meaningful.has(name)) {
                 flush();
-                const entry = block(/^h[1-6]$/.test(name) ? name : 'text', safeText(node));
-                if (entry) results.push(entry);
+                add(block(/^h[1-6]$/.test(name) ? name : 'text', safeText(node)), node);
             } else if (containers.has(name)) {
                 flush();
                 visitChildren(node);
