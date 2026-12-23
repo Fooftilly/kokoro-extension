@@ -1799,6 +1799,10 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    document.getElementById('pasteTextBtn')?.addEventListener('click', () => {
+        browser.tabs.create({ url: 'reader.html#paste' });
+    });
+
     void refreshShortcutsCheatSheet();
 });
 

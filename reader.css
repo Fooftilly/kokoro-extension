@@ -359,7 +359,7 @@ body {
     z-index: 100;
     display: flex;
     justify-content: center;
-    align-items: center;
+    overflow: auto;
     transition: background-color 0.2s ease;
 }
 
@@ -369,6 +369,7 @@ body {
 }
 
 .picker-content {
+    margin: auto; /* centred, and reachable by scrolling in a low window */
     text-align: center;
     padding: 60px 40px;
     border: 2px dashed var(--border-color);
@@ -474,3 +475,21 @@ body {
 .app-container:not(.sidebar-hidden) .floating-sidebar-btn {
     display: none;
 }
+/* Pasted text (#202) */
+.paste-form { margin-top: 20px; text-align: left; }
+.paste-form textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 6px 0;
+    padding: 8px;
+    font: inherit;
+    font-size: 14px;
+    color: inherit;
+    background: transparent;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    resize: vertical;
+}
+.paste-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.paste-note { margin: 0; font-size: 12px; }
