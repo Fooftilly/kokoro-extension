@@ -1355,6 +1355,9 @@ window.addEventListener('message', (event) => {
     }
 });
 
+/** Settings of the website that this text came from. */
+let siteSettings = {};
+
 const PREFERENCE_KEYS = [
     'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'theme', 'skipRules',
 ];
@@ -1377,7 +1380,7 @@ async function readPendingPlaybackData({ preferencesOnly }) {
     if (!preferencesOnly) {
         keys.push(
             'pendingText', 'pendingContent', 'pendingTitle',
-            'pendingCustomPronunciations', 'pendingStartIndex',
+            'pendingCustomPronunciations', 'pendingSiteSettings', 'pendingStartIndex',
             'pendingAutoplay', 'pendingContinuousReader',
             'pendingReaderReloadRevision',
             'pendingDocumentExportAvailable', 'pendingChapterStarts',
@@ -1443,6 +1446,9 @@ async function initialize({ retry = false } = {}) {
         return;
     }
     const data = { ...stored, ...ownData };
+    // The website's own settings win over the general ones (#205).
+    Object.assign(data, data.pendingSiteSettings);
+    siteSettings = data.pendingSiteSettings || {};
     skipRules = normalizeSkipRules(data.skipRules);
     // The reader keeps this choice for the other chapters of a document.
     if (!retry && !readerSnapshot) readingSkippedText = false;
@@ -2056,11 +2062,13 @@ async function navigate(index, forcePlay = null) {
 
 // Handle theme changes in real-time
 browser.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === 'local' && changes.autoScroll) {
+    // General choices do not change a player that follows its website's profile.
+    if (areaName === 'local' && changes.autoScroll && !('autoScroll' in siteSettings)) {
         autoScrollChangeRevision++;
         window.kokoroAutoScroll = changes.autoScroll.newValue === true;
     }
-    if (areaName === 'local' && changes.highlightOnPage) {
+    if (areaName === 'local' && changes.highlightOnPage &&
+        !('highlightOnPage' in siteSettings)) {
         highlightOnPageChangeRevision++;
         window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
         syncOriginPageHighlight();

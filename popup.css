@@ -848,6 +848,11 @@ button:hover {
 .backend-picker p { margin: 7px 0 0; line-height: 1.35; }
 .footer-hint { margin: 0 0 10px; line-height: 1.3; }
 
+/* Site profiles (#205) */
+#siteProfileNote { overflow-wrap: anywhere; }
+#siteProfileDetails { margin-top: 8px; }
+#siteProfileDetails summary { cursor: pointer; user-select: none; }
+
 /* Voice preview and presets (#206) */
 .voice-preview-row { display: flex; gap: 6px; align-items: center; }
 .voice-preview-row input { flex: 1; min-width: 0; margin: 0; box-sizing: border-box; }

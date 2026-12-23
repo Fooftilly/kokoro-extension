@@ -3,6 +3,7 @@ try {
         importScripts('browser-polyfill.min.js');
         importScripts('tts-providers.js');
         importScripts('local-voice-mixing.js');
+        importScripts('site-profiles.js');
         importScripts('toolbar-status.js');
         // Classic catalog lite + readiness (Chrome SW cannot dynamic-import ES modules).
         importScripts('model-catalog-lite.js');
@@ -17,6 +18,9 @@ try {
 const TtsProviders = typeof require === 'function'
     ? require('./tts-providers.js')
     : globalThis.KokoroTtsProviders;
+const SiteProfiles = typeof require === 'function'
+    ? require('./site-profiles.js')
+    : globalThis.KokoroSiteProfiles;
 const LocalVoice = typeof require === 'function'
     ? require('./local-voice-mixing.js')
     : globalThis.KokoroLocalVoiceMixing;
@@ -372,6 +376,17 @@ async function showPlayerInTab(tabId, mode) {
     }
 }
 
+/** What this page's own profile changes; nothing if it cannot be read (#205). */
+async function siteSettingsForPage(url) {
+    try {
+        const stored = await browser.storage.local.get({ [SiteProfiles.STORAGE_KEY]: {} });
+        return SiteProfiles.settingsForUrl(stored?.[SiteProfiles.STORAGE_KEY], url);
+    } catch (error) {
+        console.warn('Cannot read site profiles', error);
+        return {};
+    }
+}
+
 async function handleTtsAction(tab, actionType, selectionText = "") {
     let text = "";
     let structuredContent = null;
@@ -437,6 +452,8 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
         },
         customPronunciations: {}
     });
+    const siteSettings = await siteSettingsForPage(tab.url);
+    Object.assign(settings, siteSettings);
 
     let backend;
     let apiUrl;
@@ -531,6 +548,7 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
                 pendingTitle: tab.title,
                 pendingNormalizationOptions: settings.normalizationOptions,
                 pendingCustomPronunciations: settings.customPronunciations,
+                pendingSiteSettings: SiteProfiles.playerSettings(siteSettings),
                 pendingAutoplay: true
             });
 
@@ -652,7 +670,9 @@ async function fetchTtsAudio(request) {
 browser.runtime.onMessage.addListener(async (request, sender) => {
     if (request.action === "REQUEST_TTS" && request.text) {
         if (sender.tab) {
-            await handleTtsAction(sender.tab, "send-to-kokoro", request.text);
+            // Without the tabs permission, the tab itself may come without its URL.
+            await handleTtsAction({ ...sender.tab, url: sender.tab.url || sender.url },
+                "send-to-kokoro", request.text);
         }
         return;
     }

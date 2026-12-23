@@ -329,6 +329,20 @@ describe('overlay playback with the real audio manager', () => {
         });
     });
 
+    test('a website profile wins over general settings, also when those change (#205)', async () => {
+        Object.assign(sync, { defaultSpeed: '1.0', autoScroll: false, skipRules: {} });
+        await open({
+            ...article('Story', 'Sentence one is here.'),
+            pendingSiteSettings: { defaultSpeed: '1.5', autoScroll: true },
+        });
+        expect(audio.playbackRate).toBe(1.5);
+        expect(window.kokoroAutoScroll).toBe(true);
+        const [listener] = browser.storage.onChanged.addListener.mock.calls[0];
+        listener({ autoScroll: { newValue: false }, highlightOnPage: { newValue: true } }, 'local');
+        expect(window.kokoroAutoScroll).toBe(true);
+        expect(window.kokoroHighlightOnPage).toBe(true); // not part of this profile
+    });
+
     describe('skip rules (#203)', () => {
         const paper = {
             ...article('Paper', 'x'),

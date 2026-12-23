@@ -13,6 +13,7 @@ Guidance for humans and coding agents working in this repository.
 | `popup.html` / `popup.js` / `popup.css` | Settings UI: three backend cards, API URL, voice mixer / MediaPipe voice / fixed ONNX asset, Test TTS backends CTA, theme |
 | `backend-disclosure.js` | Popup / download footprint disclosure copy for the three backends (#58) |
 | `local-voice-mixing.js` | FastAPI vs MediaPipe vs ONNX voice prefs (#59): separate keys, single-voice / fixed-asset policy |
+| `site-profiles.js` | Settings per website: exact origin match, never the backend or server (#205) |
 | `api-client.js` | Popup API helpers: voice-list normalization, connection/voice fetch error kinds |
 | `overlay.html` / `overlay.js` / `overlay.css` | In-page TTS player overlay |
 | `reader.html` / `reader.js` / `reader.css` | EPUB / DOCX / PDF / text reader page |

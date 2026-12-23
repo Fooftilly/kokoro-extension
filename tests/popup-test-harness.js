@@ -108,6 +108,7 @@ function installDefaultPopupGlobals({
     Object.assign(global, { KokoroLocalVoiceMixing: require('../local-voice-mixing.js') });
     Object.assign(global, { KokoroBackendDisclosure: require('../backend-disclosure.js') });
     Object.assign(global, { KokoroPronunciationDictionary: require('../pronunciation-dictionary.js') });
+    Object.assign(global, { KokoroSiteProfiles: require('../site-profiles.js') });
     Object.assign(global, { KokoroVoicePresets: require('../voice-presets.js') });
     Object.assign(global, { KokoroVoicePreview: require('../voice-preview.js') });
 }

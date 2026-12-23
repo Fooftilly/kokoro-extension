@@ -2229,6 +2229,7 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         pendingTitle: title || 'Document',
         pendingNormalizationOptions: settings.normalizationOptions,
         pendingCustomPronunciations: settings.customPronunciations,
+        pendingSiteSettings: null, // A document has no website.
         pendingStartIndex: startIndex,
         pendingChapterStarts: requestedBook
             ? chapterStartBlocks(chapterContent, sourceHref) : [],
