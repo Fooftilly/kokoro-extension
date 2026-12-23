@@ -613,8 +613,8 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
 
     describe('paragraph grouping', () => {
         const lines = (entries) => blocksFromPdfTextContent({
-            items: entries.map(([str, y, size = 12]) => (
-                { str, transform: [size, 0, 0, size, 72, y], width: 200 })),
+            items: entries.map(([str, y, size = 12, width = 440, x = 72]) => (
+                { str, transform: [size, 0, 0, size, x, y], width })),
         }).map((block) => block.content);
 
         test.each([[14, 26], [20, 34], [24, 40]])(
@@ -636,6 +636,43 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
                 .toEqual(['Large print text.']);
         });
 
+        test('a small gap still separates single-spaced paragraphs (#281)', () => {
+            expect(lines([
+                ['One starts', 700], ['and ends.', 686, 12, 200],
+                ['Two starts', 669], ['and ends.', 655, 12, 200],
+            ])).toEqual(['One starts and ends.', 'Two starts and ends.']);
+        });
+
+        test('single-spaced footnotes do not split double-spaced text (#281)', () => {
+            expect(lines([
+                ['Body one', 700], ['two', 672], ['three', 644], ['four.', 616, 12, 200],
+                ['Note one', 560, 10], ['two', 548, 10], ['three', 536, 10], ['four.', 524, 10],
+            ])).toEqual(['Body one two three four.', 'Note one two three four.']);
+        });
+
+        test('a raised footnote marker does not split its paragraph (#281)', () => {
+            expect(lines([
+                ['Body one', 700], ['two is a longer run of body text', 679, 12, 300],
+                ['1', 684, 8, 4, 372], ['three', 679, 12, 130, 380], ['four.', 658],
+                // Runs are sorted by height, so the marker comes before its line.
+            ])).toEqual(['Body one 1 two is a longer run of body text three four.']);
+        });
+
+        test.each([
+            ['a letter', [['Dear Ms. Smith,', 700, 12, 85],
+                ['Thank you for your letter.', 674, 12, 135], ['Kind regards,', 648, 12, 70]]],
+            ['a double-spaced list', [['Opening remarks', 700, 12, 88],
+                ['Budget review', 672, 12, 76], ['New members', 644, 12, 74]]],
+        ])('keeps the one-line paragraphs of %s apart (#281)', (_name, entries) => {
+            expect(lines(entries)).toEqual(entries.map(([text]) => text));
+        });
+
+        test('keeps a heading apart from double-spaced text (#281)', () => {
+            expect(lines([
+                ['Methods', 700, 12, 50], ['Body one', 672], ['two', 644], ['three.', 616],
+            ])).toEqual(['Methods', 'Body one two three.']);
+        });
+
         test('one-line paragraphs do not raise the pitch of single-spaced text (#281)', () => {
             expect(lines([
                 ['One.', 700], ['Two.', 672], ['Three.', 644],
@@ -645,12 +682,18 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
 
         test.each([
             ['a soft hyphen', 'The infor\u00ad', 'mation was useful.', 'The information was useful.'],
+            ['a soft hyphen between digits', 'See pages 10\u00ad', '12 for more.', 'See pages 10-12 for more.'],
             ['U+2010', 'The infor\u2010', 'mation was useful.', 'The information was useful.'],
             ['U+2010 before a capital', 'The Anglo\u2010', 'Saxon era.', 'The Anglo\u2010Saxon era.'],
             ['U+2011', 'A well\u2011', 'known fact.', 'A well\u2011known fact.'],
             ['an ASCII hyphen', 'A well-', 'known fact.', 'A well-known fact.'],
         ])('joins a word split by %s (#282)', (_name, first, second, expected) => {
             expect(lines([[first, 700], [second, 686]])).toEqual([expected]);
+        });
+
+        test('reads a soft hyphen inside a line as a hyphen (#282)', () => {
+            expect(lines([['Pages 10\u00ad12 of the well\u00adknown report.', 700]]))
+                .toEqual(['Pages 10-12 of the well-known report.']);
         });
     });
 });
