@@ -536,6 +536,42 @@ describe('background.js logic', () => {
                 expect(browser.tabs.update).toHaveBeenCalledWith(5, { active: true });
             });
 
+            describe('after Go to page has opened the address again', () => {
+                const reopened = { url: source.url, tabId: 5, windowId: 1 };
+                const goAgain = () => send(player, { action: 'GO_TO_SOURCE_PAGE', source: reopened });
+                const moveAgain = () => send(player,
+                    { action: 'MOVE_PLAYER_TO_PAGE', session: { index: 4 }, source: reopened });
+
+                beforeEach(() => {
+                    tab = { id: 5, windowId: 1, status: 'complete' };
+                    page = () => Promise.reject(new Error('no receiver'));
+                });
+
+                test('a page of the browser is not taken for the page', async () => {
+                    await goAgain();
+                    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+                    await expect(moveAgain()).resolves.toEqual({ success: false, reason: 'gone' });
+                });
+
+                test('a page that still loads is not opened twice', async () => {
+                    tab.status = 'loading';
+                    await expect(goAgain()).resolves.toEqual(reopened);
+                    expect(browser.tabs.create).not.toHaveBeenCalled();
+                });
+
+                test('the player waits until the page has loaded', async () => {
+                    tab.status = 'loading';
+                    const answer = moveAgain();
+                    await jest.advanceTimersByTimeAsync(3000);
+                    expect(returned()).toBeUndefined();
+                    page = async () => ({ url: source.url, loadedAt: 12 });
+                    await jest.advanceTimersByTimeAsync(200);
+                    await send({ ...sender, tab: { id: 5 } },
+                        { action: 'TAKE_RETURNED_SESSION', id: returned() });
+                    await expect(answer).resolves.toEqual({ success: true });
+                });
+            });
+
             test('a private page opens only in a private window', async () => {
                 tab = null;
                 const privately = { ...player, tab: { ...player.tab, incognito: true } };

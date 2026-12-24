@@ -932,8 +932,10 @@ async function sourceTab(source) {
     if (!tab || tab.discarded) return tab;
     const page = await pageInTab(tab.id);
     if (page === undefined) return tab; // frozen, so nobody has gone to another page there
-    const isSame = page?.loadedAt === source.loadedAt || // its address can change as it scrolls
-        (page && withoutHash(page.url) === withoutHash(source.url));
+    // Without an answer it can only be the page that goToSourcePage opened and that still loads.
+    if (!page) return !source.loadedAt && tab.status === 'loading' ? tab : null;
+    const isSame = page.loadedAt === source.loadedAt || // its address can change as it scrolls
+        withoutHash(page.url) === withoutHash(source.url);
     return isSame ? tab : null;
 }
 
@@ -942,7 +944,7 @@ async function showTab({ id, windowId }) {
     await browser.windows?.update(windowId, { focused: true });
 }
 
-/** An unloaded page loads again when its tab is shown. Wait until it can take a player. */
+/** Wait until a page that loads, or that loads again now that its tab is shown, can take a player. */
 async function untilPageAnswers(tabId) {
     const end = Date.now() + PAGE_LOAD_TIMEOUT_MS;
     while (!await pageInTab(tabId) && Date.now() < end) {
@@ -990,7 +992,7 @@ async function movePlayerToPage({ session, source }, sender) {
     if (await answerInTime(hasPlayer(tab))) return { success: false, reason: 'busy' };
     const sessionId = crypto.randomUUID();
     await showTab(tab); // first, because a hidden page may not start to play
-    if (tab.discarded) await untilPageAnswers(tab.id);
+    if (tab.discarded || tab.status === 'loading') await untilPageAnswers(tab.id);
     const result = await handOver(returnedSessionKey(tab.id, sessionId), session,
         () => showPlayerInTab(tab.id, 'popup', sessionId));
     // The window says what went wrong, so it has to be seen.
