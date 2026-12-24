@@ -191,10 +191,28 @@
         return typeof ch === 'string' && WORD_CHAR_RE.test(ch) && !UNSPACED_SCRIPT_RE.test(ch);
     }
 
-    function matchesAt(text, index, match, caseSensitive) {
-        const slice = text.slice(index, index + match.length);
-        if (caseSensitive) return slice === match;
-        return slice.toLowerCase() === match.toLowerCase();
+    /** Characters that people and typesetting programs write in more than one way. */
+    const VARIANT_CLASSES = ["['\\u2018\\u2019\\u02BC]", '["\\u201C\\u201D]', '[-\\u2010\\u2011]'];
+    const VARIANTS = VARIANT_CLASSES.map((source) => new RegExp(source));
+
+    function charPattern(char) {
+        const variant = VARIANTS.findIndex((re) => re.test(char));
+        if (variant !== -1) return VARIANT_CLASSES[variant];
+        // Accents can be stored as characters of their own ("e" + U+0301).
+        const decomposed = char.normalize('NFD');
+        if (decomposed !== char) return `(?:${char}|${decomposed})`;
+        return char.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&');
+    }
+
+    /**
+     * A pattern for the literal text of a rule, to be tried at one position.
+     * A space stands for any white space, because pages also use no-break
+     * spaces and line breaks between words.
+     */
+    function matchPattern({ match, caseSensitive }) {
+        const source = match.normalize('NFC').split(/\s+/)
+            .map((part) => Array.from(part, charPattern).join('')).join('\\s+');
+        return new RegExp(source, caseSensitive ? 'uy' : 'iuy');
     }
 
     function respectsBoundary(text, index, length, wordBoundary) {
@@ -252,23 +270,23 @@
 
         if (enabled.length === 0) return text;
 
+        const patterns = enabled.map(matchPattern);
         let out = '';
         let i = 0;
         while (i < text.length) {
-            let hit = null;
-            for (const rule of enabled) {
-                if (i + rule.match.length > text.length) continue;
-                if (!matchesAt(text, i, rule.match, rule.caseSensitive)) continue;
-                if (!respectsBoundary(text, i, rule.match.length, rule.wordBoundary !== false)) continue;
-                hit = rule;
-                break; // already longest-first
-            }
+            let length = 0;
+            const hit = enabled.find((rule, index) => { // already longest-first
+                patterns[index].lastIndex = i;
+                length = patterns[index].exec(text)?.[0].length || 0;
+                return length > 0 && respectsBoundary(text, i, length, rule.wordBoundary !== false);
+            });
             if (hit) {
                 out += replacementFor(hit);
-                i += hit.match.length;
+                i += length;
             } else {
-                out += text[i];
-                i += 1;
+                const char = String.fromCodePoint(text.codePointAt(i));
+                out += char;
+                i += char.length;
             }
         }
         return out;

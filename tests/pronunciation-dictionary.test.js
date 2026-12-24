@@ -100,6 +100,38 @@ describe('pronunciation-dictionary (#200)', () => {
         expect(Dict.applyRules('us and US', rules)).toBe('us and United States');
     });
 
+    test.each([
+        ['a curly apostrophe', "don't", 'I don\u2019t know.', 'I X know.'],
+        ['a straight apostrophe', 'O\u2019Brien', "Say O'Brien.", 'Say X.'],
+        ['curly quotes', '"big" cat', 'A \u201Cbig\u201D cat.', 'A X.'],
+        ['a no-break space', 'Nguyen Van', 'See Nguyen\u00A0Van.', 'See X.'],
+        ['a line break with indentation', 'Nguyen Van', 'See Nguyen\n    Van.', 'See X.'],
+        ['a no-break hyphen', 'e-mail', 'An e\u2011mail.', 'An X.'],
+        ['an accent stored as its own character', 'Caf\u00E9', 'The Cafe\u0301 is open.', 'The X is open.'],
+        ['an accent typed as its own character', 'Cafe\u0301', 'The Caf\u00E9 is open.', 'The X is open.'],
+    ])('a rule matches text written with %s', (_name, match, text, expected) => {
+        for (const caseSensitive of [true, false]) {
+            const { rule } = Dict.validateRule({ match, replacement: 'X', caseSensitive });
+            expect(Dict.applyRules(text, [rule])).toBe(expected);
+        }
+    });
+
+    test('a rule still tells different characters apart', () => {
+        const rule = (match, options) =>
+            Dict.validateRule({ match, replacement: 'X', ...options }).rule;
+        expect(Dict.applyRules('Cafe, a\u2013b, ab', [rule('Caf\u00E9'), rule('a-b')]))
+            .toBe('Cafe, a\u2013b, ab');
+        // Signs with a meaning in patterns are plain text in a rule.
+        expect(Dict.applyRules('C++ (a.b) axb [c]', [rule('C++'), rule('a.b'), rule('[c]')]))
+            .toBe('X (X) axb X');
+    });
+
+    test('rules work next to letters that take two code units', () => {
+        const { rule } = Dict.validateRule({ match: 'cat', replacement: 'X' });
+        expect(Dict.applyRules('\u{1F600}cat \u{1D400}cat cat\u{1F600}', [rule]))
+            .toBe('\u{1F600}X \u{1D400}cat X\u{1F600}');
+    });
+
     test('exportJson / importJson round-trip with size and conflict checks', () => {
         const { rules } = Dict.normalizeStored({ Hegel: 'hay gel' });
         const json = Dict.exportJson(rules);
