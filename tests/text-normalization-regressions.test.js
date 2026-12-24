@@ -201,6 +201,7 @@ describe('text normalization regressions', () => {
         ['A £4 m loss and a ¥5tn debt.', 'A £4 million loss and a ¥5 trillion debt.'],
         ['A $5m-a-year job.', 'A $5 million a year job.'],
         ['There are 8bn people.', 'There are 8 billion people.'],
+        ['There are 8BN people.', 'There are 8 billion people.'],
         // Not amounts
         ['It is 3m long.', 'It is 3 meters long.'],
         ['It is 3 m and 5km away.', 'It is 3 meters and 5 kilometers away.'],
