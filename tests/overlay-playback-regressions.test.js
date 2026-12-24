@@ -442,6 +442,16 @@ describe('overlay playback with the real audio manager', () => {
             expect(posted()).toEqual([]);
         });
 
+        test('the window plays from the middle only once the whole clip is there', async () => {
+            const { AudioManager } = require('../audio-manager.js');
+            const playEarly = jest.spyOn(AudioManager.prototype, 'getPlayback');
+            await openWindow(session);
+            expect(playEarly).not.toHaveBeenCalled();
+            button('seekBack').click();
+            await flush();
+            expect(playEarly).toHaveBeenCalledWith(0);
+        });
+
         test('a paused reading arrives paused, and Close closes the window', async () => {
             await openWindow({ ...session, isPlaying: false });
             expect(audio.play).not.toHaveBeenCalled();

@@ -305,6 +305,23 @@ describe('background.js logic', () => {
             expect(stored).toEqual({});
         });
 
+        test('a private page gets a private window', async () => {
+            const answer = send({ ...sender, tab: { id: 3, incognito: true } });
+            await jest.advanceTimersByTimeAsync(0);
+            expect(browser.windows.create).toHaveBeenCalledWith(
+                expect.objectContaining({ incognito: true }));
+            await browser.storage.session.remove('playerWindow:' + opened());
+            await expect(answer).resolves.toEqual({ success: true });
+        });
+
+        test('a private page keeps its player where there are only tabs', async () => {
+            delete browser.windows;
+            await expect(send({ ...sender, tab: { id: 3, incognito: true } }))
+                .resolves.toEqual({ success: false });
+            expect(browser.tabs.create).not.toHaveBeenCalled();
+            expect(stored).toEqual({});
+        });
+
         test('refuses the script in a webpage', async () => {
             await expect(send({ url: 'https://example.com/', tab: { id: 3 } }))
                 .resolves.toEqual({ success: false });

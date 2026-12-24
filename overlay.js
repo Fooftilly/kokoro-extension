@@ -2119,7 +2119,9 @@ async function navigate(index, forcePlay = null, position = 0) {
         // until the replacement is ready for retainWindow() to reclaim it.
         audioManager.prioritizeNavigation(currentIndex);
         spinnerEl.style.display = 'block';
-        const clip = await audioManager.getPlayback(currentIndex);
+        // A clip that still arrives cannot be played from the middle: the browser goes back.
+        const clip = position > 0 ? { url: await audioManager.getAudio(currentIndex) }
+            : await audioManager.getPlayback(currentIndex);
         if (requestId !== navigationRequestId) return; // Stale result
         spinnerEl.style.display = 'none';
 

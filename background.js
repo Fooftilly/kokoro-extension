@@ -772,11 +772,16 @@ async function saveArticleOfActiveTab(state) {
 
 const WINDOW_TAKEOVER_TIMEOUT_MS = 10_000;
 
-function openPlayerWindow(id) {
+/** The window of a private page has to be private too (Firefox). */
+function openPlayerWindow(id, isPrivate) {
     const url = browser.runtime.getURL(`overlay.html?windowSession=${id}`);
-    return browser.windows?.create
-        ? browser.windows.create({ url, type: 'popup', width: 460, height: 520 })
-        : browser.tabs.create({ url }); // a browser without windows, such as Firefox on Android
+    if (browser.windows?.create) {
+        return browser.windows.create({ url, type: 'popup', width: 460, height: 520,
+            ...(isPrivate && { incognito: true }) });
+    }
+    // Firefox on Android has only tabs, and cannot be told to open a private one.
+    if (isPrivate) throw new Error('No private window available');
+    return browser.tabs.create({ url });
 }
 
 /** Resolves to true when the window has taken `key` out of storage, to false if it does not. */
@@ -807,7 +812,7 @@ async function movePlayerToWindow(session, sender) {
     try {
         await browser.storage.session.set({ [key]: session });
         const taken = windowTakes(key);
-        await openPlayerWindow(id);
+        await openPlayerWindow(id, sender.tab?.incognito === true);
         if (await taken) return { success: true };
     } catch (error) {
         console.warn('Cannot open the player window', error);

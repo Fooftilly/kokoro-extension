@@ -71,7 +71,7 @@ Verified against the current source (not aspirational):
 - If the configured URL uses **`http://`** (not **`https://`**) to a non-local host, that text is sent **unencrypted in transit**. LAN HTTP Kokoro setups remain supported; prefer HTTPS whenever the path is not a trusted local network.
 - Settings (API URL, voices, playback options, etc.) are stored primarily via **`browser.storage.sync`** (some values are also kept in `storage.local`). If browser sync is enabled, Chrome/Firefox may sync those settings through your browser account across devices; the extension does not run its own sync backend.
 - Articles in the **reading list** (text, title and web address) are stored in `storage.local`, which is not synced, until you remove them, or until they are finished and a full list needs the space. Reading positions and bookmarks of documents are stored there too.
-- When you move the player to its own window, the text waits in memory-only `storage.session` until the window has opened, usually less than a second. If it does not open, the text is deleted after 10 seconds.
+- The text and title of the **last webpage reading** stay in `storage.local` until the next one replaces them. When you move the player to its own window, a second copy waits in memory-only `storage.session` until the window has taken it over, or for at most 10 seconds.
 - There is **no** built-in telemetry or analytics in this extension.
 - See [`PrivacyPolicy.md`](./PrivacyPolicy.md) for the store-facing policy text.
 
