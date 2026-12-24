@@ -1928,7 +1928,8 @@ function resume() {
         }
     }).catch(e => {
         if (requestId !== navigationRequestId || isPaused) return;
-        if (clip && e.name === 'NotSupportedError') return; // see startLoadedClip()
+        // The complete clip takes over from this one: see playCompleteClip().
+        if (clip && ['NotSupportedError', 'AbortError'].includes(e.name)) return;
         if (e.name === 'NotAllowedError') {
             showBlockedPlayback();
             clearOriginPageHighlight();

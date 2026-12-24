@@ -800,10 +800,11 @@ describe('overlay.js logic', () => {
         });
 
         test.each([
-            ['the refused play() is reported late', false],
-            ['Play is pressed before the complete clip is there', true],
-        ])('plays the complete clip when %s', async (_, pressPlay) => {
-            const unsupported = Object.assign(new Error('no source'), { name: 'NotSupportedError' });
+            ['the refused play() is reported late', false, 'NotSupportedError'],
+            ['loading it aborts the earlier play() (Firefox)', false, 'AbortError'],
+            ['Play is pressed before it is there', true, 'NotSupportedError'],
+        ])('plays the complete clip when %s', async (_, pressPlay, name) => {
+            const unsupported = Object.assign(new Error('no source'), { name });
             const playPause = document.getElementById('playPause');
             let reject;
             audio().play.mockImplementationOnce(() => new Promise((_resolve, r) => { reject = r; }));

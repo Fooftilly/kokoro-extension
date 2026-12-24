@@ -5,14 +5,26 @@
  * needed for Previous, Repeat and Save.
  */
 
+import { Mp3ToMp4 } from './mp3-to-mp4.js';
+
 /** background.js knows the port by this name. */
 export const CLIP_PORT_PREFIX = 'kokoro-clip:';
 /** What Kokoro-FastAPI sends for the requested "mp3". */
 const MIME_TYPE = 'audio/mpeg';
 
+/** What MediaSource may take: the pieces as they are (Chrome), or in an MP4 (Firefox). */
+const SOURCE_TYPES = [
+    { type: MIME_TYPE, createPacker: () => ({ add: (chunk) => chunk }) },
+    { type: 'audio/mp4; codecs="mp3"', createPacker: () => new Mp3ToMp4() },
+];
+
+function findSourceType() {
+    return typeof MediaSource === 'undefined' ? undefined :
+        SOURCE_TYPES.find(({ type }) => MediaSource.isTypeSupported(type));
+}
+
 export function canPlayWhileArriving() {
-    return typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(MIME_TYPE) &&
-        typeof browser.runtime.connect === 'function';
+    return Boolean(findSourceType()) && typeof browser.runtime.connect === 'function';
 }
 
 /** The pieces of one clip, for any number of readers. */
@@ -111,13 +123,17 @@ export function playWhileArriving(clip) {
     };
     source.addEventListener('sourceopen', async () => {
         try {
-            const buffer = source.addSourceBuffer(MIME_TYPE);
+            const { type, createPacker } = findSourceType();
+            const buffer = source.addSourceBuffer(type);
+            const packer = createPacker();
             for (let index = 0; ; index++) {
-                if (hasRunOut) await clip.completed;
                 const chunk = await clip.chunk(index);
+                if (hasRunOut) await clip.completed;
                 if (isReleased) return;
                 if (!chunk) break;
-                await append(buffer, chunk);
+                const packed = packer.add(chunk);
+                if (!packed) continue; // not one whole frame yet
+                await append(buffer, packed);
                 clip.times.appended ??= performance.now();
             }
             if (!isReleased && source.readyState === 'open') source.endOfStream();
