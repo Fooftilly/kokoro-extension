@@ -2799,6 +2799,13 @@ describe('EPUB file read/parse lifecycle', () => {
         // Blocks without an end mark are joined with the next one, as paragraphs always were.
         const contents = blocks => blocks.map(block => block.content);
 
+        /** What the player reads: the text of the block's HTML, with a space for a line break. */
+        const spokenText = ({ html }) => {
+            const { body } = new DOMParser().parseFromString(html, 'text/html');
+            for (const br of body.querySelectorAll('br')) br.replaceWith(' ');
+            return body.textContent;
+        };
+
         test.each([
             ['paragraphs made with div', '<div>First one.</div><div>Second <i>one</i>.</div>',
                 ['First one.', 'Second one.']],
@@ -2820,11 +2827,7 @@ describe('EPUB file read/parse lifecycle', () => {
             const { played, exported } = await readChapter(markup);
             expect(contents(played)).toEqual(expected);
             expect(contents(exported)).toEqual(expected);
-            const spoken = document.createElement('div');
-            expect(played.map(block => {
-                spoken.innerHTML = block.html.replace(/<br[^>]*>/g, ' ');
-                return spoken.textContent;
-            })).toEqual(expected);
+            expect(played.map(spokenText)).toEqual(expected);
         });
 
         test('leaves out page numbers, scripts and messages for old readers', async () => {
@@ -2842,7 +2845,7 @@ describe('EPUB file read/parse lifecycle', () => {
             expect(contents(played)).toEqual(['First. Second.', 'Outer Inner']);
             expect(contents(exported)).toEqual(['First. Second.', 'Outer Inner']);
             expect(played[0].html).toContain('</p><p');
-            expect(played[0].html.replace(/<[^>]*>/g, '')).toBe('First. Second.');
+            expect(spokenText(played[0])).toBe('First. Second.');
         });
 
         test('keeps the ids of loose text and its container', async () => {
