@@ -25,26 +25,36 @@ const SAME_MARKS = Object.freeze({
     '[': '(', ']': ')', '{': '(', '}': ')', '«': '“', '»': '”', '–': '—',
     '•': ',', '·': ',', '◦': ',', '▪': ',', '■': ',', '●': ',', '|': ',', '→': ',', '>': ',',
 });
+const FRACTION_WORDS = Object.freeze({
+    '½': 'a half', '⅓': 'a third', '⅔': 'two thirds', '¼': 'a quarter', '¾': 'three quarters',
+    '⅕': 'a fifth', '⅖': 'two fifths', '⅗': 'three fifths', '⅘': 'four fifths', '⅙': 'a sixth', '⅚': 'five sixths',
+    '⅐': 'a seventh', '⅛': 'an eighth', '⅜': 'three eighths', '⅝': 'five eighths', '⅞': 'seven eighths',
+    '⅑': 'a ninth', '⅒': 'a tenth',
+});
 const SYMBOL_WORDS = Object.freeze({
     '&': 'and', '+': 'plus', '=': 'equals', '%': 'percent', '/': 'slash', '−': 'minus',
     '@': 'at', '°': 'degrees', '§': 'section', '$': 'dollars', '€': 'euros', '£': 'pounds',
     '±': 'plus or minus', '×': 'times', '÷': 'divided by', '√': 'square root of', '∞': 'infinity',
     '≈': 'about', '≠': 'not equal to', '≤': 'at most', '≥': 'at least',
-    '½': 'half', '¼': 'a quarter', '¾': 'three quarters',
+    '¢': 'cents', '¥': 'yen', '₹': 'rupees', '₽': 'rubles', ...FRACTION_WORDS, '½': 'half',
 });
+const AMOUNT = /^\s?[-−]?[$€£¥]?[\d½⅓⅔¼¾⅛]/;
+// After any other word or remark in brackets ("is²", "(WHO)²"), or after a year,
+// it is the number of a footnote.
+const POWER_BASE = /(?:^|[^a-z])(?:[a-z]|[cdkm]m|ft|mi)$|(?<!(?:^|\D)(?:1\d|20)\d\d)(?<=\d)$|\((?:\d+|[a-z])\)$|(?:meters|feet)$/i;
 /** Words for a symbol only after the first pattern and before the second one. */
 const SYMBOL_WORDS_IN_PLACE = Object.freeze({
     // Elsewhere they are part of a menu path ("File > Open") or of code.
-    '<': [/$/, /^\s?[-−]?\d/, 'less than'],
-    '>': [/$/, /^\s?[-−]?\d/, 'greater than'],
-    '~': [/$/, /^\d/, 'about'],
+    '<': [/$/, AMOUNT, 'less than'],
+    '>': [/$/, AMOUNT, 'greater than'],
+    '~': [/$/, AMOUNT, 'about'],
+    '*': [/\d\s?$/, /^\s?\d/, 'times'],
+    '^': [/[a-z\d)]$/i, /^[-−]?\d/, 'to the power of'],
     '#': [/(?:^|[^a-z])[a-g]$/i, /^(?![a-z\d])/i, 'sharp'],
-    // After any other word ("is²"), it is the number of a footnote.
-    '²': [/(?:^|[^a-z])(?:[a-z]|[cdkm]m|ft|mi)$|[\d)]$|(?:meters|feet)$/i, /^/, 'squared'],
-    '³': [/(?:^|[^a-z])(?:[a-z]|[cdkm]m|ft|mi)$|[\d)]$|(?:meters|feet)$/i, /^/, 'cubed'],
-    '½': [/\d\s?$/, /^/, 'and a half'],
-    '¼': [/\d\s?$/, /^/, 'and a quarter'],
-    '¾': [/\d\s?$/, /^/, 'and three quarters'],
+    '²': [POWER_BASE, /^/, 'squared'],
+    '³': [POWER_BASE, /^/, 'cubed'],
+    ...Object.fromEntries(Object.entries(FRACTION_WORDS).map(([sign, words]) =>
+        [sign, [/\d\s?$/, /^/, 'and ' + words]])),
 });
 
 // Letter names, kept apart from the dictionary: there "a" is the article and
@@ -125,7 +135,7 @@ function matchInitialism(input, offset) {
 
 /** Whether the character at the offset has a boundary before it. */
 function startsToken(scan) {
-    return /[\s("“'—]/.test(scan.input[scan.offset - 1] || ' ');
+    return /[\s("“'—^]/.test(scan.input[scan.offset - 1] || ' ');
 }
 
 function readInitialism(scan) {
@@ -265,17 +275,17 @@ function readSingleQuote(scan, opens) {
 function readSymbolWords(scan, dictionary) {
     const symbol = scan.input[scan.offset];
     const [before, after, inPlace] = SYMBOL_WORDS_IN_PLACE[symbol] || [];
-    const words = inPlace && before.test(scan.input.slice(Math.max(0, scan.offset - 6), scan.offset)) &&
+    const words = inPlace && before.test(scan.input.slice(Math.max(0, scan.offset - 12), scan.offset)) &&
         after.test(scan.input.slice(scan.offset + 1, scan.offset + 4)) ? inPlace : SYMBOL_WORDS[symbol];
     if (!words || !pushKnownWords(scan, words.split(' '), dictionary)) return false;
     scan.offset++;
     return true;
 }
 
-/** Letters and digits of other scripts carry the text; emoji and signs can be left out. */
+/** Letters and digits of other scripts and amounts of money carry the text; emoji and signs can be left out. */
 function readUnsupported(scan) {
     const text = String.fromCodePoint(scan.input.codePointAt(scan.offset));
-    scan.tokens.push({ type: 'unsupported', offset: scan.offset, silent: /[^\p{L}\p{N}]|[⁰¹²³⁴-⁹]/u.test(text) });
+    scan.tokens.push({ type: 'unsupported', offset: scan.offset, silent: /[^\p{L}\p{N}\p{Sc}]|[⁰¹²³⁴-⁹]/u.test(text) });
     scan.offset += text.length;
 }
 
@@ -319,10 +329,14 @@ function withoutAccents(text) {
         .normalize('NFC');
 }
 
-/** Another way to write the same letters: "ﬁrst", "H₂O", "well‑known" and "hy\u00ADphen". */
+/** Another way to write the same: "ﬁrst", "H₂O", "well‑known", "hy\u00ADphen", "10⁻³" and "< .05". */
 function plainCharacters(text) {
     return text.replace(/[\p{Cf}\uFE0E\uFE0F]/gu, '')
         .replace(/[\u2010\u2011]/g, '-')
+        // "²" and "³" have words of their own. A year has a footnote, and "¹" is always one.
+        .replace(/(?<=\d)(?<!(?:^|\D)(?:1\d|20)\d\d)\s?(?![²³¹](?![⁰¹²³⁴-⁹]))(⁻?[⁰¹²³⁴-⁹]+)/gu,
+            (_match, power) => '^' + power.normalize('NFKD'))
+        .replace(/(?<=[<>~=≈≤≥]\s?)\.(?=\d)/g, '0.')
         .replace(/(?![a-z])\p{L}|[₀-₉]/giu, (character) => character.normalize('NFKD'));
 }
 

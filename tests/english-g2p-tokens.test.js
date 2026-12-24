@@ -126,6 +126,11 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['~5 files @ C#', 'about five files at c sharp'],
             ['files | {x} → «x»', 'files, (x), “x”'],
             ['±5°', 'plus or minus five degrees'],
+            ['5 * 3, 5⁴, 5⁻³ and x^3', 'five times three, five to the power of four, ' +
+                'five to the power of minus three and x to the power of three'],
+            ['x <$5, x ~ $5, x < .5', 'x less than five dollars, x about five dollars, x less than zero point five'],
+            ['x > ½, ⅓ files, 5⅔ files', 'x greater than half, a third files, five and two thirds files'],
+            ['5¢, 5 ¥, 5 ₹', 'five cents, five yen, five rupees'],
         ])('reads the symbols of "%s" like "%s"', (text, words) => {
             const symbols = parseEnglishLexicon([
                 'five F AY1 V', 'four F AO1 R', 'three TH R IY1', 'times T AY1 M Z', 'at AE1 T',
@@ -134,6 +139,9 @@ describe('ONNX English G2P punctuation and letters', () => {
                 'cubed K Y UW1 B D', 'and AH0 N D', 'a AH0', 'half HH AE1 F', 'quarters K W AO1 R T ER0 Z',
                 'about AH0 B AW1 T', 'c S IY1', 'sharp SH AA1 R P', 'plus P L AH1 S', 'or AO1 R',
                 'degrees D IH0 G R IY1 Z', 'feet F IY1 T',
+                'to T UW1', 'the DH AH0', 'power P AW1 ER0', 'of AH1 V', 'dollars D AA1 L ER0 Z', 'zero Z IY1 R OW0',
+                'point P OY1 N T', 'third TH ER1 D', 'two T UW1', 'thirds TH ER1 D Z', 'cents S EH1 N T S',
+                'yen Y EH1 N', 'rupees R UW0 P IY1 Z',
             ].join('\n'));
             expect(phonemizeEnglish(text, symbols)).toBe(phonemizeEnglish(words, symbols));
         });
@@ -183,6 +191,7 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['Vitamin™ © books', 'vˈaɪtəmən bˈʊks'],
             ['He said the books.² Then² he left', 'hˈi sˈɛd ðə bˈʊks. ðˈɛn hˈi lˈɛft'],
             ['He² is³ left', 'hˈi ˈɪz lˈɛft'],
+            ['The budget (he said)³ is² (US)² big', 'ðə bˈʌʤɪt (hˈi sˈɛd) ˈɪz (ˈʌs) bˈɪɡ'],
         ])('leaves out symbols without words: %s', (text, expected) => {
             expect(spell(text)).toBe(expected);
             expect(() => ipa(text)).toThrow(/Unsupported English text/);
