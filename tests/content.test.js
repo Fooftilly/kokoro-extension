@@ -127,6 +127,21 @@ describe('content.js parseArticle', () => {
         // Depending on Readability implementation, simple setup might fail if it deems "This is the footnote content" as not content.
     });
 
+    test('an article without paragraphs has text, one without readable blocks does not (#357)', async () => {
+        const items = Array.from({ length: 12 }, (_, i) =>
+            `<li>Tip number ${i + 1} is a full sentence, with commas, clauses, and useful detail.</li>`).join('');
+        document.body.innerHTML = `<article><h1>Ten tips</h1><h2>For the garden</h2><ul>${items}</ul></article>`;
+        const sendResponse = jest.fn();
+        await respondToArticleRequest(() => parseArticle(document), sendResponse);
+        const [answer] = sendResponse.mock.calls[0];
+        expect(answer.error).toBeUndefined();
+        expect(answer.content.filter(b => b.type === 'list-item')).toHaveLength(12);
+        expect(answer.text).toContain('Tip number 12');
+
+        document.body.innerHTML = '<article><pre><code>' + 'let a = 1; '.repeat(60) + '</code></pre></article>';
+        expect((await parseArticle(document)).text).toBeFalsy();
+    });
+
     test('should ignore promos', async () => {
         document.body.innerHTML = `
             <article>
