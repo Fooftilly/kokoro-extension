@@ -119,6 +119,8 @@ export class MediaPipeKokoroProvider {
         // A caller arriving during teardown must not start a new SDK load
         // until the previous engine and its Blob URL have been released.
         if (this.closing !== null) await this.closing;
+        // The worker has ended, so the next call starts a new one.
+        if (this.engine?.failure) await this.close();
         if (this.engine) return;
         if (this.loading !== null) return this.loading;
         this.loading = this.loadEngine();

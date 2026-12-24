@@ -124,7 +124,15 @@ test('a worker that fails does not leave the player waiting', async () => {
     await settle();
     workers[0].dispatchEvent(Object.assign(new Event('error'), { message: 'crashed' }));
     await expect(speech).rejects.toThrow('MediaPipe worker failed: crashed');
-    await expect(provider.close()).resolves.toBeUndefined();
     await expect(provider.synthesize('Two')).resolves.toMatchObject({ sampleRateHz: 24000 });
     expect(workers).toHaveLength(2);
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+});
+
+test('an engine whose worker has failed can be closed', async () => {
+    const provider = createProvider();
+    await provider.initialize();
+    workers[0].dispatchEvent(new Event('error'));
+    await expect(provider.close()).resolves.toBeUndefined();
+    expect(engine.close).not.toHaveBeenCalled();
 });
