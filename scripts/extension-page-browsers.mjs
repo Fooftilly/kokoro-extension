@@ -79,7 +79,8 @@ async function startFirefoxSession() {
             },
         },
     } } });
-    return `/session/${encodeURIComponent(sessionId)}`;
+    if (!/^[\da-f-]{36}$/i.test(sessionId)) throw new Error(`Unexpected session id: ${sessionId}`);
+    return `/session/${sessionId}`;
 }
 
 export async function startFirefox() {
