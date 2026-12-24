@@ -39,9 +39,9 @@ const SYMBOL_WORDS_IN_PLACE = Object.freeze({
     '>': [/$/, /^\s?[-−]?\d/, 'greater than'],
     '~': [/$/, /^\d/, 'about'],
     '#': [/(?:^|[^a-z])[a-g]$/i, /^(?![a-z\d])/i, 'sharp'],
-    // After a longer word, it is the number of a footnote.
-    '²': [/(?:^|[^a-z])[a-z]{1,2}$|[\d)]$|meters$/i, /^/, 'squared'],
-    '³': [/(?:^|[^a-z])[a-z]{1,2}$|[\d)]$|meters$/i, /^/, 'cubed'],
+    // After any other word ("is²"), it is the number of a footnote.
+    '²': [/(?:^|[^a-z])(?:[a-z]|[cdkm]m|ft|mi)$|[\d)]$|(?:meters|feet)$/i, /^/, 'squared'],
+    '³': [/(?:^|[^a-z])(?:[a-z]|[cdkm]m|ft|mi)$|[\d)]$|(?:meters|feet)$/i, /^/, 'cubed'],
     '½': [/\d\s?$/, /^/, 'and a half'],
     '¼': [/\d\s?$/, /^/, 'and a quarter'],
     '¾': [/\d\s?$/, /^/, 'and three quarters'],

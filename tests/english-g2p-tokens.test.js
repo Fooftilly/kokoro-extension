@@ -121,7 +121,7 @@ describe('ONNX English G2P punctuation and letters', () => {
         test.each([
             ['5 × 4 ≥ 3', 'five times four at least three'],
             ['x < 5, x > -5, files > x', 'x less than five, x greater than minus five, files, x'],
-            ['x², 5 m³, (5)²', 'x squared, five m cubed, (five) squared'],
+            ['x², 5 m³, (5)², feet²', 'x squared, five m cubed, (five) squared, feet squared'],
             ['3½ files, ½ x, 5 ¾', 'three and a half files, half x, five and three quarters'],
             ['~5 files @ C#', 'about five files at c sharp'],
             ['files | {x} → «x»', 'files, (x), “x”'],
@@ -133,7 +133,7 @@ describe('ONNX English G2P punctuation and letters', () => {
                 'greater G R EY1 T ER0', 'minus M AY1 N AH0 S', 'squared S K W EH1 R D', 'm EH1 M',
                 'cubed K Y UW1 B D', 'and AH0 N D', 'a AH0', 'half HH AE1 F', 'quarters K W AO1 R T ER0 Z',
                 'about AH0 B AW1 T', 'c S IY1', 'sharp SH AA1 R P', 'plus P L AH1 S', 'or AO1 R',
-                'degrees D IH0 G R IY1 Z',
+                'degrees D IH0 G R IY1 Z', 'feet F IY1 T',
             ].join('\n'));
             expect(phonemizeEnglish(text, symbols)).toBe(phonemizeEnglish(words, symbols));
         });
@@ -182,6 +182,7 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['**Hello** then_left #', 'həlˈoʊ ðˈɛn lˈɛft'],
             ['Vitamin™ © books', 'vˈaɪtəmən bˈʊks'],
             ['He said the books.² Then² he left', 'hˈi sˈɛd ðə bˈʊks. ðˈɛn hˈi lˈɛft'],
+            ['He² is³ left', 'hˈi ˈɪz lˈɛft'],
         ])('leaves out symbols without words: %s', (text, expected) => {
             expect(spell(text)).toBe(expected);
             expect(() => ipa(text)).toThrow(/Unsupported English text/);
