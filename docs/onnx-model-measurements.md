@@ -48,7 +48,7 @@ These are virtual computers with 3 or 4 processor cores, so the speeds say littl
 - **Computers and phones of people.** Windows 10 and 11, Windows on ARM, Chrome and Edge as people install them, and Android were not tried. The measurement downloads the model and speaks, but does not play the sound or use the player.
 
 - **How natural a voice sounds (MOS).** A recognizer cannot tell. It needs people who rate the same sentences without knowing which model speaks. The extension makes no claim about it.
-- **All memory of the browser process.** Only the WebAssembly memory is measured.
+- **All memory of the browser process.** Only the WebAssembly memory is measured. The script runs the model in the page to read that memory; the player runs it in a worker.
 - **Other precisions and WebGPU.** WebGPU also needs a computer with a graphics card.
 
 ## Measure a model

@@ -408,6 +408,8 @@ describe('official packaged backend adapters — SDK mocks, no fake inference cl
         const result = await provider.synthesizePhonemes('a b');
         expect(result.sampleRateHz).toBe(24000);
         expect(sdk.env.wasm.numThreads).toBe(1);
+        // Otherwise the player freezes while a sentence is generated.
+        expect(sdk.env.wasm.proxy).toBe(true);
         expect(sdk.env.wasm.wasmPaths).toBe('moz-extension://test-uuid/runtimes/onnx/');
         expect(create).toHaveBeenCalledWith(expect.any(Uint8Array),
             expect.objectContaining({ executionProviders: ['wasm'] }));

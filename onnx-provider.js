@@ -27,7 +27,7 @@ export class OnnxKokoroProvider {
         browserApi = globalThis.browser,
         cacheStorage = globalThis.caches, fetchImpl = (...args) => globalThis.fetch(...args),
         loadSDK = () => import('./runtimes/onnx/ort.wasm.bundle.min.mjs'),
-        loadDictionary = null } = {}) {
+        loadDictionary = null, inWorker = true } = {}) {
         this.manifest = manifestForVariant('onnx', variant);
         this.variant = variant;
         this.voiceAssetPath = typeof voiceAssetPath === 'string' && voiceAssetPath.trim()
@@ -42,6 +42,7 @@ export class OnnxKokoroProvider {
         this.cacheStorage = cacheStorage;
         this.fetchImpl = fetchImpl;
         this.loadSDK = loadSDK;
+        this.inWorker = inWorker;
         this.session = null;
         this.engine = null;
         this.voice = null;
@@ -132,6 +133,9 @@ export class OnnxKokoroProvider {
             throw new Error('Official packaged ONNX Runtime Web SDK unavailable');
         }
         sdk.env.wasm.wasmPaths = this.browserApi.runtime.getURL('runtimes/onnx/');
+        // A sentence takes seconds. Without the runtime's worker, which it starts
+        // from its own packaged file, the page could not react in that time.
+        sdk.env.wasm.proxy = this.inWorker;
         sdk.env.wasm.numThreads = 1; // Universal Chrome/Firefox baseline; no isolation assumption.
         const session = await sdk.InferenceSession.create(modelBytes, {
             executionProviders: ['wasm'],
