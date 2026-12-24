@@ -163,6 +163,11 @@ function expandAccents(text) {
         .replace(/æ/g, 'ae').replace(/Æ/g, 'Ae');
 }
 
+const DENOMINATORS = Object.freeze({
+    1: 'whole', 2: 'half', 3: 'third', 4: 'quarter', 5: 'fifth', 8: 'eighth', 9: 'ninth',
+    10: 'tenth', 12: 'twelfth', 100: 'hundredth',
+});
+
 /**
  * @param {object[]} blocks
  * @param {{ segment: Function }} segmenter
@@ -621,7 +626,7 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(/\b(1[1-9])0([1-9])\b/g, '$1 o $2');
 
                 // Not a part of a phone number or a code: "555-123-4567", "CVE-2024-3094" (#352).
-                const era = String.raw`(?:\s*(?:AD|BC|BCE|CE|ad|bc|bce|ce))?`;
+                const era = String.raw`(?:\s*(?:[Aa][Dd]|[Bb][Cc][Ee]?|[Cc][Ee]))?`;
                 const rangeEnd = String.raw`((?:[Cc]a?\.)?\s*\d{1,4}${era})\b`;
                 const dateRangeRegex = new RegExp(String.raw`(?<![\p{Lu}\d][-–])\b${rangeEnd}\s*[-–—]\s*${rangeEnd}(?![-–]\d)`, 'gu');
 
@@ -790,7 +795,7 @@ export function processContent(blocks, segmenter, {
                     const isDate = match === '9/11' || (match.length === 5 && match !== '10/10') ||
                         /\b(?:on|since|due|dated|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day),?\s$/i.test(fullText.slice(0, offset)) ||
                         /^ to the [a-z ]+ of [A-Z]/.test(fullText.slice(offset + match.length));
-                    return isDate ? `${months[parseInt(month, 10) - 1]} ${numberToOrdinal(parseInt(day, 10))}` : match;
+                    return isDate ? `${months[month - 1]} ${numberToOrdinal(Number(day))}` : match;
                 });
 
                 // Date normalization: 22 June 1915 or 22 Jan 1915
@@ -919,24 +924,9 @@ export function processContent(blocks, segmenter, {
                         if (num === den || ((den === 10 || den === 100) && num !== 1 && !isPart)) return `${n} out of ${d}`;
                     }
 
-                    let ordinal = d + "th";
-                    if (den === 1) ordinal = "whole";
-                    else if (den === 2) ordinal = "half";
-                    else if (den === 3) ordinal = "third";
-                    else if (den === 4) ordinal = "quarter";
-                    else if (den === 5) ordinal = "fifth";
-                    else if (den === 8) ordinal = "eighth";
-                    else if (den === 9) ordinal = "ninth";
-                    else if (den === 10) ordinal = "tenth";
-                    else if (den === 12) ordinal = "twelfth";
-                    else if (den === 100) ordinal = "hundredth";
-
-                    if (num !== 1) {
-                        if (ordinal === "half") ordinal = "halves";
-                        else ordinal += "s";
-                    }
-
-                    return `${n} ${ordinal}`;
+                    const ordinal = DENOMINATORS[den] || `${d}th`;
+                    if (num === 1) return `${n} ${ordinal}`;
+                    return `${n} ${den === 2 ? 'halves' : `${ordinal}s`}`;
                 });
 
                 const romanMap = {
