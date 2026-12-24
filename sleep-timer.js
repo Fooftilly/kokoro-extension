@@ -22,8 +22,11 @@ export function createSleepTimer({ onExpire, onChange }) {
         onChange({ mode, remaining: deadline === null ? null : deadline - Date.now() });
     }
 
-    /** @param {string} value a SLEEP_AT value, or a number of minutes */
-    function set(value) {
+    /**
+     * @param {string} value a SLEEP_AT value, or a number of minutes
+     * @param {number|null} until when those minutes end, if they began in another player
+     */
+    function set(value, until = null) {
         clearInterval(interval);
         interval = null;
         deadline = null;
@@ -31,7 +34,7 @@ export function createSleepTimer({ onExpire, onChange }) {
         const minutes = Number(value);
         if (minutes > 0) {
             // Compare with the clock: background tabs run intervals late.
-            deadline = Date.now() + minutes * 60_000;
+            deadline = until ?? Date.now() + minutes * 60_000;
             interval = setInterval(() => {
                 if (Date.now() >= deadline) expire();
                 else report();
@@ -48,6 +51,8 @@ export function createSleepTimer({ onExpire, onChange }) {
     return {
         set,
         cancel: () => set(SLEEP_AT.OFF),
+        /** What to pass to set() of another timer that goes on with this one. */
+        current: () => [mode, deadline],
         /** A sentence was played to its end. */
         sentenceEnded({ chapterEnded }) {
             if (mode === SLEEP_AT.SENTENCE || (mode === SLEEP_AT.CHAPTER && chapterEnded)) expire();

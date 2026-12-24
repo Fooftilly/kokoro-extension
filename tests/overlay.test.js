@@ -207,6 +207,7 @@ function setupDOM() {
                 <span id="backendBadge" class="backend-badge" hidden></span>
             </div>
         </div>
+        <button id="moveToWindow" hidden></button>
         <button id="collapse" aria-label="Collapse player">–</button>
         <button id="close">×</button>
         <div id="progressBar"></div>

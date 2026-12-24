@@ -96,6 +96,7 @@ export default [
       'audio-manager.js',
       'audio-export.js',
       'sleep-timer.js',
+      'player-window.js',
       'server-clip.js',
       'skip-rules.js',
       'read-later-panel.js',

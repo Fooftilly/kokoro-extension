@@ -28,6 +28,7 @@ Guidance for humans and coding agents working in this repository.
 | `audio-export.js` | Scoped audio export (#197): sentence/chapter/article, WAV merge, no MP3 concat |
 | `skip-rules.js` | Text that is shown but not read aloud: citations, references, links, code, navigation (#203) |
 | `sleep-timer.js` | Sleep timer for the player (#204) |
+| `player-window.js` | Moves the player from a webpage to a window of its own (#207) |
 | `media-controls.js` | Media keys and system media panel for the player (#204) |
 | `dom-utils.js`, `theme-init.js`, `transliteration-lite.js` | Shared helpers |
 | `build.js` | Builds Chrome + Firefox packages under `dist/`, generates manifests |

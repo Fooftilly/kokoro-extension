@@ -60,6 +60,7 @@ Verified against the current source (not aspirational):
 - **Themes** — light/dark toggle in the popup.
 - **Keyboard shortcuts** — browser commands: Alt+A read article, Alt+, / Alt+. previous/next sentence, Alt+W close overlay; Firefox also suggests Alt+M for Open Document. Chrome does not assign a default Open Document shortcut (manifest limit of four suggested keys) — set one at `chrome://extensions/shortcuts`, or in Firefox via Add-ons → Manage extension shortcuts, or use the popup **Open Document** button. Overlay Space / Left / Right (or `,` / `.`) are in-player keys on both browsers and do not use those extension-command slots.
 - **Media keys and sleep timer** — media keys and the system media panel control the player where the browser supports them. The sleep timer pauses after 5 to 60 minutes, or at the end of the sentence or chapter.
+- **Player window** — the ⧉ button moves the player from a webpage to a small window of its own, which plays on when you close the page. Without it, the player stays in the page as before.
 - **Connection status icon** — toolbar icon reflects API reachability.
 - **Three TTS backends** — Kokoro server (FastAPI), on-device MediaPipe (CPU/WASM product path), and on-device ONNX Runtime Web (WASM). Choose in the popup; install/test models on **Test TTS backends**. Local modes keep speech text on-device (no server fallback). ONNX English reading needs an opt-in CMUdict download and rejects unknown words. MediaPipe GPU is not offered until a WebGPU adapter and correct inference are verified.
 
@@ -70,6 +71,7 @@ Verified against the current source (not aspirational):
 - If the configured URL uses **`http://`** (not **`https://`**) to a non-local host, that text is sent **unencrypted in transit**. LAN HTTP Kokoro setups remain supported; prefer HTTPS whenever the path is not a trusted local network.
 - Settings (API URL, voices, playback options, etc.) are stored primarily via **`browser.storage.sync`** (some values are also kept in `storage.local`). If browser sync is enabled, Chrome/Firefox may sync those settings through your browser account across devices; the extension does not run its own sync backend.
 - Articles in the **reading list** (text, title and web address) are stored in `storage.local`, which is not synced, until you remove them, or until they are finished and a full list needs the space. Reading positions and bookmarks of documents are stored there too.
+- When you move the player to its own window, the text waits in memory-only `storage.session` until the window has opened, usually less than a second. If it does not open, the text is deleted after 10 seconds.
 - There is **no** built-in telemetry or analytics in this extension.
 - See [`PrivacyPolicy.md`](./PrivacyPolicy.md) for the store-facing policy text.
 

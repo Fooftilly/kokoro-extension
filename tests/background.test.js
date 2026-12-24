@@ -242,6 +242,75 @@ describe('background.js logic', () => {
             9, { action: 'SHOW_PLAYER', mode: 'popup' });
     });
 
+    describe('moving a player to a window of its own (#207)', () => {
+        const sender = { url: 'moz-extension://uuid/overlay.html', tab: { id: 3 } };
+        const request = { action: 'MOVE_PLAYER_TO_WINDOW', session: { index: 4 } };
+        const send = (from = sender) =>
+            browser.runtime.onMessage.addListener.mock.calls[0][0](request, from);
+        const opened = () => new URL((browser.windows || browser.tabs).create.mock.calls[0][0].url)
+            .searchParams.get('windowSession');
+        let stored;
+        let listeners;
+
+        beforeEach(() => {
+            jest.useFakeTimers();
+            jest.spyOn(console, 'warn').mockImplementation(() => {});
+            stored = {};
+            listeners = new Set();
+            browser.storage.session = {
+                set: jest.fn(async (items) => { Object.assign(stored, items); }),
+                remove: jest.fn(async (key) => {
+                    delete stored[key];
+                    for (const listener of listeners) listener({ [key]: { oldValue: {} } }, 'session');
+                }),
+            };
+            jest.spyOn(browser.storage.onChanged, 'addListener')
+                .mockImplementation(listener => listeners.add(listener));
+            browser.storage.onChanged.removeListener = listener => listeners.delete(listener);
+            browser.windows = { create: jest.fn(async () => ({})) };
+            browser.tabs.create = jest.fn(async () => ({}));
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+            console.warn.mockRestore();
+            browser.storage.onChanged = { addListener: jest.fn() };
+            delete browser.storage.session;
+            delete browser.windows;
+            delete browser.tabs.create;
+        });
+
+        test.each(['window', 'tab'])('succeeds once the %s has taken the session', async (kind) => {
+            if (kind === 'tab') delete browser.windows; // Firefox on Android
+            const answer = send();
+            await jest.advanceTimersByTimeAsync(0);
+            const key = 'playerWindow:' + opened();
+            expect(stored).toEqual({ [key]: { index: 4 } });
+            await browser.storage.session.remove(key);
+            await expect(answer).resolves.toEqual({ success: true });
+            expect(listeners.size).toBe(0);
+        });
+
+        test('fails and forgets the session when no window takes it', async () => {
+            const answer = send();
+            await jest.advanceTimersByTimeAsync(10_000);
+            await expect(answer).resolves.toEqual({ success: false });
+            expect(stored).toEqual({});
+            expect(listeners.size).toBe(0);
+        });
+
+        test('fails and forgets the session when the window cannot open', async () => {
+            browser.windows.create.mockRejectedValue(new Error('refused'));
+            await expect(send()).resolves.toEqual({ success: false });
+            expect(stored).toEqual({});
+        });
+
+        test('ignores the script in a webpage', async () => {
+            await expect(send({ url: 'https://example.com/', tab: { id: 3 } })).resolves.toBeUndefined();
+            expect(stored).toEqual({});
+        });
+    });
+
     test('ONNX article action opens full local player and never sends server audio', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'onnx', apiUrl: 'http://private-server.example/v1/',
