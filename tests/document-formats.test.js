@@ -98,6 +98,39 @@ describe('text and markup conversion is inert and speech-safe', () => {
         }));
     });
 
+    const markdown = lines => parseTextDocument('markdown', lines.join('\n'))
+        .map(({ type, content }) => `${type}: ${content}`);
+
+    test.each([
+        ['YAML', ['---', 'title: My page', 'author: Me', 'tags: [a, b]', '---']],
+        ['YAML with lists, comments and longer values', ['---', '# Settings', 'title: "My: page"',
+            'aliases:', '- one', '  - two', 'summary: >', '  Some text.', '', '  More text.',
+            'last edited: 2024-05-01', 'tags: [', '  a', ']', 'draft:', '--- ']],
+        ['YAML with dots at the end', ['---', 'title: My page', '...']],
+        ['TOML', ['+++', 'title = "x"', 'tags = [', '"a",', ']', '', '[params]', 'b = 1', '+++']],
+    ])('leaves out metadata at the top of a Markdown file: %s (#344)', (_name, metadata) => {
+        expect(markdown([...metadata, '', '# Hello', '', 'Text.'])).toEqual(['h1: Hello', 'text: Text.']);
+        expect(markdown([...metadata, 'Text.'])).toEqual(['text: Text.']);
+    });
+
+    test.each([
+        ['a rule and text', ['---', '', 'Text.', '', '---', '', 'More.'], ['text: Text.', 'text: More.']],
+        ['a rule and a line with a colon', ['---', '', 'Note: text.', '', '---', '', 'More.'],
+            ['text: Note: text.', 'text: More.']],
+        ['a heading between rules', ['---', 'My page', '---', 'Text.'], ['h2: My page', 'text: Text.']],
+        ['text after a line with a colon', ['---', 'Note: this is', 'ordinary text.', '', '---', 'Text.'],
+            ['text: Note: this is ordinary text.', 'text: Text.']],
+        ['metadata without an end', ['---', 'title: My page', '', 'Text.'],
+            ['text: title: My page', 'text: Text.']],
+        ['a web address', ['---', 'https://example.test/a', '---', 'Text.'],
+            ['h2: https://example.test/a', 'text: Text.']],
+        ['metadata further down', ['Text.', '', '---', 'title: My page', '---'],
+            ['text: Text.', 'h2: title: My page']],
+        ['plus signs without a value', ['+++', 'Text.', '+++'], ['text: +++ Text. +++']],
+    ])('keeps %s in a Markdown file (#344)', (_name, lines, blocks) => {
+        expect(markdown(lines)).toEqual(blocks);
+    });
+
     test('Markdown headings, links and ordinary paragraphs become readable blocks', () => {
         const blocks = parseTextDocument('markdown',
             '# Chapter One\n\nA **bold** [link](https://example.test).\n\n- First item\n- Second item');
