@@ -784,6 +784,44 @@ function openPlayerWindow(id, isPrivate) {
     return browser.tabs.create({ url });
 }
 
+const ACTIVE_PLAYER_KEY = 'activePlayer';
+let activePlayerChange = Promise.resolve();
+
+async function activePlayer() {
+    const stored = await browser.storage.session?.get(ACTIVE_PLAYER_KEY);
+    return stored?.[ACTIVE_PLAYER_KEY];
+}
+
+/** Resolves to the player's answer, or undefined if it is not there any more. */
+async function sendToPlayer({ tabId, frameId }, message) {
+    try {
+        return await browser.tabs.sendMessage(tabId, message, { frameId });
+    } catch (_) {
+        return undefined;
+    }
+}
+
+/**
+ * This player has started: the one before it pauses. See active-player.js. One change
+ * at a time, so that the last of two quick starts is the one that plays.
+ */
+function setActivePlayer({ tab, frameId }) {
+    activePlayerChange = activePlayerChange.then(async () => {
+        const previous = await activePlayer();
+        if (previous?.tabId === tab.id && previous.frameId === frameId) return;
+        if (previous) await sendToPlayer(previous, { action: 'PLAYER_REPLACED' });
+        await browser.storage.session.set({ [ACTIVE_PLAYER_KEY]: { tabId: tab.id, frameId } });
+    }).catch((error) => console.warn('Cannot change the active player', error));
+    return activePlayerChange;
+}
+
+/** False if there is no active player that can do this. */
+async function commandActivePlayer(command) {
+    const player = await activePlayer();
+    return Boolean(player) &&
+        await sendToPlayer(player, { action: 'PLAYER_COMMAND', command }) === true;
+}
+
 /** Resolves to true when the window has taken `key` out of storage, to false if it does not. */
 function windowTakes(key) {
     return new Promise((resolve) => {
@@ -841,6 +879,9 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
     }
     if (request.action === "SAVE_ARTICLE" && !sender?.tab) {
         return saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved');
+    }
+    if (request.action === "PLAYER_STARTED" && sender?.tab) {
+        return setActivePlayer(sender);
     }
     if (request.action === "MOVE_PLAYER_TO_WINDOW") {
         return movePlayerToWindow(request.session, sender);
@@ -996,24 +1037,29 @@ async function handleReadArticleShortcut() {
         console.log("Shortcut disabled on reader page.");
         return;
     }
-    try {
-        const response = await browser.tabs.sendMessage(tab.id, { action: "CHECK_PLAYER_ACTIVE" });
-        if (response && response.active) {
-            console.log("Player already active, ignoring shortcut.");
-            return;
-        }
-    } catch (e) {
-        // Content script might not be there or ready, proceed to try opening
+    if (await hasPlayer(tab)) {
+        console.log("Player already active, ignoring shortcut.");
+        return;
     }
     // Clear stale pending text to prevent "echo"
     await browser.storage.local.remove(['pendingText', 'pendingContent', 'pendingVoice']);
     await handleTtsAction(tab, "read-article");
 }
 
+async function hasPlayer(tab) {
+    try {
+        const response = await browser.tabs.sendMessage(tab.id, { action: "CHECK_PLAYER_ACTIVE" });
+        return response?.active === true;
+    } catch (_) {
+        return false; // no content script there
+    }
+}
+
 async function handleNavShortcut(command) {
+    const direction = command === "nav-next" ? "NAV_NEXT" : "NAV_PREV";
+    if (await commandActivePlayer(direction)) return;
     const tab = await activeTab();
     if (!tab) return;
-    const direction = command === "nav-next" ? "NAV_NEXT" : "NAV_PREV";
     if (isReaderTabUrl(tab.url)) {
         // Extension reader pages have no content script. Broadcast within
         // the extension; each reader checks its own tab ID before forwarding.
@@ -1034,8 +1080,12 @@ async function handleNavShortcut(command) {
 
 async function handleCloseOverlayShortcut() {
     const tab = await activeTab();
-    if (!tab) return;
-    browser.tabs.sendMessage(tab.id, { action: "REMOVE_PLAYER" }).catch(() => { });
+    // The player in front of the user comes first.
+    if (tab && await hasPlayer(tab)) {
+        browser.tabs.sendMessage(tab.id, { action: "REMOVE_PLAYER" }).catch(() => { });
+        return;
+    }
+    await commandActivePlayer('CLOSE');
 }
 
 browser.commands.onCommand.addListener(async (command) => {

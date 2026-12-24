@@ -242,6 +242,73 @@ describe('background.js logic', () => {
             9, { action: 'SHOW_PLAYER', mode: 'popup' });
     });
 
+    describe('the active player (#207)', () => {
+        const send = (request, sender) =>
+            browser.runtime.onMessage.addListener.mock.calls[0][0](request, sender);
+        const start = (tab, frameId) => send({ action: 'PLAYER_STARTED' }, { tab: { id: tab }, frameId });
+        const shortcut = name => browser.commands.onCommand.addListener.mock.calls[0][0](name);
+        const sent = () => browser.tabs.sendMessage.mock.calls.map(([tab, message, options]) =>
+            [tab, options?.frameId, message.command || message.action]);
+        let answers; // by tab and action or command
+
+        beforeEach(() => {
+            const stored = {};
+            browser.storage.session = {
+                get: jest.fn(async key => ({ [key]: stored[key] })),
+                set: jest.fn(async items => { Object.assign(stored, items); }),
+            };
+            answers = {};
+            browser.tabs.query.mockResolvedValue([{ id: 1, url: 'https://example.com/' }]);
+            browser.tabs.sendMessage.mockReset();
+            browser.tabs.sendMessage.mockImplementation(async (tab, message) => {
+                const answer = answers[`${tab} ${message.command || message.action}`];
+                if (answer instanceof Error) throw answer;
+                return answer;
+            });
+        });
+
+        afterEach(() => {
+            browser.tabs.sendMessage.mockReset();
+            delete browser.storage.session;
+        });
+
+        test('a new one replaces the one before it, but never itself', async () => {
+            await start(7, 3);
+            await start(7, 3);
+            expect(sent()).toEqual([]);
+            await Promise.all([start(8, 0), start(9, 5)]);
+            expect(sent()).toEqual([[7, 3, 'PLAYER_REPLACED'], [8, 0, 'PLAYER_REPLACED']]);
+        });
+
+        test('one that is gone does not stop the next one', async () => {
+            answers['7 PLAYER_REPLACED'] = new Error('no such tab');
+            await start(7, 3);
+            await start(8, 0);
+            await start(9, 5);
+            expect(sent().at(-1)).toEqual([8, 0, 'PLAYER_REPLACED']);
+        });
+
+        test('gets the shortcuts, and the tab in front gets them if it cannot', async () => {
+            await start(7, 3);
+            answers['7 NAV_NEXT'] = true;
+            await shortcut('nav-next');
+            expect(sent()).toEqual([[7, 3, 'NAV_NEXT']]);
+            answers['7 NAV_PREV'] = new Error('no such tab');
+            await shortcut('nav-prev');
+            expect(sent().slice(1)).toEqual([[7, 3, 'NAV_PREV'], [1, undefined, 'NAV_PREV']]);
+        });
+
+        test('Close Overlay closes the player in front first, then the active one', async () => {
+            await start(7, 3);
+            answers['1 CHECK_PLAYER_ACTIVE'] = { active: true };
+            await shortcut('close-overlay');
+            expect(sent().at(-1)).toEqual([1, undefined, 'REMOVE_PLAYER']);
+            answers['1 CHECK_PLAYER_ACTIVE'] = { active: false };
+            await shortcut('close-overlay');
+            expect(sent().at(-1)).toEqual([7, 3, 'CLOSE']);
+        });
+    });
+
     describe('moving a player to a window of its own (#207)', () => {
         const sender = { url: 'moz-extension://uuid/overlay.html', tab: { id: 3 } };
         const request = { action: 'MOVE_PLAYER_TO_WINDOW', session: { index: 4 } };

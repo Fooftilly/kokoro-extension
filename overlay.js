@@ -12,6 +12,7 @@ import {
 } from './audio-export.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
+import { createActivePlayer } from './active-player.js';
 import { moveToWindow, takeWindowSession, windowSessionId } from './player-window.js';
 
 const statusEl = document.getElementById('status');
@@ -280,13 +281,36 @@ if (window.nlp) {
     if (window.compromiseNumbers) window.nlp.extend(window.compromiseNumbers);
 }
 
-closeBtn.addEventListener('click', () => {
+closeBtn.addEventListener('click', closePlayer);
+
+function closePlayer() {
+    activePlayer.stop();
     // Stop scoped export before the host hides/pauses the player. Already-
     // accepted browser downloads keep their leases until onChanged.
     abortActiveExport('session');
     if (windowSessionId()) window.close();
     else postToHostPage('CLOSE_KOKORO_PLAYER');
+}
+
+const activePlayer = createActivePlayer({
+    onReplaced: () => { if (!isPaused) pause(); },
+    onCommand(command) {
+        if (command === 'NAV_NEXT') navigate(currentIndex + 1);
+        else if (command === 'NAV_PREV') navigate(currentIndex - 1);
+        else if (command === 'CLOSE' && onOriginWebpage()) closePlayer();
+        else return false; // the document reader stays open
+        return true;
+    },
 });
+
+if (windowSessionId()) {
+    // Close Overlay in this window means this player, also when another one is active.
+    browser.runtime.onMessage.addListener(({ action }) => {
+        if (action === 'CHECK_PLAYER_ACTIVE') return Promise.resolve({ active: true });
+        if (action === 'REMOVE_PLAYER') closePlayer();
+        return undefined;
+    });
+}
 
 moveToWindowBtn.addEventListener('click', () => {
     void continueInWindow();
@@ -308,6 +332,7 @@ async function continueInWindow() {
         volume: audioEl.volume,
         sleep: sleepTimer.current(),
         readingSkippedText,
+        isActive: activePlayer.isActive(),
     };
     moveToWindowBtn.disabled = true;
     navigationRequestId++; // a sentence that is still being generated must not start here
@@ -1253,6 +1278,7 @@ window.addEventListener('message', (event) => {
         spinnerEl.style.display = 'none';
         sleepTimer.cancel();
         pause();
+        activePlayer.stop();
     } else if (event.source === window.parent && event.origin === window.location.origin &&
         event.data === 'RESUME_READER_AUTOPLAY') {
         readerPauseRequested = false;
@@ -1598,6 +1624,7 @@ async function initialize({ retry = false } = {}) {
         audioEl.volume = windowSession.volume;
         if (volumeSlider) volumeSlider.value = windowSession.volume;
         sleepTimer.set(...windowSession.sleep);
+        if (windowSession.isActive) void activePlayer.start(); // also while paused
     }
 
     if (volumeSlider) {
@@ -1989,6 +2016,7 @@ function resume() {
         return;
     }
     isPaused = false;
+    void activePlayer.start();
     const requestId = navigationRequestId;
     const clip = arrivingClip;
     audioEl.play().then(() => {
@@ -2046,6 +2074,7 @@ async function navigate(index, forcePlay = null, position = 0) {
 
     // Restore our intended state (since pause() listener sets isPaused = true)
     isPaused = intendedPausedState;
+    if (!isPaused) void activePlayer.start();
     playPauseBtn.textContent = isPaused ? "Play" : "Pause";
     syncPlayPauseLabel();
 
