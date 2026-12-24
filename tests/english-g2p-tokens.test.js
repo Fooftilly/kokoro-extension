@@ -192,7 +192,7 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['Vitamin™ © books', 'vˈaɪtəmən bˈʊks'],
             ['He said the books.² Then² he left', 'hˈi sˈɛd ðə bˈʊks. ðˈɛn hˈi lˈɛft'],
             ['He² is³ left', 'hˈi ˈɪz lˈɛft'],
-            ['The budget (he said)³ is² (US)² big', 'ðə bˈʌʤɪt (hˈi sˈɛd) ˈɪz (ˈʌs) bˈɪɡ'],
+            ['The budget (he said)³ is² (US)² big', 'ðə bˈʌʤɪt (hˈi sˈɛd) ˈɪz (jˈu ˈɛs) bˈɪɡ'],
         ])('leaves out symbols without words: %s', (text, expected) => {
             expect(spell(text)).toBe(expected);
             expect(() => ipa(text)).toThrow(/Unsupported English text/);
@@ -210,6 +210,81 @@ describe('ONNX English G2P punctuation and letters', () => {
             // Many names are not another language, and neither are a few words in a long sentence.
             expect(spell('Zvi, Danas, Idemo and Zvezda left.')).toMatch(/lˈɛft\.$/);
             expect(spell('zvi and danas and idemo are the big books, he said and then he left.')).toMatch(/lˈɛft\.$/);
+        });
+    });
+
+    describe('abbreviations, prefixes, the letter A and dashes', () => {
+        const words = parseEnglishLexicon([
+            'us AH1 S', 'un AH1 N', 'it IH1 T', 'who HH UW1', 'id IH1 D', 'uk Y UW2 K EY1', 'the DH AH0', 'met M EH1 T',
+            'led L EH1 D', 'tell T EH1 L', 'now N AW1', 'he HH IY1', 'is IH1 Z', 'left L EH1 F T', 'and AE1 N D',
+            're R EY1', 'do D UW1', 'mi M IY1', 'enter EH1 N T ER0', 'research R IY0 S ER1 CH', 'a AH0', 'grade G R EY1 D',
+            'plan P L AE1 N', 'man M AE1 N', 'one W AH1 N', 'day D EY1', 'known N OW1 N', 'well W EH1 L',
+            'minus M AY1 N AH0 S', 'five F AY1 V', 'an AE1 N', "'s EH1 S",
+        ].join('\n'));
+        const spell = (text) => phonemizeEnglish(text, words, { spellUnknownWords: true });
+        const [US, UN, WHO, IT] = ['jˈu ˈɛs', 'jˈu ˈɛn', 'dˈʌbəlju ˈeɪʧ ˈoʊ', 'ˈaɪ tˈi'];
+
+        test.each([
+            ['The US met.', `ðə ${US} mˈɛt.`],
+            ['The UN met.', `ðə ${UN} mˈɛt.`],
+            ['The WHO met.', `ðə ${WHO} mˈɛt.`],
+            ['The IT man met.', `ðə ${IT} mˈæn mˈɛt.`],
+            ['The US-led and UN-led plan.', `ðə ${US} lˈɛd ˈænd ${UN} lˈɛd plˈæn.`],
+            ['The UK-US plan', `ðə jˌukˈeɪ ${US} plˈæn`],
+            ['The UK US plan', `ðə jˌukˈeɪ ${US} plˈæn`],
+            ['The US WTO plan', `ðə ${US} dˈʌbəlju tˈi ˈoʊ plˈæn`],
+            ['US', US],
+            ['THE UN ID', `ðə ${UN} ˈaɪ dˈi`],
+            ['A US-Zvi plan', `ə ${US} zˈi vˈi ˈaɪ plˈæn`],
+            // The same letters as words.
+            ['Who met us? It is he.', 'hˈu mˈɛt ˈʌs? ˈɪt ˈɪz hˈi.'],
+            ['TELL US NOW', 'tˈɛl ˈʌs nˈaʊ'],
+            ['He left: TELL US and he left', 'hˈi lˈɛft: tˈɛl ˈʌs ˈænd hˈi lˈɛft'],
+            ['WHO MET US?', 'hˈu mˈɛt ˈʌs?'],
+            ['TELL-US-NOW', 'tˈɛl ˈʌs nˈaʊ'],
+        ])('capitals as letters or as a word: %s (#337)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test.each([
+            ['re-enter', 'ɹi ˈɛntɚ'],
+            ['Re-enter', 'ɹi ˈɛntɚ'],
+            ['re-zvi', 'ɹi zˈi vˈi ˈaɪ'],
+            ['do re mi', 'dˈu ɹˈeɪ mˈi'],
+            ['do-re-mi', 'dˈu ɹˈeɪ mˈi'],
+            ['research', 'ɹisˈɚʧ'],
+        ])('"re-" at the start of a word: %s (#338)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test('a word with "re-" that has its own entry keeps it (#338)', () => {
+            const own = new Map([...words, ['re-enter', 'EH1 N']]);
+            expect(phonemizeEnglish('re-enter', own)).toBe('ˈɛn');
+        });
+
+        test.each([
+            ['A grade-A man', 'ə ɡɹˈeɪd ˈeɪ mˈæn'],
+            ['GRADE-A', 'ɡɹˈeɪd ˈeɪ'],
+            ['Plan A met.', 'plˈæn ˈeɪ mˈɛt.'],
+            ['He met plan A.', 'hˈi mˈɛt plˈæn ˈeɪ.'],
+            ['Plan five, A and one', 'plˈæn fˈaɪv, ˈeɪ ˈænd wˈʌn'],
+            // The article.
+            ['A man left', 'ə mˈæn lˈɛft'],
+            ['He left. A man met us.', 'hˈi lˈɛft. ə mˈæn mˈɛt ˈʌs.'],
+            ['He left (A man met us).', 'hˈi lˈɛft (ə mˈæn mˈɛt ˈʌs).'],
+            ['A Man and A Plan', 'ə mˈæn ˈænd ə plˈæn'],
+            ['one-a-day', 'wˈʌn ə dˈeɪ'],
+            ['ONE-A-DAY', 'wˈʌn ə dˈeɪ'],
+        ])('the letter A or the article: %s (#339)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test.each(['--', '---', ' -- ', ' --- ', ' --', '-----'])('%j is a dash with a pause (#340)', (dash) => {
+            expect(spell(`He left${dash}and met us.`)).toBe('hˈi lˈɛft— ˈænd mˈɛt ˈʌs.');
+        });
+
+        test('one hyphen in a word or before a number does not change (#340)', () => {
+            expect(spell('Well-known -5')).toBe('wˈɛl nˈoʊn mˈaɪnəs fˈaɪv');
         });
     });
 
