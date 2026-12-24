@@ -784,6 +784,55 @@ function openPlayerWindow(id, isPrivate) {
     return browser.tabs.create({ url });
 }
 
+const ACTIVE_PLAYER_KEY = 'activePlayer';
+let activePlayerChange = Promise.resolve();
+
+async function activePlayer() {
+    const stored = await browser.storage.session?.get(ACTIVE_PLAYER_KEY);
+    return stored?.[ACTIVE_PLAYER_KEY];
+}
+
+/** Resolves to the player's answer, or undefined if it is not there any more. */
+async function sendToPlayer({ tabId, frameId }, message) {
+    try {
+        return await browser.tabs.sendMessage(tabId, message, { frameId });
+    } catch (_) {
+        return undefined;
+    }
+}
+
+/**
+ * This player has started: the one before it pauses. See active-player.js. One change
+ * at a time, so that the last of two quick starts is the one that plays.
+ */
+function setActivePlayer({ tab, frameId }) {
+    activePlayerChange = activePlayerChange.then(async () => {
+        const previous = await activePlayer();
+        if (previous?.tabId === tab.id && previous.frameId === frameId) return;
+        await browser.storage.session.set({ [ACTIVE_PLAYER_KEY]: { tabId: tab.id, frameId } });
+        // Not awaited: a tab that the browser has frozen answers only when it is used again.
+        if (previous) void sendToPlayer(previous, { action: 'PLAYER_REPLACED' });
+    }).catch((error) => console.warn('Cannot change the active player', error));
+    return activePlayerChange;
+}
+
+const PLAYER_ANSWER_TIMEOUT_MS = 1000;
+
+/** False if there is no active player that can do this now. */
+async function commandActivePlayer(command) {
+    const player = await activePlayer();
+    if (!player) return false;
+    // A frozen tab gets the command when it is used again, which is too late to do it.
+    const expiresAt = Date.now() + PLAYER_ANSWER_TIMEOUT_MS;
+    let timeout;
+    const answer = await Promise.race([
+        sendToPlayer(player, { action: 'PLAYER_COMMAND', command, expiresAt }),
+        new Promise((resolve) => { timeout = setTimeout(resolve, PLAYER_ANSWER_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timeout);
+    return answer === true;
+}
+
 /** Resolves to true when the window has taken `key` out of storage, to false if it does not. */
 function windowTakes(key) {
     return new Promise((resolve) => {
@@ -821,40 +870,36 @@ async function movePlayerToWindow(session, sender) {
     return { success: false };
 }
 
-browser.runtime.onMessage.addListener(async (request, sender) => {
-    if (request.action === "REQUEST_TTS" && request.text) {
-        if (sender.tab) {
-            // Without the tabs permission, the tab itself may come without its URL.
-            await handleTtsAction({ ...sender.tab, url: sender.tab.url || sender.url },
-                "send-to-kokoro", request.text);
-        }
-        return;
-    }
+/** What each message does. Its answer goes back to the sender. */
+const MESSAGE_HANDLERS = {
+    async REQUEST_TTS(request, sender) {
+        if (!request.text || !sender.tab) return;
+        // Without the tabs permission, the tab itself may come without its URL.
+        await handleTtsAction({ ...sender.tab, url: sender.tab.url || sender.url },
+            "send-to-kokoro", request.text);
+    },
     // Extension pages only: a content script must not open players in other tabs.
-    if (request.action === "SHOW_PLAYER_IN_TAB" && !sender?.tab) {
+    async SHOW_PLAYER_IN_TAB(request, sender) {
+        if (sender?.tab) return undefined;
         try {
             await showPlayerInTab(request.tabId, 'popup');
             return { success: true };
         } catch (error) {
             return { success: false, error: String(error?.message || error) };
         }
-    }
-    if (request.action === "SAVE_ARTICLE" && !sender?.tab) {
-        return saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved');
-    }
-    if (request.action === "MOVE_PLAYER_TO_WINDOW") {
-        return movePlayerToWindow(request.session, sender);
-    }
-    if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
-        return ttsBackendCapabilitiesResponse(request);
-    }
-    if (request.action === "CANCEL_FETCH_TTS_AUDIO") {
-        return cancelTtsFetch(request.requestId);
-    }
-    if (request.action === "FETCH_TTS_AUDIO") {
-        return fetchTtsAudio(request);
-    }
-});
+    },
+    SAVE_ARTICLE: (request, sender) => (sender?.tab ? undefined :
+        saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved')),
+    PLAYER_STARTED: (request, sender) => (sender?.tab ? setActivePlayer(sender) : undefined),
+    MOVE_PLAYER_TO_WINDOW: (request, sender) => movePlayerToWindow(request.session, sender),
+    GET_TTS_BACKEND_CAPABILITIES: (request) => ttsBackendCapabilitiesResponse(request),
+    CANCEL_FETCH_TTS_AUDIO: (request) => cancelTtsFetch(request.requestId),
+    FETCH_TTS_AUDIO: (request) => fetchTtsAudio(request),
+};
+
+browser.runtime.onMessage.addListener(async (request, sender) => (
+    Object.hasOwn(MESSAGE_HANDLERS, request.action)
+        ? MESSAGE_HANDLERS[request.action](request, sender) : undefined));
 
 
 function blobToDataUrl(blob) {
@@ -996,24 +1041,29 @@ async function handleReadArticleShortcut() {
         console.log("Shortcut disabled on reader page.");
         return;
     }
-    try {
-        const response = await browser.tabs.sendMessage(tab.id, { action: "CHECK_PLAYER_ACTIVE" });
-        if (response && response.active) {
-            console.log("Player already active, ignoring shortcut.");
-            return;
-        }
-    } catch (e) {
-        // Content script might not be there or ready, proceed to try opening
+    if (await hasPlayer(tab)) {
+        console.log("Player already active, ignoring shortcut.");
+        return;
     }
     // Clear stale pending text to prevent "echo"
     await browser.storage.local.remove(['pendingText', 'pendingContent', 'pendingVoice']);
     await handleTtsAction(tab, "read-article");
 }
 
+async function hasPlayer(tab) {
+    try {
+        const response = await browser.tabs.sendMessage(tab.id, { action: "CHECK_PLAYER_ACTIVE" });
+        return response?.active === true;
+    } catch (_) {
+        return false; // no content script there
+    }
+}
+
 async function handleNavShortcut(command) {
+    const direction = command === "nav-next" ? "NAV_NEXT" : "NAV_PREV";
+    if (await commandActivePlayer(direction)) return;
     const tab = await activeTab();
     if (!tab) return;
-    const direction = command === "nav-next" ? "NAV_NEXT" : "NAV_PREV";
     if (isReaderTabUrl(tab.url)) {
         // Extension reader pages have no content script. Broadcast within
         // the extension; each reader checks its own tab ID before forwarding.
@@ -1034,8 +1084,12 @@ async function handleNavShortcut(command) {
 
 async function handleCloseOverlayShortcut() {
     const tab = await activeTab();
-    if (!tab) return;
-    browser.tabs.sendMessage(tab.id, { action: "REMOVE_PLAYER" }).catch(() => { });
+    // The player in front of the user comes first.
+    if (tab && await hasPlayer(tab)) {
+        browser.tabs.sendMessage(tab.id, { action: "REMOVE_PLAYER" }).catch(() => { });
+        return;
+    }
+    await commandActivePlayer('CLOSE');
 }
 
 browser.commands.onCommand.addListener(async (command) => {

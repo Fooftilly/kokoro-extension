@@ -23,6 +23,8 @@ describe('overlay playback with the real audio manager', () => {
     let sync;
     let requests;
     let cancelled;
+    let hear; // runtime.onMessage listeners
+    let starts; // how often the player said that it has started
     let holdSynthesis;
     let failSynthesis;
     let audio;
@@ -49,6 +51,8 @@ describe('overlay playback with the real audio manager', () => {
         sync = {};
         requests = [];
         cancelled = [];
+        hear = [];
+        starts = 0;
         holdSynthesis = false;
         failSynthesis = false;
         const pick = store => async keys => Object.fromEntries(
@@ -61,7 +65,12 @@ describe('overlay playback with the real audio manager', () => {
             },
             downloads: { download: jest.fn(async () => 1), cancel: jest.fn(async () => {}) },
             runtime: {
+                onMessage: { addListener: jest.fn(listener => hear.push(listener)) },
                 sendMessage: jest.fn(message => {
+                    if (message.action === 'PLAYER_STARTED') {
+                        starts++;
+                        return Promise.resolve();
+                    }
                     if (message.action !== 'FETCH_TTS_AUDIO') {
                         cancelled.push(message.requestId);
                         return Promise.resolve();
@@ -329,12 +338,94 @@ describe('overlay playback with the real audio manager', () => {
         });
     });
 
+    /** What the first listener that answers says. */
+    const tell = message => hear.map(listener => listener(message))
+        .find(answer => answer !== undefined);
+    const command = (name, expiresAt = Date.now() + 1000) =>
+        tell({ action: 'PLAYER_COMMAND', command: name, expiresAt });
+
+    describe('one active player (#207)', () => {
+        const story = article('Story', 'Sentence one is here.', 'Sentence two is here.');
+
+        test('says once that it has started, and pauses when another one does', async () => {
+            await open(story);
+            button('seekFwd').click();
+            button('playPause').click();
+            button('playPause').click();
+            await flush();
+            expect(starts).toBe(1);
+            tell({ action: 'PLAYER_REPLACED' });
+            expect(audio.paused).toBe(true);
+            expect(button('playPause').textContent).toBe('Play');
+            button('playPause').click();
+            expect(starts).toBe(2);
+        });
+
+        test('says it again at the next start if nobody could be told', async () => {
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+            const send = browser.runtime.sendMessage;
+            browser.runtime.sendMessage = jest.fn(message => (message.action === 'PLAYER_STARTED'
+                ? Promise.reject(new Error('no background')) : send(message)));
+            await open(story);
+            expect(audio.paused).toBe(false);
+            browser.runtime.sendMessage = send;
+            button('playPause').click();
+            button('playPause').click();
+            expect(starts).toBe(1);
+            warn.mockRestore();
+        });
+
+        test('a sentence that is still being generated stays silent once replaced', async () => {
+            holdSynthesis = true;
+            await open(story);
+            tell({ action: 'PLAYER_REPLACED' });
+            await finish('Sentence one is here.');
+            expect(audio.play).not.toHaveBeenCalled();
+        });
+
+        test('takes shortcuts while it is the active one, also when paused', async () => {
+            await open(story);
+            button('playPause').click();
+            expect(await command('NAV_NEXT')).toBe(true);
+            await flush();
+            expect(status()).toBe('Playing sentence 2/2');
+            expect(await command('NAV_PREV')).toBe(true);
+            await flush();
+            expect(status()).toBe('Playing sentence 1/2');
+            expect(audio.paused).toBe(true);
+            tell({ action: 'PLAYER_REPLACED' });
+            expect(await command('NAV_NEXT')).toBe(false);
+        });
+
+        test('ignores a shortcut that comes late, as after a freeze of its tab', async () => {
+            await open(story);
+            expect(await command('NAV_NEXT', Date.now() - 1)).toBe(false);
+            await flush();
+            expect(status()).toBe('Playing sentence 1/2');
+        });
+
+        test('Close Overlay closes a webpage player, not the one in the reader', async () => {
+            const post = jest.spyOn(window, 'postMessage').mockImplementation(() => {});
+            await open(story);
+            expect(await command('CLOSE')).toBe(true);
+            expect(post).toHaveBeenCalledWith('CLOSE_KOKORO_PLAYER', '*');
+            expect(await command('NAV_NEXT')).toBe(false);
+            post.mockClear();
+            button('playPause').click();
+            window.history.replaceState({}, '', '?waitForData=true');
+            expect(await command('CLOSE')).toBe(false);
+            expect(post).not.toHaveBeenCalledWith('CLOSE_KOKORO_PLAYER', expect.anything());
+            window.history.replaceState({}, '', window.location.pathname);
+            post.mockRestore();
+        });
+    });
+
     describe('a window of its own (#207)', () => {
         const story = article('Story', 'Sentence one is here.', 'Sentence two is here.');
         const posted = () => window.postMessage.mock.calls.map(([message]) => message);
         const session = {
             data: story, index: 1, position: 2.5, isPlaying: true, speed: '1.5', volume: 0.4,
-            sleep: ['off', null], readingSkippedText: false,
+            sleep: ['off', null], readingSkippedText: false, isActive: true,
         };
         let answerMove;
         let moves;
@@ -475,6 +566,24 @@ describe('overlay playback with the real audio manager', () => {
             expect(audio.paused).toBe(false);
             const close = jest.spyOn(window, 'close').mockImplementation(() => {});
             button('close').click();
+            expect(close).toHaveBeenCalledTimes(1);
+        });
+
+        test('the window becomes the active player, also while paused, if the page was it', async () => {
+            await openWindow({ ...session, isPlaying: false });
+            expect(starts).toBe(1);
+        });
+
+        test('a window that was not the active player pauses no other one', async () => {
+            await openWindow({ ...session, isPlaying: false, isActive: false });
+            expect(starts).toBe(0);
+        });
+
+        test('Close Overlay in the window closes it', async () => {
+            await openWindow(session);
+            const close = jest.spyOn(window, 'close').mockImplementation(() => {});
+            expect(await tell({ action: 'CHECK_PLAYER_ACTIVE' })).toEqual({ active: true });
+            await tell({ action: 'REMOVE_PLAYER' });
             expect(close).toHaveBeenCalledTimes(1);
         });
 

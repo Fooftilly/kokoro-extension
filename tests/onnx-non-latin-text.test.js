@@ -78,7 +78,8 @@ describe('text ONNX cannot read', () => {
                     removeListener: jest.fn(),
                 },
             },
-            runtime: { sendMessage: jest.fn(async () => {}) },
+            runtime: {
+                onMessage: { addListener: jest.fn() }, sendMessage: jest.fn(async () => {}) },
         };
         const wav = encodePcm16Wav(new Float32Array(48), 24000);
         // One MPEG-1 Layer III frame (128 kbps, 44.1 kHz).
