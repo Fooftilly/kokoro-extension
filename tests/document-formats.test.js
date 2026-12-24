@@ -107,6 +107,9 @@ describe('text and markup conversion is inert and speech-safe', () => {
             'aliases:', '- one', '  - two', 'summary: >', '  Some text.', '', '  More text.',
             'last edited: 2024-05-01', 'tags: [', '  a', ']', 'draft:', '--- ']],
         ['YAML with dots at the end', ['---', 'title: My page', '...']],
+        ['YAML with one key', ['---', 'title: My page', '---']],
+        ['YAML with capitals', ['---', 'Title: My page', 'Author: Me', '---']],
+        ['TOML with a longer text', ['+++', 'about = """', 'Some text.', '"""', '+++']],
         ['TOML', ['+++', 'title = "x"', 'tags = [', '"a",', ']', '', '[params]', 'b = 1', '+++']],
     ])('leaves out metadata at the top of a Markdown file: %s (#344)', (_name, metadata) => {
         expect(markdown([...metadata, '', '# Hello', '', 'Text.'])).toEqual(['h1: Hello', 'text: Text.']);
@@ -118,6 +121,11 @@ describe('text and markup conversion is inert and speech-safe', () => {
         ['a rule and a line with a colon', ['---', '', 'Note: text.', '', '---', '', 'More.'],
             ['text: Note: text.', 'text: More.']],
         ['a heading between rules', ['---', 'My page', '---', 'Text.'], ['h2: My page', 'text: Text.']],
+        ['a heading with a colon between rules', ['---', 'Chapter 1: The Beginning', '---', 'Text.'],
+            ['h2: Chapter 1: The Beginning', 'text: Text.']],
+        ['a heading of one word and a colon', ['---', 'Introduction: why', '', '---', 'Text.'],
+            ['text: Introduction: why', 'text: Text.']],
+        ['only such a heading', ['---', 'Part 2: The End', '---'], ['h2: Part 2: The End']],
         ['text after a line with a colon', ['---', 'Note: this is', 'ordinary text.', '', '---', 'Text.'],
             ['text: Note: this is ordinary text.', 'text: Text.']],
         ['metadata without an end', ['---', 'title: My page', '', 'Text.'],

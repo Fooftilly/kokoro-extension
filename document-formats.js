@@ -139,9 +139,12 @@ function markdownListItem(line, afterParagraph) {
 /** The marks around metadata at the top of a file, and what its first line looks like. */
 const METADATA = [
     { start: '---', end: /^(?:---|\.\.\.)\s*$/, key: /^["']?[\p{L}\p{N}_][^:]*:(?:\s|$)/u,
+        // "Chapter 1: The Beginning" between two rules is a heading.
+        first: /^["'\p{Ll}_]|^\S+:.*\n\s*\S/u,
         // A list, a comment, an indented line, or the end of a list in brackets.
         more: /^(?:[\s#\]}]|-\s|$)/ },
-    { start: '+++', end: /^\+\+\+\s*$/, key: /^["']?[\p{L}\p{N}_][^=]*=|^\[/u, more: /^/ },
+    // "+++" has no meaning in Markdown, and a text over several lines can have any line.
+    { start: '+++', end: /^\+\+\+\s*$/, key: /^["']?[\p{L}\p{N}_][^=]*=|^\[/u, first: /^/, more: /^/ },
 ];
 
 /** Number of lines that metadata (YAML or TOML) takes at the start of a Markdown file. */
@@ -152,6 +155,7 @@ function metadataLines(lines) {
     const content = lines.slice(1, end).filter(line => !line.startsWith('#'));
     // A rule that is followed by ordinary text is not metadata.
     const isMetadata = end > 0 && format.key.test(content[0] || '') &&
+        format.first.test(content.join('\n')) &&
         content.every(line => format.key.test(line) || format.more.test(line));
     return isMetadata ? end + 1 : 0;
 }
