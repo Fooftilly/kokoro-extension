@@ -503,7 +503,7 @@ describe('processContent Regressions', () => {
                 'Yesterday I walked home.', 'After I finished lunch, we left.', 'Now I understand the problem.',
                 'Can I ask a question?', 'Did I miss it?', 'Should I stay?', 'On Monday I called him.',
                 'In July I moved to Paris.', 'Later I would go home.', 'Malcolm X spoke in Harlem.',
-                'People of Generation X remember it.', 'No I do not think so.',
+                'People of Generation X remember it.', 'No I do not think so.', 'No. I do not agree.',
             ])('a single letter after any other word stays: %s (#346)', (text) => {
                 expect(runProcessor(text)).toBe(text);
             });
@@ -514,6 +514,7 @@ describe('processContent Regressions', () => {
                 ['Henry IV, V and VI', 'Henry the fourth, the fifth and the sixth'],
                 ['Act V, Scene I', 'Act five, Scene one'],
                 ['World War I ended.', 'World War one ended.'],
+                ['See chapter No. I.', 'See chapter No. one.'],
             ])('a title or a word such as "Act" makes it a number: %s (#346)', (text, expected) => {
                 expect(runProcessor(text)).toBe(expected);
             });

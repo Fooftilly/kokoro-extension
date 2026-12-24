@@ -714,8 +714,8 @@ export function processContent(blocks, segmenter, {
                         // "Charles I know well": the pronoun, also after a name of rulers.
                         if (/^(?:am|know|knew|think|thought|saw|see|say|said|went|go|believe|believed|felt|feel|hope|hoped|wish|wished)\b/i.test(following)) return match;
                     }
-                    // "No I don't" has no abbreviation of "number".
-                    if (romSequence === 'I' && name === 'No') return match;
+                    // "No I don't" and "No. I don't" have no abbreviation of "number".
+                    if (romSequence === 'I' && cleanName === 'No' && (name === 'No' || /^['’a-z]/i.test(following))) return match;
 
                     // Process the sequence. Replace only the Roman numerals in the sequence.
                     // Also normalize '&' to 'and' within the sequence
