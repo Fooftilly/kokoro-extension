@@ -118,7 +118,7 @@ const SHORT_SCALES = Object.freeze({
 const AMOUNT = String.raw`\d[\d,]*(?:\.\d+)?`;
 /** "$2.5m", "£3 bn" and both ends of "€3m-5m". Units such as "m²" are left out. */
 const SHORT_AMOUNT = new RegExp(String.raw`([$€£¥]\s?${AMOUNT}(?:(?:[kmbt]|[mbt]n)?\s?[-–]\s?${AMOUNT})?)` +
-    String.raw`(?:([kmbt]|[mbt]n)|\s(m|[mbt]n))(?![\p{L}\p{N}²³/&])`, 'giu');
+    String.raw`(?:([kmbt]|[mbt]n)|\s(m|[mbt]n))(?![\p{L}\p{N}²³&])`, 'giu');
 const SHORT_BILLIONS = new RegExp(String.raw`(?<![\d.,]|\p{L})(${AMOUNT})\s?(bn)(?![\p{L}\p{N}])`, 'giu');
 
 /** Writes "$2.5m" as "$2.5 million", which every voice reads as an amount. */
