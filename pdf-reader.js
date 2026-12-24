@@ -785,6 +785,125 @@ function groupPdfParagraphs(orderedItems) {
         .filter(Boolean);
 }
 
+async function readPageRows(pdf, pageNumber, options) {
+    const page = await pdf.getPage(pageNumber);
+    try {
+        throwIfCancelled(options.isCurrent);
+        if (typeof page.streamTextContent === 'function') {
+            return await collectRowsFromPageStream(page, options);
+        }
+        const textContent = await page.getTextContent({ includeMarkedContent: false });
+        throwIfCancelled(options.isCurrent);
+        return collectPdfTextRows(textContent, options);
+    } finally {
+        if (typeof page.cleanup === 'function') {
+            try { page.cleanup(); } catch { /* ignore */ }
+        }
+    }
+}
+
+/** Most lines of a running header or footer. */
+const MAX_RUNNING_LINES = 3;
+/** In points. Text of this size is no heading, also not above a diagram. */
+const SMALL_FONT_SIZE = 11;
+/** Pages compared with a page. Left and right pages can have other headers. */
+const RUNNING_LINE_DISTANCES = [1, -1, 2, -2];
+/** Top and bottom lines of the pages of each open document. */
+const edgeLinesOfDocument = new WeakMap();
+
+/** The first lines in the order of `rows`, each with its text from left to right. */
+function firstLines(rows) {
+    const lines = [];
+    for (const row of rows) {
+        const line = lines.at(-1);
+        if (line && Math.abs(line.y - row.y) < 4) {
+            line.rows.push(row);
+        } else if (lines.length < MAX_RUNNING_LINES) {
+            lines.push({ y: row.y, rows: [row] });
+        } else break;
+    }
+    return lines.map((line) => {
+        const text = line.rows.sort((a, b) => a.x - b.x).map((row) => row.str).join(' ')
+            .replace(/\s+/g, ' ').trim();
+        return { ...line, text, fontSize: Math.max(...line.rows.map((row) => row.fontSize)) };
+    });
+}
+
+function edgeLines(rows) {
+    const downwards = [...rows].sort((a, b) => b.y - a.y);
+    return { top: firstLines(downwards), bottom: firstLines(downwards.reverse()) };
+}
+
+/** The same line on another page, where a page number is higher by `distance`. */
+function isRunningLine(line, other, distance) {
+    if (Math.abs(line.y - other.y) > 3) return false;
+    const parts = line.text.split(/(\d+)/);
+    const others = other.text.split(/(\d+)/);
+    return parts.length === others.length && parts.every((part, index) => (
+        part === others[index] || (index % 2 === 1 && Number(others[index]) - Number(part) === distance)));
+}
+
+/**
+ * "Exercise 3" at the left or in the middle is a heading, also where each page
+ * has the next one. At the right it is a header, as in "Smith 3".
+ */
+function isNumberedHeading({ text, rows: [first] }, rows) {
+    if (!/^\p{L}+ \d+[.:]?$/u.test(text) || PDF_PAGE_NUMBER.test(text)) return false;
+    const left = rows.reduce((least, row) => Math.min(least, row.x), Infinity);
+    const right = rows.reduce((most, row) => Math.max(most, row.x + row.width), -Infinity);
+    return first.x < (left + right) / 2;
+}
+
+/** Font size of most of the text. */
+function bodyFontSize(rows) {
+    const lengths = new Map();
+    for (const { fontSize, str } of rows) {
+        lengths.set(fontSize, (lengths.get(fontSize) || 0) + str.length);
+    }
+    return [...lengths].reduce((best, entry) => (entry[1] > best[1] ? entry : best), [0, 0])[0];
+}
+
+async function edgeLinesOfPage(pdf, pageNumber, options) {
+    const pages = edgeLinesOfDocument.get(pdf);
+    if (!pages.has(pageNumber)) {
+        let rows = [];
+        try {
+            rows = await readPageRows(pdf, pageNumber, options);
+        } catch (error) {
+            if (error?.name === 'AbortError') throw error;
+            // The page shows its own error when it is opened.
+        }
+        pages.set(pageNumber, edgeLines(rows));
+    }
+    return pages.get(pageNumber);
+}
+
+/**
+ * Items of the running header and footer: lines at the edge of the page that
+ * the pages around it have at the same place. Larger text is a heading.
+ */
+async function findRunningRows(pdf, pageNumber, rows, options) {
+    if (!edgeLinesOfDocument.has(pdf)) edgeLinesOfDocument.set(pdf, new Map());
+    const own = edgeLines(rows);
+    edgeLinesOfDocument.get(pdf).set(pageNumber, own);
+    const largest = Math.max(bodyFontSize(rows) * 1.1, SMALL_FONT_SIZE);
+    const counts = { top: 0, bottom: 0 };
+    for (const distance of RUNNING_LINE_DISTANCES) {
+        const other = pageNumber + distance;
+        if (other < 1 || other > pdf.numPages) continue;
+        const lines = await edgeLinesOfPage(pdf, other, options);
+        for (const edge of ['top', 'bottom']) {
+            const isRunning = (line) => line.fontSize <= largest &&
+                !(edge === 'top' && isNumberedHeading(line, rows)) &&
+                lines[edge].some((candidate) => isRunningLine(line, candidate, distance));
+            while (own[edge][counts[edge]] && isRunning(own[edge][counts[edge]])) counts[edge] += 1;
+        }
+    }
+    const runningRows = (edge) => new Set(own[edge].slice(0, counts[edge]).flatMap((line) => line.rows));
+    return { header: runningRows('top'), footer: runningRows('bottom') };
+}
+
+/** Speech blocks of one page. Running headers and footers can be skipped. */
 export async function extractPdfPageBlocks(pdf, pageNumber, options = {}) {
     const n = Number(pageNumber);
     if (!pdf || typeof pdf.getPage !== 'function') {
@@ -794,31 +913,24 @@ export async function extractPdfPageBlocks(pdf, pageNumber, options = {}) {
         throw new Error('PDF page is out of range');
     }
     throwIfCancelled(options.isCurrent);
-    const page = await pdf.getPage(n);
-    let rows;
-    try {
-        throwIfCancelled(options.isCurrent);
-        if (typeof page.streamTextContent === 'function') {
-            rows = await collectRowsFromPageStream(page, options);
-        } else {
-            const textContent = await page.getTextContent({
-                includeMarkedContent: false,
-            });
-            throwIfCancelled(options.isCurrent);
-            rows = collectPdfTextRows(textContent, options);
-        }
-    } finally {
-        if (typeof page.cleanup === 'function') {
-            try { page.cleanup(); } catch { /* ignore */ }
-        }
-    }
-    const blocks = pageBlocksFromRows(rows);
-    if (!blocks.length) {
+    const rows = await readPageRows(pdf, n, options);
+    if (!rows.length) {
         throw new Error(
             'This PDF page has no extractable text. Scanned or image-only ' +
             'PDFs are not supported without OCR.');
     }
-    return blocks;
+    const { header, footer } = await findRunningRows(pdf, n, rows, options);
+    const running = (part) => pageBlocksFromRows([...part])
+        .map((block) => ({ ...block, role: 'navigation' }));
+    const blocks = pageBlocksFromRows(rows.filter((row) => !header.has(row) && !footer.has(row)));
+    // A number next to the running header or footer is text, not the page number.
+    if (header.size && blocks.length) delete blocks[0].role;
+    if (footer.size && blocks.length) delete blocks.at(-1).role;
+    return [
+        ...running(header), ...blocks,
+        // On a page with few lines, the same line can be the first and the last.
+        ...running([...footer].filter((row) => !header.has(row))),
+    ];
 }
 
 /**
