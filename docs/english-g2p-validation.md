@@ -30,7 +30,7 @@ Reading by parts covers 1,309 words with hyphens. For this voice, `text-processo
 
 ## Unknown words
 
-In the player and in exported audio, a word that is still unknown is spelled with the names of its letters, "Jinping's" as "J I N P I N G's". So one name no longer stops the reading, and nobody can take the letters for a guessed pronunciation. Accents are left out before the lookup, because the dictionary has none: "Beyoncé" has the entry "beyonce", but "résumé" is read like "resume".
+In the player and in exported audio, a word that is still unknown is spelled with the names of its letters, "Jinping's" as "J I N P I N G's". So one name no longer stops the reading, and nobody can take the letters for a guessed pronunciation. Accents are left out before the lookup, because the dictionary has none: "Beyoncé" has the entry "beyonce", but "résumé" is read like "resume". For this voice, `text-processor.js` does not write accents as sounds ("façade" as "fachade"), as it does for the others.
 
 A sentence in another language is still refused. It counts as one if at least three unknown words start with a small letter and they are at least a quarter of all words.
 
@@ -42,7 +42,7 @@ Sentences that the voice reads, after the text step of the player (2026-12-24, t
 | Australian science news, 958 sentences | 72 % | 99.9 % |
 | A computer science paper as PDF, 707 sentences | 56 % | 95 % |
 
-The rest of the paper has symbols that Kokoro does not know. Of 3,271 sentences from the European Parliament in nine other languages, 88 % are refused.
+The rest of the paper has symbols that Kokoro does not know. Of 3,271 sentences from the European Parliament in nine other languages, 87 % are refused.
 
 ## Numbers and symbols
 

@@ -233,4 +233,12 @@ describe('text normalization regressions', () => {
             { keepWordHyphens: true }).sentences;
         expect(text).toBe(expected);
     });
+
+    test('keepAccents leaves Latin accents and still transliterates other scripts', () => {
+        const content = 'Façade, Zürich, Milošević and Живот.';
+        const [{ text }] = processContent([{ type: 'text', content }], segmenter,
+            { keepAccents: true }).sentences;
+        expect(text).toBe('Façade, Zürich, Milošević and Život.');
+        expect(speak(content)).toBe('Fachade, Zuerich, Miloshevitsh and Zhivot.');
+    });
 });
