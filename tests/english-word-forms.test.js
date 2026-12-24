@@ -80,6 +80,14 @@ describe('regular forms of dictionary words (#213)', () => {
             .toThrow('Missing English pronunciation');
     });
 
+    test('a word that was split at the end of a line is read as one word (#213)', () => {
+        expect(phonemizeEnglish('Mem-orising', dictionary)).toBe(phonemizeEnglish('Memorising', dictionary));
+        expect(phonemizeEnglish('rea-dy', dictionary)).toBe(phonemizeEnglish('ready', dictionary));
+        // The parts come first when the dictionary has them all.
+        const own = new Map([...dictionary, ['re', 'R IY1'], ['sign', 'S AY1 N'], ['resign', 'R IH0 Z AY1 N']]);
+        expect(phonemizeEnglish('re-sign', own)).toBe('ɹˈi sˈaɪn');
+    });
+
     test('the entry of the dictionary wins over a rule', () => {
         const own = new Map([...dictionary, ['clanks', 'K L AA1 NG K S']]);
         expect(phonemizeEnglish('clanks', own)).toBe('klˈɑŋks');

@@ -217,7 +217,9 @@ function readWord(scan, dictionary) {
     const parts = phones ? null : hyphenParts(word, dictionary);
     if (parts) scan.tokens.push(...parts);
     else {
-        phones ||= pronounceWordForm(key, dictionary);
+        // "com-piler" is a word that was split at the end of a line.
+        const whole = key.replaceAll('-', '');
+        phones ||= dictionary.get(whole) || pronounceWordForm(whole, dictionary);
         scan.tokens.push({ type: 'word', text: word, phones });
     }
     return true;
