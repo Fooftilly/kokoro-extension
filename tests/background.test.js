@@ -305,8 +305,9 @@ describe('background.js logic', () => {
             expect(stored).toEqual({});
         });
 
-        test('ignores the script in a webpage', async () => {
-            await expect(send({ url: 'https://example.com/', tab: { id: 3 } })).resolves.toBeUndefined();
+        test('refuses the script in a webpage', async () => {
+            await expect(send({ url: 'https://example.com/', tab: { id: 3 } }))
+                .resolves.toEqual({ success: false });
             expect(stored).toEqual({});
         });
     });

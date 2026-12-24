@@ -794,7 +794,9 @@ function windowTakes(key) {
  * Hand a player's session to a window of its own (#207). It waits in memory-only
  * storage, and the player in the page keeps it if no window takes it.
  */
-async function movePlayerToWindow(session) {
+async function movePlayerToWindow(session, sender) {
+    // Only the player itself may do this, not the script in a webpage.
+    if (!sender?.url?.startsWith(browser.runtime.getURL('overlay.html'))) return { success: false };
     const id = crypto.randomUUID();
     const key = `playerWindow:${id}`; // as in player-window.js
     try {
@@ -832,9 +834,8 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
         return tab ? saveArticle(tab, request.queue === true ? 'queued' : 'saved')
             : { success: false, error: 'No page is open.' };
     }
-    if (request.action === "MOVE_PLAYER_TO_WINDOW" &&
-        sender?.url?.startsWith(browser.runtime.getURL('overlay.html'))) {
-        return movePlayerToWindow(request.session);
+    if (request.action === "MOVE_PLAYER_TO_WINDOW") {
+        return movePlayerToWindow(request.session, sender);
     }
     if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
         return ttsBackendCapabilitiesResponse(request);
