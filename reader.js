@@ -1557,6 +1557,13 @@ async function startPdfPageLoad(href, title, forcedStartIndex = null, resumeCand
     }
 }
 
+/** "Chapter 1<br/>The Beginning" has no space in its text content. */
+function headingLabel(heading) {
+    const copy = heading.cloneNode(true);
+    copy.querySelectorAll('br').forEach(br => br.replaceWith(' '));
+    return copy.textContent.trim();
+}
+
 /**
  * Scans the spine for sections not in the TOC and attempts to discover subchapters by parsing headings.
  */
@@ -1604,7 +1611,7 @@ async function getEnrichedToc(book, isCurrent = () => true) {
 
             for (const h of headings) {
                 const tagName = h.tagName.toLowerCase();
-                const label = h.textContent.trim();
+                const label = headingLabel(h);
                 if (!label) continue;
 
                 // Find best ID for this heading
@@ -2170,6 +2177,9 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
         if (isNonSpeechEpubElement(node)) {
             return '';
         }
+        // Not for the displayed chapter: saved positions depend on its content,
+        // and processContent() separates the words there.
+        if (!resolveImages && node.localName === 'br') return ' ';
         let text = '';
         for (const child of node.childNodes) {
             text += descendantSpeakableText(child, asHtml);

@@ -157,6 +157,9 @@ export function processContent(blocks, segmenter, {
             const tempDoc = docParser.parseFromString(window.DOMPurify.sanitize(html), 'text/html');
             const tempDiv = tempDoc.body;
 
+            // A line break separates words, but textContent has nothing for it.
+            tempDiv.querySelectorAll('br').forEach(br => br.after(' '));
+
             const plainText = tempDiv.textContent.replace(/[\n\r]/g, ' ');
             if (!plainText.trim()) return;
 

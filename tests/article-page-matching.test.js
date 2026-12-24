@@ -187,6 +187,25 @@ describe('spoken article text is found again on the page', () => {
         expect(spoken.map(s => highlight(s)?.text)).toEqual(items);
     });
 
+    test('reads and finds words around a line break as separate words', async () => {
+        mount('<p id="target">Roses are red,<br>violets are blue. A second' +
+            '<br/>sentence.<sup><a href="#fn1">1</a></sup></p>' +
+            '<ul><li id="item">One line<br>and another.</li></ul>' +
+            '<ol><li id="fn1">A note.</li></ol>');
+        const { sentences } = await readSentences();
+        const found = text => sentences.find(s => s.sourceText.startsWith(text));
+        expect(found('Roses').text).toBe('Roses are red, violets are blue.');
+        expect(highlight(found('Roses')))
+            .toEqual({ id: 'target', text: 'Roses are red,violets are blue.' });
+        expect(highlight(found('A second'))).toEqual({ id: 'target', text: 'A secondsentence.' });
+        expect(found('One line').text).toBe('One line and another.');
+        expect(highlight(found('One line'))).toEqual({ id: 'item', text: 'One lineand another.' });
+        // A selection has a line feed for the line break.
+        const selection = { sourceText: 'Roses are red, violets are blue.',
+            sourceBlockText: 'Roses are red, violets are blue.' };
+        expect(highlight(selection)?.id).toBe('target');
+    });
+
     test('keeps an image between the text of an item and its sub-list', async () => {
         mount('<ul><li>Open the settings menu.<br><img src="https://example.com/shot.png">' +
             '<ul><li>Choose the network tab.</li></ul></li></ul>');
