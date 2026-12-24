@@ -28,6 +28,7 @@ global.browser = {
         }
     },
     tabs: {
+        onReplaced: { addListener: jest.fn() },
         sendMessage: jest.fn(),
         query: jest.fn(),
         executeScript: jest.fn()
@@ -483,10 +484,41 @@ describe('background.js logic', () => {
                 expect(browser.tabs.create).not.toHaveBeenCalled();
             });
 
-            test('Go to page shows a tab that the browser has unloaded', async () => {
-                tab.discarded = true;
-                page = () => Promise.reject(new Error('no receiver'));
-                await expect(goToPage()).resolves.toEqual(source);
+            describe('in a tab that the browser has unloaded', () => {
+                const replace = (newId, oldId) =>
+                    browser.tabs.onReplaced.addListener.mock.calls[0][0](newId, oldId);
+
+                beforeEach(() => {
+                    tab.discarded = true;
+                    page = () => Promise.reject(new Error('no receiver'));
+                });
+
+                test('Go to page shows it', async () => {
+                    await expect(goToPage()).resolves.toEqual(source);
+                });
+
+                test('Go to page finds it when it has another id now', async () => {
+                    replace(30, 3);
+                    replace(31, 30);
+                    browser.tabs.get.mockImplementation(async (id) => {
+                        if (id !== 31) throw new Error('No tab with id ' + id);
+                        return { ...tab, id };
+                    });
+                    await expect(goToPage()).resolves.toEqual({ ...source, tabId: 31 });
+                    expect(browser.tabs.update).toHaveBeenCalledWith(31, { active: true });
+                    expect(browser.tabs.create).not.toHaveBeenCalled();
+                });
+
+                test('the player waits until the page is loaded again', async () => {
+                    const answer = moveBack();
+                    await jest.advanceTimersByTimeAsync(3000);
+                    expect(browser.tabs.update).toHaveBeenCalledWith(3, { active: true });
+                    expect(returned()).toBeUndefined();
+                    page = async () => ({ url: source.url, loadedAt: 12 });
+                    await jest.advanceTimersByTimeAsync(200);
+                    await send(sender, { action: 'TAKE_RETURNED_SESSION', id: returned() });
+                    await expect(answer).resolves.toEqual({ success: true });
+                });
             });
 
             test.each([

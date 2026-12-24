@@ -772,6 +772,7 @@ async function saveArticleOfActiveTab(state) {
 }
 
 const TAKEOVER_TIMEOUT_MS = 10_000;
+const PAGE_LOAD_TIMEOUT_MS = 15_000;
 
 /** The window of a private page has to be private too (Firefox). */
 function openPlayerWindow(id, isPrivate) {
@@ -898,11 +899,36 @@ async function movePlayerToWindow(session, sender) {
         () => openPlayerWindow(id, incognito === true));
 }
 
+const REPLACED_TABS_KEY = 'replacedTabs';
+let replacedTabsChange = Promise.resolve();
+
+// Chrome can give a tab another id when it unloads it to save memory.
+browser.tabs.onReplaced?.addListener((newId, oldId) => {
+    replacedTabsChange = replacedTabsChange.then(async () => {
+        const replaced = await replacedTabs();
+        await browser.storage.session.set({ [REPLACED_TABS_KEY]: { ...replaced, [oldId]: newId } });
+    }).catch((error) => console.warn('Cannot follow a tab', error));
+});
+
+async function replacedTabs() {
+    const stored = await browser.storage.session?.get(REPLACED_TABS_KEY);
+    return stored?.[REPLACED_TABS_KEY] || {};
+}
+
+/** The id that a tab has now. */
+async function currentTabId(tabId) {
+    await replacedTabsChange;
+    const replaced = await replacedTabs();
+    let id = tabId;
+    while (replaced[id]) id = replaced[id];
+    return id;
+}
+
 const withoutHash = (url) => url.split('#')[0];
 
 /** The tab that still shows the page a reading came from, or null. */
 async function sourceTab(source) {
-    const tab = await browser.tabs.get(source.tabId).catch(() => null);
+    const tab = await browser.tabs.get(await currentTabId(source.tabId)).catch(() => null);
     if (!tab || tab.discarded) return tab;
     const page = await pageInTab(tab.id);
     if (page === undefined) return tab; // frozen, so nobody has gone to another page there
@@ -914,6 +940,14 @@ async function sourceTab(source) {
 async function showTab({ id, windowId }) {
     await browser.tabs.update(id, { active: true });
     await browser.windows?.update(windowId, { focused: true });
+}
+
+/** An unloaded page loads again when its tab is shown. Wait until it can take a player. */
+async function untilPageAnswers(tabId) {
+    const end = Date.now() + PAGE_LOAD_TIMEOUT_MS;
+    while (!await pageInTab(tabId) && Date.now() < end) {
+        await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
 }
 
 /** Open an address in a normal window, and that of a private page in a private one. */
@@ -940,7 +974,8 @@ async function goToSourcePage(source, sender) {
         const open = await sourceTab(source);
         const tab = open || await openPage(source.url, source.windowId, sender.tab.incognito === true);
         await showTab(tab);
-        return open ? source : { url: source.url, tabId: tab.id, windowId: tab.windowId };
+        const place = { tabId: tab.id, windowId: tab.windowId };
+        return open ? { ...source, ...place } : { url: source.url, ...place };
     } catch (error) {
         console.warn('Cannot show the page', error);
         return null;
@@ -954,10 +989,10 @@ async function movePlayerToPage({ session, source }, sender) {
     if (!tab) return { success: false, reason: 'gone' };
     if (await answerInTime(hasPlayer(tab))) return { success: false, reason: 'busy' };
     const sessionId = crypto.randomUUID();
-    const result = await handOver(returnedSessionKey(tab.id, sessionId), session, async () => {
-        await showTab(tab); // first, because a hidden page may not start to play
-        await showPlayerInTab(tab.id, 'popup', sessionId);
-    });
+    await showTab(tab); // first, because a hidden page may not start to play
+    if (tab.discarded) await untilPageAnswers(tab.id);
+    const result = await handOver(returnedSessionKey(tab.id, sessionId), session,
+        () => showPlayerInTab(tab.id, 'popup', sessionId));
     // The window says what went wrong, so it has to be seen.
     if (!result.success) await showTab(sender.tab).catch(() => {});
     return result;
