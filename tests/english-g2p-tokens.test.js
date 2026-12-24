@@ -132,4 +132,39 @@ describe('ONNX English G2P punctuation and letters', () => {
         expect(listUnsupportedEnglishWords("'zzgadget' 2 the zzwidgets' F B I 's", dictionary))
             .toEqual(['zzgadget', 'zzwidgets']);
     });
+
+    describe('spellUnknownWords (#213)', () => {
+        const spell = (text) => phonemizeEnglish(text, dictionary, { spellUnknownWords: true });
+
+        test.each([
+            ['Zvi said hello.', 'zˈi vˈi ˈaɪ sˈɛd həlˈoʊ.'],
+            ["Zvi's books", 'zˈi vˈi ˈaɪz bˈʊks'],
+            ["Many Zvis' books", 'mˈɛni zˈi vˈi ˈaɪ ˈɛs bˈʊks'],
+            ['a big-zvi shirt', 'ə bˈɪɡ zˈi vˈi ˈaɪ ʃˈɚt'],
+            ["O'Zvi left", 'ˈoʊ zˈi vˈi ˈaɪ lˈɛft'],
+            ['ZVI, "zvi" (zvi)?', 'zˈi vˈi ˈaɪ, "zˈi vˈi ˈaɪ" (zˈi vˈi ˈaɪ)?'],
+        ])('%s', (text, expected) => { expect(spell(text)).toBe(expected); });
+
+        test('known words, symbols and the chunks do not change', () => {
+            const text = "He said the big books are the students' books.";
+            expect(spell(text)).toBe(ipa(text));
+            expect(() => spell('Zvi #')).toThrow(/Unsupported English text at offset 4/);
+            const options = { spellUnknownWords: true };
+            expect(phonemizeEnglishChunks('Zvi left', dictionary, 12, options)).toEqual(['zˈi vˈi ˈaɪ', 'lˈɛft']);
+        });
+
+        test('a sentence in another language is refused', () => {
+            expect(() => spell('Danas idemo na zvezde i left.')).toThrow(/Missing English pronunciation for "Danas"/);
+            // Many names are not another language, and neither are a few words in a long sentence.
+            expect(spell('Zvi, Danas, Idemo and Zvezda left.')).toMatch(/lˈɛft\.$/);
+            expect(spell('zvi and danas and idemo are the big books, he said and then he left.')).toMatch(/lˈɛft\.$/);
+        });
+    });
+
+    test('accents are left out, because the dictionary has none (#213)', () => {
+        expect(ipa('Héllo')).toBe(ipa('Hello'));
+        expect(ipa('he\u0301llo O’Brîen')).toBe(ipa("hello O'Brien"));
+        expect(listUnsupportedEnglishWords('Łødz Straße', dictionary)).toEqual(['Lodz', 'Strasse']);
+        expect(() => ipa('hello й')).toThrow(/Unsupported English text/);
+    });
 });

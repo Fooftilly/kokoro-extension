@@ -460,7 +460,8 @@ export class AudioManager {
             ? (data.pendingMediaPipeVariant || 'cpu') : 'q8';
         const onnxVoiceAsset = data.pendingOnnxVoiceAsset || 'voices/af.bin';
         const synthesisOptions = backend === globalThis.KokoroTtsProviders.MEDIAPIPE
-            ? { voiceId: data.pendingLocalVoice || 'af_heart' } : { speed: 1 };
+            ? { voiceId: data.pendingLocalVoice || 'af_heart' }
+            : { speed: 1, spellUnknownWords: true };
         const work = this.localInferenceQueue.catch(() => {}).then(async () => {
             if (generation !== this.generation || isStale()) {
                 throw new DOMException('Local generation cancelled', 'AbortError');

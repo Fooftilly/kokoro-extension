@@ -3964,6 +3964,7 @@ try {
                         manager.setSentences([
                             { text: 'Hello world.' },
                             { text: oovWord + '.' },
+                            { text: 'Hello 😀.' },
                         ]);
                         const url = await manager.getAudio(0);
                         if (!url.startsWith('blob:')) throw Error('ONNX did not return local WAV URL');
@@ -3981,11 +3982,20 @@ try {
                             bytes.length !== 44 + audioBytes) {
                             throw Error('ONNX AudioManager output is not a valid 24-kHz WAV');
                         }
-                        let unsupported = null;
-                        try { await manager.getAudio(1); }
-                        catch (error) { unsupported = String(error); }
-                        if (!unsupported || !/Missing English pronunciation|Unsupported English text/.test(unsupported)) {
-                            throw Error('Unknown English word did not fail closed: ' + unsupported);
+                        // The player spells an unknown word (#213). Without that option
+                        // it is rejected, and a symbol is rejected in the player too.
+                        if (!(await manager.getAudio(1)).startsWith('blob:')) {
+                            throw Error('Unknown English word was not spelled');
+                        }
+                        const failure = async (run) => {
+                            try { await run(); } catch (error) { return String(error); }
+                            return 'no error';
+                        };
+                        const unknown = await failure(() => manager.localProvider.synthesize(oovWord + '.'));
+                        const symbol = await failure(() => manager.getAudio(2));
+                        if (!/Missing English pronunciation/.test(unknown) ||
+                            !/Unsupported English text/.test(symbol)) {
+                            throw Error('Unknown English text did not fail closed: ' + unknown + '; ' + symbol);
                         }
                         const disclosure = discloseOnnxEnglishG2pLimits();
                         const lexicon = await loadCachedEnglishLexicon(chrome, caches);
@@ -3996,7 +4006,7 @@ try {
                         }
                         if (navigator.onLine !== false) throw Error('ONNX playback was not offline');
                         return { success: true, backend: 'onnx', sampleRateHz, audioBytes,
-                            unknownWordsRejected: true, networkOffline: true,
+                            unknownWordsSpelled: true, unknownWordsRejected: true, networkOffline: true,
                             oovDisclosure: disclosure, unsupportedListed: listed };
                     } catch (error) {
                         return { success: false, error: String(error),

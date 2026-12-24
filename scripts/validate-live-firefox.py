@@ -5303,6 +5303,7 @@ def main():
                             manager.setSentences([
                                 {text:'Hello world.'},
                                 {text:'zzzzqwertyword.'},
+                                {text:'Hello 😀.'},
                             ]);
                             const url=await manager.getAudio(0);
                             if(!url.startsWith('blob:'))throw Error('ONNX did not create a local WAV Blob');
@@ -5319,17 +5320,27 @@ def main():
                                 sampleRateHz!==24000||audioBytes<2||
                                 bytes.length!==44+audioBytes)
                                 throw Error('Invalid generated ONNX WAV header/data');
-                            let unsupported=null;
-                            try{await manager.getAudio(1)}catch(e){unsupported=String(e)}
-                            if(!unsupported||!/Missing English pronunciation|Unsupported English text/.test(unsupported))
-                                throw Error('ONNX unknown word did not fail closed: '+unsupported);
+                            // The player spells an unknown word (#213). Without that option
+                            // it is rejected, and a symbol is rejected in the player too.
+                            if(!(await manager.getAudio(1)).startsWith('blob:'))
+                                throw Error('ONNX unknown word was not spelled');
+                            const failure=async run=>{
+                                try{await run()}catch(e){return String(e)}
+                                return 'no error';
+                            };
+                            const unknown=await failure(
+                                ()=>manager.localProvider.synthesize('zzzzqwertyword.'));
+                            const symbol=await failure(()=>manager.getAudio(2));
+                            if(!/Missing English pronunciation/.test(unknown)||
+                                !/Unsupported English text/.test(symbol))
+                                throw Error('ONNX unknown text did not fail closed: '+unknown+'; '+symbol);
                             const requestsAfter=counters();
                             if(requestsAfter!==requestsBefore)
                                 throw Error('ONNX playback unexpectedly fetched model data');
                             return {
                                 success:true,engine:'onnx',backend:'onnx',
                                 sampleRateHz,audioBytes,
-                                unknownWordsRejected:true,remoteFallback:false,
+                                unknownWordsSpelled:true,unknownWordsRejected:true,remoteFallback:false,
                                 modelFetchesDuringPlayback:requestsAfter-requestsBefore,
                                 networkOffline:navigator.onLine===false,
                             };

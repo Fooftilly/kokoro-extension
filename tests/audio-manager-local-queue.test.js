@@ -296,8 +296,8 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
         await manager.getAudio(1);
         expect(OnnxKokoroProvider).toHaveBeenCalledTimes(1);
         expect(onnx.synthesize.mock.calls).toEqual([
-            ['Hello world.', { speed: 1 }],
-            ['Good morning.', { speed: 1 }],
+            ['Hello world.', { speed: 1, spellUnknownWords: true }],
+            ['Good morning.', { speed: 1, spellUnknownWords: true }],
         ]);
         expect(onnx.close).not.toHaveBeenCalled();
         expect(MediaPipeKokoroProvider).not.toHaveBeenCalled();

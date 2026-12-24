@@ -83,7 +83,7 @@ describe('AudioManager', () => {
         expect(OnnxKokoroProvider).toHaveBeenCalledWith({
             variant: 'q8', voiceAssetPath: 'voices/af.bin',
         });
-        expect(synthesize).toHaveBeenCalledWith('Private text', { speed: 1 });
+        expect(synthesize).toHaveBeenCalledWith('Private text', { speed: 1, spellUnknownWords: true });
         expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
         expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
     });

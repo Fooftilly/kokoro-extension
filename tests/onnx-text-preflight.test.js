@@ -43,6 +43,13 @@ describe('ONNX English validation before model allocation (#60)', () => {
         expect(synthesis).toHaveBeenCalledWith('həlˈoʊ', { speed: 1.25 });
     });
 
+    test('the player asks for unknown words to be spelled', async () => {
+        const { provider } = fixture();
+        const synthesis = jest.spyOn(provider, 'synthesizePhonemes').mockResolvedValue('audio');
+        await provider.synthesize('Hello Zvi', { spellUnknownWords: true });
+        expect(synthesis).toHaveBeenCalledWith('həlˈoʊ zˈi vˈi ˈaɪ', { speed: 1 });
+    });
+
     test('supported text reaches model initialization after successful tokenization', async () => {
         const { provider, loadDictionary, cacheStorage, fetchImpl } = fixture();
         const initialized = jest.spyOn(provider, 'initialize').mockImplementation(async () => {
