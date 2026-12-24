@@ -76,7 +76,7 @@ test('speech is generated in the packaged worker', async () => {
     expect(workers.map(({ url }) => url)).toEqual(['moz-extension://test/mediapipe-worker.js']);
     expect(mockSDK.TextToSpeech.createFromOptions).toHaveBeenCalledWith(
         { path: 'moz-extension://test/runtimes/mediapipe/wasm' },
-        expect.objectContaining({ baseOptions: { modelAssetPath: 'blob:model', delegate: 'CPU' } }));
+        expect.objectContaining({ baseOptions: { modelAssetBuffer: model, delegate: 'CPU' } }));
     expect(engine.synthesize).toHaveBeenCalledWith('Hello', { voiceId: 'bf_emma', speakingRate: 1.5 });
     expect(audio).toMatchObject({ sampleRateHz: 24000, voiceId: 'bf_emma' });
     expect(audio.samples).toHaveLength(10);

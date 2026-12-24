@@ -4,10 +4,16 @@
 let engine;
 
 const methods = {
-    async create(wasmPath, options) {
+    async create(wasmPath, options, model) {
         const { FilesetResolver, TextToSpeech } = await import('./runtimes/mediapipe/audio_bundle.mjs');
-        engine = await TextToSpeech.createFromOptions(
-            await FilesetResolver.forAudioTasks(wasmPath), options);
+        engine = await TextToSpeech.createFromOptions(await FilesetResolver.forAudioTasks(wasmPath), {
+            ...options,
+            baseOptions: {
+                delegate: options.baseOptions.delegate,
+                // What the SDK does with a modelAssetPath too, after fetching it.
+                modelAssetBuffer: new Uint8Array(await model.arrayBuffer()),
+            },
+        });
     },
     async synthesize(text, options) {
         const { samples, sampleRateHz } = await engine.synthesize(text, options);
