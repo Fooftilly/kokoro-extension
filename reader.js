@@ -2133,6 +2133,46 @@ function isNonSpeechEpubElement(node) {
         (node.namespaceURI === SVG_NAMESPACE && SVG_NON_RENDERED_TAGS.has(tag));
 }
 
+const EPUB_TEXT_TAGS = ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote'];
+/** Elements that start a new block. All others are a part of the sentence around them. */
+const EPUB_BLOCK_TAGS = new Set([
+    ...EPUB_TEXT_TAGS, 'address', 'article', 'aside', 'body', 'caption', 'center', 'dd', 'details', 'div', 'dl', 'dt',
+    'figcaption', 'figure', 'footer', 'header', 'hgroup', 'hr', 'main', 'nav', 'ol', 'pre', 'section', 'summary',
+    'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul',
+]);
+/** Their own text is a message for old readers, or not shown at all. */
+const EPUB_FALLBACK_TAGS = new Set(['audio', 'canvas', 'iframe', 'object', 'svg', 'template', 'video']);
+const EPUB_NOT_INLINE = [...EPUB_BLOCK_TAGS, ...EPUB_FALLBACK_TAGS, 'img'].join(', ');
+
+const isPageNumber = (element) => /(?:^|\s)(?:doc-)?pagebreak(?:\s|$)/.test(
+    `${element.getAttribute('epub:type') || ''} ${element.getAttribute('role') || ''}`);
+
+/** Text and inline elements directly in a container such as a div or a table cell. */
+function isLooseEpubText(node) {
+    if (node.nodeType !== Node.ELEMENT_NODE) return [Node.TEXT_NODE, Node.CDATA_SECTION_NODE].includes(node.nodeType);
+    return !isNonSpeechEpubElement(node) && !isPageNumber(node) && node.namespaceURI !== SVG_NAMESPACE &&
+        !node.matches(EPUB_NOT_INLINE) && !node.querySelector(EPUB_NOT_INLINE);
+}
+
+/** Puts a space between nested blocks: "<p>One.</p><p>Two.</p>" in a quote is not "One.Two.". */
+function separateNestedBlocks(element) {
+    let afterText = false;
+    let atEdge = false;
+    const visit = (node) => {
+        if (node.nodeType === Node.TEXT_NODE && node.data) {
+            if (afterText && atEdge && !/^\s/.test(node.data)) node.data = ' ' + node.data;
+            afterText = !/\s$/.test(node.data);
+            atEdge = false;
+        } else if (node.nodeType === Node.ELEMENT_NODE && !isNonSpeechEpubElement(node)) {
+            const isBlock = EPUB_BLOCK_TAGS.has(node.localName.toLowerCase());
+            atEdge ||= isBlock;
+            for (const child of node.childNodes) visit(child);
+            atEdge ||= isBlock;
+        }
+    };
+    visit(element);
+}
+
 /** Resolve EPUB archive image URLs into the chapter DOM for playback display. */
 async function resolveDocumentImages(section, bodyElement, sourceBook) {
     if (!sourceBook || typeof bodyElement?.querySelectorAll !== 'function') return;
@@ -2201,6 +2241,59 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
         return text;
     }
 
+    function collectIds(elements) {
+        for (const element of elements) {
+            const id = element.id || element.getAttribute('name');
+            if (id && !usedIds.has(id)) {
+                pendingIds.push(id);
+                usedIds.add(id);
+            }
+        }
+    }
+
+    function addTextBlock(type, container, nodes, content, html) {
+        const entry = resolveImages ? { type, content, ids: [...pendingIds], html: html() } : { type, content };
+        const noteMark = 'sup, [role="doc-noteref"]';
+        if (!resolveImages && nodes.some((node) => node.nodeType === Node.ELEMENT_NODE &&
+            ((node !== container && node.matches(noteMark)) || node.querySelector(noteMark)))) {
+            entry.exportHtml = nodes.map((node) => descendantSpeakableText(node, true)).join('').trim();
+        }
+        const role = skipRoleForElement(container);
+        if (role) entry.role = role;
+        blocks.push(entry);
+        pendingIds = []; // Reset after assigning to a block
+    }
+
+    /** Children of a container, with the text between its blocks as blocks of their own (#348). */
+    function walkChildren(container) {
+        let loose = [];
+        const flush = () => {
+            const content = loose.map((node) =>
+                (node.localName === 'br' ? ' ' : descendantSpeakableText(node))).join('').trim();
+            if (content) {
+                addTextBlock('text', container, loose, content, () => loose.map((node) =>
+                    node.outerHTML ?? escapePlainTextAsHtml(node.textContent)).join('').trim());
+            }
+            loose = [];
+        };
+        const hasOwnText = container.namespaceURI !== SVG_NAMESPACE &&
+            !EPUB_FALLBACK_TAGS.has(container.localName.toLowerCase()) && !isPageNumber(container);
+        for (const node of container.childNodes) {
+            const isElement = node.nodeType === Node.ELEMENT_NODE;
+            if (isElement && isPageNumber(node) && !node.matches(EPUB_NOT_INLINE)) {
+                // Often in the middle of a word, so the text goes on after it.
+                collectIds([node, ...node.querySelectorAll('[id], [name]')]);
+            } else if (hasOwnText && isLooseEpubText(node)) {
+                if (isElement) collectIds([node, ...node.querySelectorAll('[id], [name]')]);
+                loose.push(node);
+            } else if (isElement && !isNonSpeechEpubElement(node)) {
+                flush();
+                walk(node);
+            }
+        }
+        flush();
+    }
+
     function walk(node) {
         if (node.nodeType === Node.ELEMENT_NODE) {
             const tagName = node.localName.toLowerCase();
@@ -2221,29 +2314,12 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
                 usedIds.add(nameAttr);
             }
 
-            if (svgText || ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote'].includes(tagName)) {
+            if (svgText || EPUB_TEXT_TAGS.includes(tagName)) {
                 // Collect IDs/names from children too
-                const descendantWithIds = node.querySelectorAll('[id], [name]');
-                descendantWithIds.forEach(el => {
-                    const id = el.id || el.getAttribute('name');
-                    if (id && !usedIds.has(id)) {
-                        pendingIds.push(id);
-                        usedIds.add(id);
-                    }
-                });
-
+                collectIds(node.querySelectorAll('[id], [name]'));
+                separateNestedBlocks(node);
                 const type = ['p', 'li', 'blockquote'].includes(tagName) ? 'text' : tagName;
-                const content = descendantSpeakableText(node).trim();
-                const entry = resolveImages
-                    ? { type, content, ids: [...pendingIds], html: node.innerHTML }
-                    : { type, content };
-                if (!resolveImages && node.querySelector('sup, [role="doc-noteref"]')) {
-                    entry.exportHtml = descendantSpeakableText(node, true).trim();
-                }
-                const role = skipRoleForElement(node);
-                if (role) entry.role = role;
-                blocks.push(entry);
-                pendingIds = []; // Reset after assigning to a block
+                addTextBlock(type, node, [node], descendantSpeakableText(node).trim(), () => node.innerHTML);
             } else if (tagName === 'img') {
                 if (resolveImages) {
                     blocks.push({ type: 'image', src: node.src, ids: [...pendingIds] });
@@ -2252,15 +2328,7 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
                 }
                 pendingIds = [];
             } else {
-                for (const child of node.childNodes) {
-                    walk(child);
-                }
-            }
-        } else if (node.nodeType === Node.TEXT_NODE) {
-            const text = node.textContent.trim();
-            if (text && node.parentElement === bodyElement) {
-                blocks.push({ type: 'text', content: text, html: text, ids: [...pendingIds] });
-                pendingIds = [];
+                walkChildren(node);
             }
         }
     }
