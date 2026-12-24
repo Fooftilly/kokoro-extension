@@ -765,6 +765,62 @@ async function fetchTtsAudio(request) {
     }
 }
 
+async function saveArticleOfActiveTab(state) {
+    const tab = await activeTab();
+    return tab ? saveArticle(tab, state) : { success: false, error: 'No page is open.' };
+}
+
+const WINDOW_TAKEOVER_TIMEOUT_MS = 10_000;
+
+/** The window of a private page has to be private too (Firefox). */
+function openPlayerWindow(id, isPrivate) {
+    const url = browser.runtime.getURL(`overlay.html?windowSession=${id}`);
+    if (browser.windows?.create) {
+        return browser.windows.create({ url, type: 'popup', width: 460, height: 520,
+            ...(isPrivate && { incognito: true }) });
+    }
+    // Firefox on Android has only tabs, and cannot be told to open a private one.
+    if (isPrivate) throw new Error('No private window available');
+    return browser.tabs.create({ url });
+}
+
+/** Resolves to true when the window has taken `key` out of storage, to false if it does not. */
+function windowTakes(key) {
+    return new Promise((resolve) => {
+        const finish = (hasTaken) => {
+            clearTimeout(timeout);
+            browser.storage.onChanged.removeListener(listener);
+            resolve(hasTaken);
+        };
+        const listener = (changes, area) => {
+            if (area === 'session' && changes[key] && !changes[key].newValue) finish(true);
+        };
+        const timeout = setTimeout(() => finish(false), WINDOW_TAKEOVER_TIMEOUT_MS);
+        browser.storage.onChanged.addListener(listener);
+    });
+}
+
+/**
+ * Hand a player's session to a window of its own (#207). It waits in memory-only
+ * storage, and the player in the page keeps it if no window takes it.
+ */
+async function movePlayerToWindow(session, sender) {
+    // Only the player itself may do this, not the script in a webpage.
+    if (!sender?.url?.startsWith(browser.runtime.getURL('overlay.html'))) return { success: false };
+    const id = crypto.randomUUID();
+    const key = `playerWindow:${id}`; // as in player-window.js
+    try {
+        await browser.storage.session.set({ [key]: session });
+        const taken = windowTakes(key);
+        await openPlayerWindow(id, sender.tab?.incognito === true);
+        if (await taken) return { success: true };
+    } catch (error) {
+        console.warn('Cannot open the player window', error);
+    }
+    await browser.storage.session?.remove(key).catch(() => {});
+    return { success: false };
+}
+
 browser.runtime.onMessage.addListener(async (request, sender) => {
     if (request.action === "REQUEST_TTS" && request.text) {
         if (sender.tab) {
@@ -784,9 +840,10 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
         }
     }
     if (request.action === "SAVE_ARTICLE" && !sender?.tab) {
-        const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-        return tab ? saveArticle(tab, request.queue === true ? 'queued' : 'saved')
-            : { success: false, error: 'No page is open.' };
+        return saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved');
+    }
+    if (request.action === "MOVE_PLAYER_TO_WINDOW") {
+        return movePlayerToWindow(request.session, sender);
     }
     if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
         return ttsBackendCapabilitiesResponse(request);

@@ -12,6 +12,7 @@ import {
 } from './audio-export.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
+import { moveToWindow, takeWindowSession, windowSessionId } from './player-window.js';
 
 const statusEl = document.getElementById('status');
 const skipNoticeEl = document.getElementById('skipNotice');
@@ -28,6 +29,7 @@ const speedSelect = document.getElementById('speed');
 const retryBtn = document.getElementById('retry');
 const closeBtn = document.getElementById('close');
 const collapseBtn = document.getElementById('collapse');
+const moveToWindowBtn = document.getElementById('moveToWindow');
 const dragHandle = document.getElementById('dragHandle');
 const spinnerEl = document.getElementById('loadingSpinner');
 const saveAudioBtn = document.getElementById('saveAudio');
@@ -58,6 +60,7 @@ let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
 let arrivingClip = null; // see AudioManager.getPlayback()
 let loadedIndex = null; // sentence whose clip is in audioEl.src
+let loadingPosition = 0; // where the sentence that is not loaded yet has to start
 let reachedEnd = false; // finished playing; Play repeats the last sentence
 /** The skip rules left nothing from the chosen place on, so nothing was started. */
 let nothingFromStart = false;
@@ -65,6 +68,8 @@ let awaitingNextChapter = false; // the reader was asked for the next chapter
 let isLastChapter = false; // the reader answered that there is none
 /** Document data this player loaded first; Retry must not read another tab's. */
 let ownPlaybackData = null;
+/** Where the player in the page stopped, until this window has gone on from there (#207). */
+let windowSession = null;
 let ignoreNextPause = false;
 let overlayCollapsed = false;
 let overlayDraggable = true;
@@ -156,6 +161,7 @@ function hostPageTargetOrigin() {
 }
 
 function postToHostPage(data) {
+    if (windowSessionId()) return; // this window has no host page
     window.parent.postMessage(data, hostPageTargetOrigin());
 }
 
@@ -278,8 +284,49 @@ closeBtn.addEventListener('click', () => {
     // Stop scoped export before the host hides/pauses the player. Already-
     // accepted browser downloads keep their leases until onChanged.
     abortActiveExport('session');
-    postToHostPage('CLOSE_KOKORO_PLAYER');
+    if (windowSessionId()) window.close();
+    else postToHostPage('CLOSE_KOKORO_PLAYER');
 });
+
+moveToWindowBtn.addEventListener('click', () => {
+    void continueInWindow();
+});
+
+/** Fall silent here first, so that two players are never heard at once. */
+async function continueInWindow() {
+    if (exportInFlight) {
+        statusEl.textContent = 'Wait until the audio is saved, or cancel that first.';
+        return;
+    }
+    const loadId = initializationRequestId;
+    const session = {
+        data: ownPlaybackData,
+        index: currentIndex,
+        position: loadedIndex === currentIndex && !reachedEnd ? audioEl.currentTime : 0,
+        isPlaying: !isPaused && !reachedEnd,
+        speed: speedSelect.value,
+        volume: audioEl.volume,
+        sleep: sleepTimer.current(),
+        readingSkippedText,
+    };
+    moveToWindowBtn.disabled = true;
+    navigationRequestId++; // a sentence that is still being generated must not start here
+    pause();
+    let hasMoved = false;
+    try {
+        hasMoved = await moveToWindow(session);
+    } catch (error) {
+        console.warn('Cannot open the player window', error);
+    }
+    moveToWindowBtn.disabled = false;
+    if (loadId !== initializationRequestId) return; // the page has started another reading here
+    if (hasMoved) {
+        postToHostPage('CLOSE_KOKORO_PLAYER');
+        return;
+    }
+    // Stay paused: starting again would at once replace this message.
+    statusEl.textContent = 'The window did not open. Press Play to go on here.';
+}
 
 if (collapseBtn) {
     collapseBtn.addEventListener('click', () => {
@@ -1431,6 +1478,7 @@ async function initialize({ retry = false } = {}) {
     sentences = [];
     currentIndex = 0;
     loadedIndex = null;
+    loadingPosition = 0;
     reachedEnd = false;
     nothingFromStart = false;
     isLastChapter = false;
@@ -1451,13 +1499,21 @@ async function initialize({ retry = false } = {}) {
     const sessionId = waitsForData ? boundReaderSessionId() : null;
     const snapshot = readerSnapshot;
     const stored = await readPendingPlaybackData({
-        preferencesOnly: Boolean(sessionId || retryData),
+        preferencesOnly: Boolean(sessionId || retryData || windowSessionId()),
     });
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
     if (loadId !== initializationRequestId) return;
 
-    const ownData = retryData || (sessionId ? snapshot : null);
+    if (windowSessionId() && !retry) {
+        windowSession = await takeWindowSession(windowSessionId());
+        if (!windowSession) {
+            statusEl.textContent = 'This reading has ended. Start it again from the page.';
+            return;
+        }
+        readingSkippedText = windowSession.readingSkippedText;
+    }
+    const ownData = retryData || windowSession?.data || (sessionId ? snapshot : null);
     if (waitsForData && (sessionId
         ? ownData?.pendingReaderSessionId !== sessionId
         : !window.hasReceivedData)) {
@@ -1470,7 +1526,7 @@ async function initialize({ retry = false } = {}) {
     siteSettings = data.pendingSiteSettings || {};
     skipRules = normalizeSkipRules(data.skipRules);
     // The reader keeps this choice for the other chapters of a document.
-    if (!retry && !readerSnapshot) readingSkippedText = false;
+    if (!retry && !readerSnapshot && !windowSession) readingSkippedText = false;
 
     // Bind this player generation to the provider context loaded with the
     // document — later popup/tab pending* writes must not redirect synthesis.
@@ -1522,6 +1578,7 @@ async function initialize({ retry = false } = {}) {
 
     titleEl.textContent = data.pendingTitle || "Kokoro TTS";
     mediaControls.setTitle(titleEl.textContent);
+    if (windowSessionId()) document.title = titleEl.textContent;
 
     // Set defaults
     if (data.defaultSpeed) {
@@ -1533,6 +1590,14 @@ async function initialize({ retry = false } = {}) {
     if (data.defaultVolume) {
         audioEl.volume = parseFloat(data.defaultVolume);
         if (volumeSlider) volumeSlider.value = data.defaultVolume;
+    }
+
+    if (windowSession) {
+        speedSelect.value = windowSession.speed;
+        audioEl.playbackRate = Number.parseFloat(windowSession.speed);
+        audioEl.volume = windowSession.volume;
+        if (volumeSlider) volumeSlider.value = windowSession.volume;
+        sleepTimer.set(...windowSession.sleep);
     }
 
     if (volumeSlider) {
@@ -1561,6 +1626,13 @@ async function initialize({ retry = false } = {}) {
     renderText();
 
     postToHostPage('KOKORO_PLAYER_READY');
+    moveToWindowBtn.hidden = !onOriginWebpage() || Boolean(windowSessionId());
+    if (windowSession) {
+        const { index, position, isPlaying } = windowSession;
+        windowSession = null;
+        void navigate(index, isPlaying, position);
+        return;
+    }
     // Reader owns previous-book archive URLs. Acknowledge the chapter revision
     // only after its content has replaced the previous reader DOM — and
     // *before* the initial navigate() progress event so the reader can accept it.
@@ -1913,7 +1985,7 @@ function resume() {
     reachedEnd = false;
     if (loadedIndex !== currentIndex) {
         // The element still holds an earlier sentence, or none.
-        void navigate(currentIndex, true);
+        void navigate(currentIndex, true, loadingPosition);
         return;
     }
     isPaused = false;
@@ -1942,7 +2014,7 @@ function resume() {
     syncPlayPauseLabel();
 }
 
-async function navigate(index, forcePlay = null) {
+async function navigate(index, forcePlay = null, position = 0) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
         // Next during the last sentence has nowhere to go; let it finish,
@@ -1956,6 +2028,7 @@ async function navigate(index, forcePlay = null) {
     }
     reachedEnd = false;
     nothingFromStart = false;
+    loadingPosition = position;
     const requestId = ++navigationRequestId;
 
     // Capture current intention before we pause (which clobbers isPaused)
@@ -2049,11 +2122,15 @@ async function navigate(index, forcePlay = null) {
         // until the replacement is ready for retainWindow() to reclaim it.
         audioManager.prioritizeNavigation(currentIndex);
         spinnerEl.style.display = 'block';
-        const clip = await audioManager.getPlayback(currentIndex);
+        // A clip that still arrives cannot be played from the middle: the browser goes back.
+        const clip = position > 0 ? { url: await audioManager.getAudio(currentIndex) }
+            : await audioManager.getPlayback(currentIndex);
         if (requestId !== navigationRequestId) return; // Stale result
         spinnerEl.style.display = 'none';
 
         audioEl.src = clip.url;
+        if (position > 0) audioEl.currentTime = position;
+        loadingPosition = 0;
         arrivingClip = clip.failed ? clip : null;
         clip.failed?.then(() => playCompleteClip(clip, requestId));
         loadedIndex = currentIndex;

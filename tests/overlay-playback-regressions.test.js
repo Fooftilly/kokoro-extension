@@ -329,6 +329,162 @@ describe('overlay playback with the real audio manager', () => {
         });
     });
 
+    describe('a window of its own (#207)', () => {
+        const story = article('Story', 'Sentence one is here.', 'Sentence two is here.');
+        const posted = () => window.postMessage.mock.calls.map(([message]) => message);
+        const session = {
+            data: story, index: 1, position: 2.5, isPlaying: true, speed: '1.5', volume: 0.4,
+            sleep: ['off', null], readingSkippedText: false,
+        };
+        let answerMove;
+        let moves;
+
+        beforeEach(() => {
+            jest.spyOn(window, 'postMessage').mockImplementation(() => {});
+            jest.spyOn(console, 'warn').mockImplementation(() => {});
+            Object.defineProperty(audio, 'currentTime', { value: 0, writable: true });
+            moves = [];
+            const synthesize = browser.runtime.sendMessage;
+            browser.runtime.sendMessage = jest.fn(message => {
+                if (message.action !== 'MOVE_PLAYER_TO_WINDOW') return synthesize(message);
+                moves.push(message.session);
+                return new Promise((resolve, reject) => { answerMove = { resolve, reject }; });
+            });
+        });
+
+        afterEach(() => {
+            jest.restoreAllMocks();
+            window.history.replaceState({}, '', window.location.pathname);
+        });
+
+        async function openWindow(saved) {
+            const waiting = { 'playerWindow:abc': saved };
+            browser.storage.session = {
+                get: jest.fn(async key => (waiting[key] ? { [key]: waiting[key] } : {})),
+                remove: jest.fn(async key => { delete waiting[key]; }),
+            };
+            window.history.replaceState({}, '', '?windowSession=abc');
+            await open(article('Another page', 'Something else entirely.'));
+            return waiting;
+        }
+
+        test('the page falls silent first, hands everything over, and closes its player', async () => {
+            await open(story);
+            button('seekFwd').click();
+            await flush();
+            audio.currentTime = 2.5;
+            audio.volume = 0.4;
+            button('speed').value = '1.5';
+            button('sleepTimer').value = '15';
+            button('sleepTimer').dispatchEvent(new Event('change'));
+            expect(button('moveToWindow').hidden).toBe(false);
+            button('moveToWindow').click();
+            expect(audio.paused).toBe(true);
+            expect(moves).toEqual([{ ...session, sleep: ['15', expect.any(Number)],
+                data: expect.objectContaining({ pendingTitle: 'Story' }) }]);
+            expect(posted()).not.toContain('CLOSE_KOKORO_PLAYER');
+            answerMove.resolve({ success: true });
+            await flush();
+            expect(posted()).toContain('CLOSE_KOKORO_PLAYER');
+            expect(audio.paused).toBe(true);
+        });
+
+        test.each([
+            ['is refused', () => answerMove.resolve({ success: false })],
+            ['fails', () => answerMove.reject(new Error('no background'))],
+        ])('the page can go on when the window %s', async (_, answer) => {
+            await open(story);
+            button('moveToWindow').click();
+            answer();
+            await flush();
+            expect(status()).toBe('The window did not open. Press Play to go on here.');
+            expect(posted()).not.toContain('CLOSE_KOKORO_PLAYER');
+            expect(audio.paused).toBe(true);
+            button('playPause').click();
+            await flush();
+            expect(audio.paused).toBe(false);
+            expect(status()).toBe('Playing sentence 1/2');
+        });
+
+        test('a sentence that is still being generated does not start in the page', async () => {
+            holdSynthesis = true;
+            await open(story);
+            button('moveToWindow').click();
+            await finish('Sentence one is here.');
+            expect(audio.play).not.toHaveBeenCalled();
+            expect(moves[0]).toMatchObject({ index: 0, position: 0, isPlaying: true });
+        });
+
+        test('another reading that the page starts meanwhile is not closed', async () => {
+            await open(story);
+            button('moveToWindow').click();
+            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+            await flush();
+            answerMove.resolve({ success: true });
+            await flush();
+            expect(posted()).not.toContain('CLOSE_KOKORO_PLAYER');
+        });
+
+        test('the window goes on from the same place with the same settings', async () => {
+            const waiting = await openWindow({ ...session, sleep: ['15', Date.now() + 60_000] });
+            expect(waiting).toEqual({});
+            expect(button('text-display').textContent).toContain('Sentence one');
+            expect(status()).toBe('Playing sentence 2/2');
+            expect(audio.paused).toBe(false);
+            expect(audio.currentTime).toBe(2.5);
+            expect(audio.volume).toBe(0.4);
+            expect(audio.playbackRate).toBe(1.5);
+            expect(button('speed').value).toBe('1.5');
+            expect(button('sleepTimer').value).toBe('15');
+            expect(button('sleepRemaining').textContent).toBe('1:00 left');
+            expect(document.title).toBe('Story');
+            expect(button('moveToWindow').hidden).toBe(true);
+            expect(posted()).toEqual([]);
+        });
+
+        test('the window plays from the middle only once the whole clip is there', async () => {
+            const { AudioManager } = require('../audio-manager.js');
+            const playEarly = jest.spyOn(AudioManager.prototype, 'getPlayback');
+            await openWindow(session);
+            expect(playEarly).not.toHaveBeenCalled();
+            button('seekBack').click();
+            await flush();
+            expect(playEarly).toHaveBeenCalledWith(0);
+        });
+
+        test('Play while the sentence loads keeps the position, Next does not', async () => {
+            holdSynthesis = true;
+            await openWindow({ ...session, index: 0, isPlaying: false });
+            button('playPause').click();
+            await finish('Sentence one is here.');
+            expect(audio.currentTime).toBe(2.5);
+            expect(audio.paused).toBe(false);
+            audio.currentTime = 0; // the browser does this with a new source
+            button('seekFwd').click();
+            await finish('Sentence two is here.');
+            expect(status()).toBe('Playing sentence 2/2');
+            expect(audio.currentTime).toBe(0);
+        });
+
+        test('a paused reading arrives paused, and Close closes the window', async () => {
+            await openWindow({ ...session, isPlaying: false });
+            expect(audio.play).not.toHaveBeenCalled();
+            button('playPause').click();
+            await flush();
+            expect(audio.currentTime).toBe(2.5);
+            expect(audio.paused).toBe(false);
+            const close = jest.spyOn(window, 'close').mockImplementation(() => {});
+            button('close').click();
+            expect(close).toHaveBeenCalledTimes(1);
+        });
+
+        test('a reloaded window says that the reading has ended', async () => {
+            await openWindow(undefined);
+            expect(status()).toBe('This reading has ended. Start it again from the page.');
+            expect(requests).toEqual([]);
+        });
+    });
+
     test('a website profile wins over general settings, also when those change (#205)', async () => {
         Object.assign(sync, { defaultSpeed: '1.0', autoScroll: false, skipRules: {} });
         await open({
