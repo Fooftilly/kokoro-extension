@@ -75,6 +75,7 @@ npm run package        # build + zip packages (Chrome zip + web-ext Firefox zip)
 
 - Prefer `npm ci` over `npm install` for CI and agent clean installs.
 - `package.json` `version` is the **single source of truth**; `build.js` reads it for manifests and zip names. Do not bump the public extension version for housekeeping alone.
+- `node scripts/verify-store-packages.mjs` checks that the ZIP files hold exactly the built files. For a release, follow `docs/release-checklist.md`.
 
 ### Unused code (Knip)
 
