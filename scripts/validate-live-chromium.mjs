@@ -3964,7 +3964,7 @@ try {
                         manager.setSentences([
                             { text: 'Hello world.' },
                             { text: oovWord + '.' },
-                            { text: 'Hello 😀.' },
+                            { text: 'Hello 大阪.' },
                         ]);
                         const url = await manager.getAudio(0);
                         if (!url.startsWith('blob:')) throw Error('ONNX did not return local WAV URL');
@@ -3983,7 +3983,7 @@ try {
                             throw Error('ONNX AudioManager output is not a valid 24-kHz WAV');
                         }
                         // The player spells an unknown word (#213). Without that option
-                        // it is rejected, and a symbol is rejected in the player too.
+                        // it is rejected, and another script is rejected in the player too.
                         if (!(await manager.getAudio(1)).startsWith('blob:')) {
                             throw Error('Unknown English word was not spelled');
                         }

@@ -21,9 +21,30 @@ const INITIALISM = /[A-Z](?:\s+[A-Z])*\s+[A-Z]s?(?!'?[A-Za-z]|-)/y;
 const CLOSING = '.,!?;:)”—…';
 const OPENING = '(“';
 /** Marks that Kokoro does not know, but that sound like one that it knows. */
-const SAME_MARKS = Object.freeze({ '[': '(', ']': ')', '–': '—', '•': ',', '·': ',' });
+const SAME_MARKS = Object.freeze({
+    '[': '(', ']': ')', '{': '(', '}': ')', '«': '“', '»': '”', '–': '—',
+    '•': ',', '·': ',', '◦': ',', '▪': ',', '■': ',', '●': ',', '|': ',', '→': ',', '>': ',',
+});
 const SYMBOL_WORDS = Object.freeze({
     '&': 'and', '+': 'plus', '=': 'equals', '%': 'percent', '/': 'slash', '−': 'minus',
+    '@': 'at', '°': 'degrees', '§': 'section', '$': 'dollars', '€': 'euros', '£': 'pounds',
+    '±': 'plus or minus', '×': 'times', '÷': 'divided by', '√': 'square root of', '∞': 'infinity',
+    '≈': 'about', '≠': 'not equal to', '≤': 'at most', '≥': 'at least',
+    '½': 'half', '¼': 'a quarter', '¾': 'three quarters',
+});
+/** Words for a symbol only after the first pattern and before the second one. */
+const SYMBOL_WORDS_IN_PLACE = Object.freeze({
+    // Elsewhere they are part of a menu path ("File > Open") or of code.
+    '<': [/$/, /^\s?[-−]?\d/, 'less than'],
+    '>': [/$/, /^\s?[-−]?\d/, 'greater than'],
+    '~': [/$/, /^\d/, 'about'],
+    '#': [/(?:^|[^a-z])[a-g]$/i, /^(?![a-z\d])/i, 'sharp'],
+    // After a longer word, it is the number of a footnote.
+    '²': [/(?:^|[^a-z])[a-z]{1,2}$|[\d)]$|meters$/i, /^/, 'squared'],
+    '³': [/(?:^|[^a-z])[a-z]{1,2}$|[\d)]$|meters$/i, /^/, 'cubed'],
+    '½': [/\d\s?$/, /^/, 'and a half'],
+    '¼': [/\d\s?$/, /^/, 'and a quarter'],
+    '¾': [/\d\s?$/, /^/, 'and three quarters'],
 });
 
 // Letter names, kept apart from the dictionary: there "a" is the article and
@@ -240,7 +261,26 @@ function readSingleQuote(scan, opens) {
     }
 }
 
+/** "≥" as "at least", and "²" as "squared" after "5 m", but not after a word. */
+function readSymbolWords(scan, dictionary) {
+    const symbol = scan.input[scan.offset];
+    const [before, after, inPlace] = SYMBOL_WORDS_IN_PLACE[symbol] || [];
+    const words = inPlace && before.test(scan.input.slice(Math.max(0, scan.offset - 6), scan.offset)) &&
+        after.test(scan.input.slice(scan.offset + 1, scan.offset + 4)) ? inPlace : SYMBOL_WORDS[symbol];
+    if (!words || !pushKnownWords(scan, words.split(' '), dictionary)) return false;
+    scan.offset++;
+    return true;
+}
+
+/** Letters and digits of other scripts carry the text; emoji and signs can be left out. */
+function readUnsupported(scan) {
+    const text = String.fromCodePoint(scan.input.codePointAt(scan.offset));
+    scan.tokens.push({ type: 'unsupported', offset: scan.offset, silent: /[^\p{L}\p{N}]|[⁰¹²³⁴-⁹]/u.test(text) });
+    scan.offset += text.length;
+}
+
 function readMark(scan, dictionary) {
+    if (readSymbolWords(scan, dictionary)) return;
     const source = scan.input[scan.offset];
     const isDash = source === '-' && startsToken(scan) && /^-\s/.test(scan.input.slice(scan.offset));
     const character = isDash ? '—' : SAME_MARKS[source] || source;
@@ -256,9 +296,9 @@ function readMark(scan, dictionary) {
         scan.tokens.push({ type: 'close', text: character });
     } else if (OPENING.includes(character)) {
         scan.tokens.push({ type: 'open', text: character });
-    } else if (!SYMBOL_WORDS[character] ||
-        !pushKnownWords(scan, [SYMBOL_WORDS[character]], dictionary)) {
-        scan.tokens.push({ type: 'unsupported', offset: scan.offset });
+    } else {
+        readUnsupported(scan);
+        return;
     }
     scan.offset++;
 }
@@ -279,6 +319,13 @@ function withoutAccents(text) {
         .normalize('NFC');
 }
 
+/** Another way to write the same letters: "ﬁrst", "H₂O", "well‑known" and "hy\u00ADphen". */
+function plainCharacters(text) {
+    return text.replace(/[\p{Cf}\uFE0E\uFE0F]/gu, '')
+        .replace(/[\u2010\u2011]/g, '-')
+        .replace(/(?![a-z])\p{L}|[₀-₉]/giu, (character) => character.normalize('NFKD'));
+}
+
 /**
  * Split English text into pronounced words and punctuation. Words that are neither in
  * the dictionary nor a regular form of its words have no `phones`; unsupported characters are reported as such,
@@ -286,7 +333,7 @@ function withoutAccents(text) {
  */
 function tokenizeEnglish(text, dictionary) {
     const scan = {
-        input: withoutAccents(text).replace(/[‘’]/g, "'"),
+        input: withoutAccents(plainCharacters(text)).replace(/[‘’]/g, "'"),
         offset: 0, tokens: [], singleOpen: false, doubleOpen: false,
     };
     while (scan.offset < scan.input.length) {
@@ -349,8 +396,10 @@ function renderEnglishPhonemes(text, dictionary, spellUnknownWords) {
     let output = '';
     let attachNext = true;
     let tokens = tokenizeEnglish(text, dictionary);
-    if (spellUnknownWords && !isOtherLanguage(tokens)) {
-        tokens = tokens.flatMap((token) => (
+    // Only symbols: nothing would be left to read.
+    const hasWords = tokens.some(({ type }) => type === 'word');
+    if (spellUnknownWords && hasWords && !isOtherLanguage(tokens)) {
+        tokens = tokens.filter(({ silent }) => !silent).flatMap((token) => (
             token.type === 'word' && !token.phones ? spellWord(token, dictionary) : token));
     }
     for (const token of tokens) {
@@ -368,6 +417,7 @@ function renderEnglishPhonemes(text, dictionary, spellUnknownWords) {
     return output;
 }
 
+/** spellUnknownWords: read on; spell unknown words and leave out symbols without words. */
 export function phonemizeEnglish(text, dictionary, { spellUnknownWords = false } = {}) {
     const phonemes = renderEnglishPhonemes(text, dictionary, spellUnknownWords);
     tokenizePhonemes(phonemes); // fail rather than discard unsupported symbols

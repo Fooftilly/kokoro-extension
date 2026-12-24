@@ -73,7 +73,7 @@ describe('overlay controls acceptance', () => {
         const snap = JSON.parse(child.stdout.trim());
         expect(snap.allowed).toEqual(['onnx', 'mediapipe']);
         expect(snap.onnxSeed.pendingTtsBackend).toBe('onnx');
-        expect(snap.onnxSeed.pendingContent[2].content).toBe('Hello 😀.');
+        expect(snap.onnxSeed.pendingContent[2].content).toBe('Hello 大阪.');
         expect(snap.mpSeed.pendingTtsBackend).toBe('mediapipe');
         expect(snap.mpSeed.pendingContent[2].content).toBe('Hello again.');
         expect(snap.playingStatus).toBe('Playing sentence 1/3');

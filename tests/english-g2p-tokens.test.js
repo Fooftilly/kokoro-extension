@@ -118,11 +118,36 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['He left – 5 - 3 [4] • 5', 'hˈi lˈɛft— fˈaɪv— θɹˈi (fˈɔɹ), fˈaɪv'],
         ])('%s', (text, expected) => { expect(say(text)).toBe(expected); });
 
+        test.each([
+            ['5 × 4 ≥ 3', 'five times four at least three'],
+            ['x < 5, x > -5, files > x', 'x less than five, x greater than minus five, files, x'],
+            ['x², 5 m³, (5)²', 'x squared, five m cubed, (five) squared'],
+            ['3½ files, ½ x, 5 ¾', 'three and a half files, half x, five and three quarters'],
+            ['~5 files @ C#', 'about five files at c sharp'],
+            ['files | {x} → «x»', 'files, (x), “x”'],
+            ['±5°', 'plus or minus five degrees'],
+        ])('reads the symbols of "%s" like "%s"', (text, words) => {
+            const symbols = parseEnglishLexicon([
+                'five F AY1 V', 'four F AO1 R', 'three TH R IY1', 'times T AY1 M Z', 'at AE1 T',
+                'least L IY1 S T', 'x EH1 K S', 'files F AY1 L Z', 'less L EH1 S', 'than DH AE1 N',
+                'greater G R EY1 T ER0', 'minus M AY1 N AH0 S', 'squared S K W EH1 R D', 'm EH1 M',
+                'cubed K Y UW1 B D', 'and AH0 N D', 'a AH0', 'half HH AE1 F', 'quarters K W AO1 R T ER0 Z',
+                'about AH0 B AW1 T', 'c S IY1', 'sharp SH AA1 R P', 'plus P L AH1 S', 'or AO1 R',
+                'degrees D IH0 G R IY1 Z',
+            ].join('\n'));
+            expect(phonemizeEnglish(text, symbols)).toBe(phonemizeEnglish(words, symbols));
+        });
+
         test('a number with a word that the dictionary lacks fails closed', () => {
             expect(() => say('He left 6')).toThrow(/Unsupported English text at offset 8/);
             expect(() => say('COVID19')).toThrow(/Missing English pronunciation for "COVID"/);
             expect(() => say('He left #5')).toThrow(/Unsupported English text at offset 8/);
         });
+    });
+
+    test('other ways to write the same letters', () => {
+        expect(ipa('hel\u00ADlo\uFE0F b\u2011books')).toBe(ipa('hello b-books'));
+        expect(ipa('𝑎 vita\u200Bmin, \uFB06udents')).toBe(ipa('a vitamin, students'));
     });
 
     test('unknown words and symbols still fail closed', () => {
@@ -145,12 +170,28 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['ZVI, "zvi" (zvi)?', 'zˈi vˈi ˈaɪ, "zˈi vˈi ˈaɪ" (zˈi vˈi ˈaɪ)?'],
         ])('%s', (text, expected) => { expect(spell(text)).toBe(expected); });
 
-        test('known words, symbols and the chunks do not change', () => {
+        test('known words, their punctuation and the chunks do not change', () => {
             const text = "He said the big books are the students' books.";
             expect(spell(text)).toBe(ipa(text));
-            expect(() => spell('Zvi #')).toThrow(/Unsupported English text at offset 4/);
             const options = { spellUnknownWords: true };
             expect(phonemizeEnglishChunks('Zvi left', dictionary, 12, options)).toEqual(['zˈi vˈi ˈaɪ', 'lˈɛft']);
+        });
+
+        test.each([
+            ['Hello 😀, he said 👍🏽.', 'həlˈoʊ, hˈi sˈɛd.'],
+            ['**Hello** then_left #', 'həlˈoʊ ðˈɛn lˈɛft'],
+            ['Vitamin™ © books', 'vˈaɪtəmən bˈʊks'],
+            ['He said the books.² Then² he left', 'hˈi sˈɛd ðə bˈʊks. ðˈɛn hˈi lˈɛft'],
+        ])('leaves out symbols without words: %s', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+            expect(() => ipa(text)).toThrow(/Unsupported English text/);
+        });
+
+        test('letters and digits of other scripts are not left out', () => {
+            expect(() => spell('He said 大阪.')).toThrow(/Unsupported English text at offset 8/);
+            expect(() => spell('He left ٣.')).toThrow(/Unsupported English text at offset 8/);
+            // Nothing would be left to read.
+            expect(() => spell('😀 #')).toThrow(/Unsupported English text at offset 0/);
         });
 
         test('a sentence in another language is refused', () => {

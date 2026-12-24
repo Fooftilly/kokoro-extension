@@ -2,7 +2,7 @@
 
 CMUdict is licensed by Carnegie Mellon University (license in `data/CMUDICT_LICENSE`) and downloaded **only after a user clicks Download** in the TTS model manager. The exact revision is pinned, downloaded bytes are checked against an embedded SHA-256 digest and size, and the dictionary is saved in extension Cache Storage for offline inference. The large upstream dictionary is not bundled or committed to the PR. The source is `cmusphinx/cmudict` commit `74790861f652b15e4ac49015a90074ad62a27690` with blob `2c0411740cce3e2026a80b90b650d5f6a7258164`. All ARPABET→IPA logic is original extension code; no unlicensed phonemizer or external executable WASM is bundled.
 
-Pronunciations are US English dictionary words and their regular forms (see below). Numbers are read as words (see below). The player spells other unknown words (see below); on the page Test TTS backends they fail closed, so that it shows what the dictionary lacks. Unknown glyphs always fail closed. There is no remote speech fallback. Supported long sentences are split at normalized word boundaries into at most 510 phonemes per graph, with attached punctuation retained. The full request is validated before inference, and combined output retains the ten-minute PCM bound; requests remain limited to 20,000 text characters. Cancellation discards the active run's result and skips remaining chunks. Stress placement and prosody across chunk boundaries are not validated against Kokoro's training frontend. No claim of full English or multilingual coverage, perceptual quality, arbitrary long-form reading or POS-sensitive heteronyms is made.
+Pronunciations are US English dictionary words and their regular forms (see below). Numbers are read as words (see below). The player spells other unknown words (see below); on the page Test TTS backends they fail closed, so that it shows what the dictionary lacks. Letters and digits of other scripts always fail closed. There is no remote speech fallback. Supported long sentences are split at normalized word boundaries into at most 510 phonemes per graph, with attached punctuation retained. The full request is validated before inference, and combined output retains the ten-minute PCM bound; requests remain limited to 20,000 text characters. Cancellation discards the active run's result and skips remaining chunks. Stress placement and prosody across chunk boundaries are not validated against Kokoro's training frontend. No claim of full English or multilingual coverage, perceptual quality, arbitrary long-form reading or POS-sensitive heteronyms is made.
 
 ## Regular forms of dictionary words
 
@@ -39,10 +39,10 @@ Sentences that the voice reads, after the text step of the player (2026-12-24, t
 | Text | Before | Now |
 | --- | ---: | ---: |
 | Australian farm news, 941 sentences | 74 % | 99 % |
-| Australian science news, 958 sentences | 72 % | 99.9 % |
-| A computer science paper as PDF, 707 sentences | 56 % | 95 % |
+| Australian science news, 958 sentences | 72 % | 100 % |
+| A computer science paper as PDF, 707 sentences | 56 % | 98 % |
 
-The rest of the paper has symbols that Kokoro does not know. Of 3,271 sentences from the European Parliament in nine other languages, 87 % are refused.
+The rest of the paper is mostly program code. Of 3,271 sentences from the European Parliament in nine other languages, 88 % are refused.
 
 ## Numbers and symbols
 
@@ -58,6 +58,8 @@ The rest of the paper has symbols that Kokoro does not know. Of 3,271 sentences 
 | 10:30, 9:00, 5 p.m. | ten thirty, nine o'clock, five P M |
 | 22nd, 1990s, -5, 12-15 | twenty second, nineteen nineties, minus five, twelve to fifteen |
 
-Every number with four digits from 1100 to 1999 and from 2010 to 2099 is read like a year, because the text does not say if it is one. Capitals before a digit are read as letters ("MP3"), at most three of them. "&", "+", "=", "%" and "/" are read as words. Square brackets, a dash between spaces, "–" and "•" are read like the nearest mark that Kokoro knows. Emoji and all other symbols still fail closed.
+Every number with four digits from 1100 to 1999 and from 2010 to 2099 is read like a year, because the text does not say if it is one. Capitals before a digit are read as letters ("MP3"), at most three of them. Symbols of mathematics and money, "&", "@", "%", "/", "°", "§" and fractions such as "½" are read as words. Some are only in their place: "<", ">" and "~" before a number, "²" and "³" after a number or a short unit, and "#" in "C#". Brackets, a dash between spaces, "–", "•", "|" and "→" are read like the nearest mark that Kokoro knows. "ﬁ", subscripts and hyphens that do not break are read like the usual characters, and invisible characters are ignored.
+
+In the player and in exported audio, emoji and all other symbols are left out, such as "©", "™", "*" and the number of a footnote ("word²"). On the page Test TTS backends they fail closed. Letters and digits of other scripts inside an English sentence always fail closed, because leaving them out could change what the sentence says.
 
 To measure again: `node scripts/measure-english-word-forms.mjs cmudict.dict words.txt`.
