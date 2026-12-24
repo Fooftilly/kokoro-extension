@@ -953,10 +953,11 @@ function showSkipRuleNotice(skippedByRule) {
 /** Process the same text again, with or without the rules, from the same place. */
 function toggleSkippedText() {
     readingSkippedText = !readingSkippedText;
+    const currentBlock = nothingFromStart ? null : sentences[currentIndex]?.blockIndex;
     ownPlaybackData = {
         ...ownPlaybackData,
-        pendingStartIndex: (nothingFromStart ? null : sentences[currentIndex]?.blockIndex) ??
-            ownPlaybackData?.pendingStartIndex,
+        // Other sentences count now, so only the block is still the same.
+        ...(currentBlock == null ? {} : { pendingStartIndex: currentBlock, pendingStartSentence: 0 }),
         pendingAutoplay: !isPaused && !reachedEnd,
     };
     void initialize({ retry: true });
@@ -1553,17 +1554,21 @@ async function readPlaybackPreferences() {
     }
 }
 
-async function readPendingPlaybackData({ preferencesOnly }) {
+/** Written by the reader. They mean nothing for the text of a webpage. */
+const READER_KEYS = [
+    'pendingStartIndex', 'pendingStartSentence', 'pendingContinuousReader',
+    'pendingReaderReloadRevision', 'pendingDocumentExportAvailable', 'pendingChapterStarts',
+    'pendingReaderSessionId',
+];
+
+async function readPendingPlaybackData({ preferencesOnly, isReader }) {
     const keys = [...PREFERENCE_KEYS, 'pendingAcceptanceProbe'];
     if (!preferencesOnly) {
         keys.push(
             'pendingText', 'pendingContent', 'pendingTitle',
-            'pendingCustomPronunciations', 'pendingSiteSettings', 'pendingStartIndex',
-            'pendingAutoplay', 'pendingContinuousReader',
-            'pendingReaderReloadRevision',
-            'pendingDocumentExportAvailable', 'pendingChapterStarts',
-            'pendingReaderSessionId',
+            'pendingCustomPronunciations', 'pendingSiteSettings', 'pendingAutoplay',
             ...AUDIO_SETTINGS_KEYS,
+            ...(isReader ? READER_KEYS : []),
         );
     }
     const [stored, synced] = await Promise.all([
@@ -1614,6 +1619,7 @@ async function initialize({ retry = false } = {}) {
     const takeSession = retry ? null : movedSession();
     const stored = await readPendingPlaybackData({
         preferencesOnly: Boolean(sessionId || retryData || takeSession || windowSessionId()),
+        isReader: waitsForData,
     });
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
@@ -1768,7 +1774,7 @@ async function initialize({ retry = false } = {}) {
 
     // The starting block may have nothing to read; go on from there, not from the top.
     const startBlock = data.pendingStartIndex || 0;
-    const startSentenceIndex = sentences.findIndex(s => s.blockIndex >= startBlock);
+    const startSentenceIndex = findStartSentence(startBlock, data.pendingStartSentence);
     const initialIndex = startSentenceIndex !== -1
         ? startSentenceIndex : Math.max(0, sentences.length - 1);
 
@@ -1798,6 +1804,19 @@ async function initialize({ retry = false } = {}) {
         statusEl.textContent = 'Your skip settings leave nothing to read here.';
         if (continuesReading && shouldAutoplay) requestNextChapter();
     }
+}
+
+/**
+ * The sentence to start at, or -1. Other settings can split a block into fewer
+ * sentences than when the place was saved; then its last sentence is the closest.
+ */
+function findStartSentence(startBlock, sentenceInBlock) {
+    let index = sentences.findIndex(s => s.blockIndex >= startBlock);
+    if (index === -1 || !Number.isInteger(sentenceInBlock)) return index;
+    for (let i = 0; i < sentenceInBlock && sentences[index + 1]?.blockIndex === startBlock; i++) {
+        index++;
+    }
+    return index;
 }
 
 /** The reading list can go on to its next article (#201). */
@@ -2205,6 +2224,7 @@ async function navigate(index, forcePlay = null, position = 0) {
         const progress = {
             type: 'KOKORO_READING_PROGRESS',
             blockIndex,
+            sentenceIndex: currentIndex - sentences.findIndex(s => s.blockIndex === blockIndex),
         };
         if (Number.isSafeInteger(activeReaderRevision) && activeReaderRevision > 0) {
             progress.revision = activeReaderRevision;
