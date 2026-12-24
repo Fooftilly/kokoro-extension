@@ -108,6 +108,7 @@ export default [
       'onnx-kokoro-inputs.js',
       'model-catalog.js',
       'mediapipe-provider.js',
+      'mediapipe-worker.js',
       'onnx-provider.js',
       'pcm-wav.js',
       'phoneme-tokenizer.js',

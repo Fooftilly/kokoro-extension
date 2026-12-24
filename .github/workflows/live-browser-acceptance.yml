@@ -14,6 +14,7 @@ on:
       - 'scripts/firefox_article_selection_acceptance.py'
       - 'scripts/article-selection-acceptance.mjs'
       - 'mediapipe-provider.js'
+      - 'mediapipe-worker.js'
       - 'onnx-provider.js'
       - 'sha256-stream.js'
       - 'english-g2p.js'

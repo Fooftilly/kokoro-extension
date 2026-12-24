@@ -12,10 +12,85 @@ function extensionStore(api, cacheStorage, fetchImpl) {
     });
 }
 
+/** The SDK's TextToSpeech, running in mediapipe-worker.js. */
+class WorkerEngine {
+    constructor(worker) {
+        this.worker = worker;
+        this.calls = new Map();
+        this.lastId = 0;
+        worker.addEventListener('message', ({ data: { id, result, error } }) => {
+            const call = this.calls.get(id);
+            this.calls.delete(id);
+            if (error === undefined) call?.resolve(result);
+            else call?.reject(new Error(error));
+        });
+        worker.addEventListener('error', (event) => {
+            this.stop(new Error('MediaPipe worker failed: ' + (event.message || 'could not start')));
+        });
+    }
+
+    call(method, ...args) {
+        if (this.failure) return Promise.reject(this.failure);
+        const id = ++this.lastId;
+        return new Promise((resolve, reject) => {
+            this.calls.set(id, { resolve, reject });
+            this.worker.postMessage({ id, method, args });
+        });
+    }
+
+    stop(reason) {
+        this.failure ??= reason;
+        this.worker.terminate();
+        for (const { reject } of this.calls.values()) reject(this.failure);
+        this.calls.clear();
+    }
+
+    synthesize(text, options) {
+        return this.call('synthesize', text, options);
+    }
+
+    cancel() {
+        return this.call('cancel');
+    }
+
+    async close() {
+        if (this.failure) return;
+        try {
+            await this.call('close');
+        } finally {
+            this.stop(new Error('MediaPipe engine is closed'));
+        }
+    }
+}
+
+/**
+ * The part of the SDK that the provider uses, with the engine in a worker. The
+ * worker gets the model itself, because a worker can't fetch blob URLs in
+ * Firefox when the player is inside a web page.
+ */
+function workerSDK(browserApi, model) {
+    return {
+        FilesetResolver: { forAudioTasks: async (wasmPath) => wasmPath },
+        TextToSpeech: {
+            async createFromOptions(wasmPath, options) {
+                const engine = new WorkerEngine(
+                    new Worker(browserApi.runtime.getURL('mediapipe-worker.js')));
+                try {
+                    await engine.call('create', wasmPath, options, model);
+                } catch (error) {
+                    engine.stop(error);
+                    throw error;
+                }
+                return engine;
+            },
+        },
+    };
+}
+
 export class MediaPipeKokoroProvider {
     constructor({ variant = 'cpu', browserApi = globalThis.browser,
         cacheStorage = globalThis.caches, fetchImpl = globalThis.fetch,
-        loadSDK = () => import('./runtimes/mediapipe/audio_bundle.mjs') } = {}) {
+        loadSDK = async (model) => workerSDK(browserApi, model) } = {}) {
         this.manifest = manifestForVariant('mediapipe', variant);
         this.variant = variant;
         this.browserApi = browserApi;
@@ -44,6 +119,8 @@ export class MediaPipeKokoroProvider {
         // A caller arriving during teardown must not start a new SDK load
         // until the previous engine and its Blob URL have been released.
         if (this.closing !== null) await this.closing;
+        // The worker has ended, so the next call starts a new one.
+        if (this.engine?.failure) await this.close();
         if (this.engine) return;
         if (this.loading !== null) return this.loading;
         this.loading = this.loadEngine();
@@ -76,7 +153,7 @@ export class MediaPipeKokoroProvider {
                 'Use Verify cached data, then Download to repair it.');
         }
 
-        const sdk = await this.loadSDK();
+        const sdk = await this.loadSDK(modelBlob);
         if (typeof sdk.FilesetResolver?.forAudioTasks !== 'function' ||
             typeof sdk.TextToSpeech?.createFromOptions !== 'function') {
             throw new Error('Packaged MediaPipe TextToSpeech SDK API unavailable');
