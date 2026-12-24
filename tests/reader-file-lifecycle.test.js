@@ -231,12 +231,13 @@ describe('EPUB file read/parse lifecycle', () => {
         return revision ?? latestRevision;
     }
 
-    function emitReadingProgress(blockIndex, { revision, source } = {}) {
+    function emitReadingProgress(blockIndex, { revision, source, sentenceIndex = 0 } = {}) {
         const frame = document.getElementById('playerFrame');
         window.dispatchEvent(new MessageEvent('message', {
             data: {
                 type: 'KOKORO_READING_PROGRESS',
                 blockIndex,
+                sentenceIndex,
                 revision: revision ?? latestPlayerReloadRevision(),
             },
             source: source === undefined ? frame.contentWindow : source,
@@ -919,6 +920,39 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(selectedEntry()).toBe(0);
         endCurrentChapter();
         await expectChapterTitle('Two');
+    });
+
+    test('Resume and bookmarks return to the sentence, also in a file with one block', async () => {
+        const store = useLiveLocalStorage();
+        const { buffer } = Uint8Array.from(Buffer.from('One is here. Two is here. Three is here.'));
+        const isAt = async (sentence) => {
+            for (let i = 0; i < 30 && store.pendingStartSentence !== sentence; i++) await tick();
+            expect(store).toMatchObject({ pendingStartIndex: 0, pendingStartSentence: sentence });
+        };
+        selectFile('one.txt', 'text/plain').succeed(buffer);
+        await expectChapterTitle('one.txt');
+        acknowledgeCurrentChapter();
+        emitReadingProgress(0, { sentenceIndex: 1 });
+        document.getElementById('addBookmark').click();
+        const go = () => document.querySelector('#bookmarkList .bookmark-go');
+        for (let i = 0; i < 30 && !go(); i++) await tick();
+        expect(go().textContent).toBe('one.txt · 1, sentence 2');
+        emitReadingProgress(0, { sentenceIndex: 2 });
+        const saved = () => Object.entries(store)
+            .find(([key]) => key.startsWith('readerProgress:'))?.[1];
+        for (let i = 0; i < 60 && !saved(); i++) await new Promise((r) => setTimeout(r, 20));
+        expect(saved()).toMatchObject({ blockIndex: 0, sentenceIndex: 2 });
+
+        selectFile('one.txt', 'text/plain').succeed(buffer);
+        const banner = document.getElementById('resumeBanner');
+        for (let i = 0; i < 30 && banner.hidden; i++) await tick();
+        expect(document.getElementById('resumeBannerText').textContent)
+            .toContain('(block 1, sentence 3)');
+        await isAt(0);
+        document.getElementById('resumeReading').click();
+        await isAt(2);
+        go().click();
+        await isAt(1);
     });
 
     test('resume on a chapter listed twice returns to the entry that was playing', async () => {

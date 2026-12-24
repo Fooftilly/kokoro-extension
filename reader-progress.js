@@ -107,6 +107,11 @@ function occurrenceField(occurrence) {
         ? { chapterOccurrence: occurrence } : {};
 }
 
+/** Stored only past the first sentence of a block, like `chapterOccurrence`. */
+function sentenceField(sentenceIndex) {
+    return Number.isInteger(sentenceIndex) && sentenceIndex > 0 ? { sentenceIndex } : {};
+}
+
 export function buildProgressRecord({
     documentId,
     name,
@@ -115,6 +120,7 @@ export function buildProgressRecord({
     chapterHref,
     chapterOccurrence,
     blockIndex,
+    sentenceIndex,
     chapterFingerprint,
     revision,
     updatedAt,
@@ -139,6 +145,7 @@ export function buildProgressRecord({
         chapterHref: chapterHref == null ? null : String(chapterHref),
         ...occurrenceField(chapterOccurrence),
         blockIndex: index,
+        ...sentenceField(sentenceIndex),
         chapterFingerprint: String(chapterFingerprint || ''),
         revision: rev,
         updatedAt: Number(updatedAt) || Date.now(),
@@ -195,6 +202,7 @@ export function resolveResumeTarget({
         chapterHref: match.href ?? href,
         ...occurrenceField(tocOccurrence(toc, match)),
         blockIndex: index,
+        ...sentenceField(record.sentenceIndex),
         label: match.label || 'Chapter',
     };
 }
@@ -421,7 +429,7 @@ export function readProgressRecord(store, documentId) {
 
 export function shouldOfferResumeChoice(target, firstChapterHref) {
     if (!target?.ok || !Number.isInteger(target.blockIndex)) return false;
-    if (target.blockIndex > 0) return true;
+    if (target.blockIndex > 0 || target.sentenceIndex > 0) return true;
     return Boolean(target.chapterHref) && target.chapterHref !== firstChapterHref;
 }
 
@@ -448,6 +456,7 @@ export function buildBookmarkRecord({
     chapterHref,
     chapterOccurrence,
     blockIndex,
+    sentenceIndex,
     chapterFingerprint,
     createdAt,
 }) {
@@ -470,6 +479,7 @@ export function buildBookmarkRecord({
         chapterHref: chapterHref == null ? null : String(chapterHref),
         ...occurrenceField(chapterOccurrence),
         blockIndex: index,
+        ...sentenceField(sentenceIndex),
         chapterFingerprint: String(chapterFingerprint || ''),
         createdAt: Number(createdAt) || Date.now(),
     };
@@ -494,6 +504,7 @@ export function bookmarkSpinePath(href) {
 export function isSameBookmarkPosition(a, b) {
     if (!a || !b) return false;
     return a.blockIndex === b.blockIndex &&
+        (a.sentenceIndex || 0) === (b.sentenceIndex || 0) &&
         a.chapterFingerprint === b.chapterFingerprint &&
         bookmarkSpinePath(a.chapterHref) === bookmarkSpinePath(b.chapterHref) &&
         (a.chapterOccurrence || 0) === (b.chapterOccurrence || 0);
@@ -661,6 +672,7 @@ export function resolveBookmarkPlayback({
     if (target.ok) {
         return {
             startIndex: target.blockIndex,
+            startSentence: target.sentenceIndex,
             suppressAutoplay: true,
             outdated: false,
             label: target.label,

@@ -123,7 +123,16 @@ describe('overlay playback with the real audio manager', () => {
 
     afterEach(() => {
         for (const args of listeners) window.removeEventListener(...args);
+        window.history.replaceState({}, '', window.location.pathname);
+        delete window.hasReceivedData;
     });
+
+    /** As the reader does it, with a place to start at. */
+    async function openInReader(data) {
+        window.history.replaceState({}, '', '?waitForData=true');
+        window.hasReceivedData = true;
+        await open(data);
+    }
 
     async function open(data) {
         Object.assign(local, data);
@@ -417,6 +426,47 @@ describe('overlay playback with the real audio manager', () => {
             expect(post).not.toHaveBeenCalledWith('CLOSE_KOKORO_PLAYER', expect.anything());
             window.history.replaceState({}, '', window.location.pathname);
             post.mockRestore();
+        });
+    });
+
+    describe('where to start (#196)', () => {
+        const chapter = {
+            ...article('Chapter'),
+            pendingText: 'Chapter',
+            pendingContent: [
+                'First one here. First two here.',
+                'Second one here. Second two here. Second three here.',
+                'Third one here.',
+            ].map(content => ({ type: 'text', content })),
+        };
+        const highlighted = () => document.querySelector('.highlight').textContent.trim();
+        const progress = () => window.postMessage.mock.calls.map(([message]) => message)
+            .filter(message => message.type === 'KOKORO_READING_PROGRESS')
+            .map(({ blockIndex, sentenceIndex }) => [blockIndex, sentenceIndex]);
+
+        beforeEach(() => {
+            jest.spyOn(window, 'postMessage').mockImplementation(() => {});
+        });
+
+        afterEach(() => window.postMessage.mockRestore());
+
+        test.each([
+            ['the saved sentence', 1, 1, 'Second two here.', [1, 1]],
+            ['the last sentence of a block that has fewer now', 1, 9, 'Second three here.', [1, 2]],
+            ['the first one when no sentence was saved', 1, undefined, 'Second one here.', [1, 0]],
+        ])('the reader starts at %s', async (_name, block, sentence, text, reported) => {
+            await openInReader({
+                ...chapter, pendingStartIndex: block, pendingStartSentence: sentence,
+            });
+            expect(highlighted()).toBe(text);
+            expect(progress()).toEqual([reported]);
+        });
+
+        test('a webpage starts at its beginning, wherever the reader was', async () => {
+            await open({
+                ...chapter, pendingStartIndex: 1, pendingStartSentence: 1, pendingChapterStarts: [2],
+            });
+            expect(highlighted()).toBe('First one here.');
         });
     });
 
@@ -774,7 +824,7 @@ describe('overlay playback with the real audio manager', () => {
 
         test('a saved position in skipped text continues after it', async () => {
             sync.skipRules = { links: true };
-            await open({ ...paper, pendingStartIndex: 1 });
+            await openInReader({ ...paper, pendingStartIndex: 1 });
             expect(highlighted()).toBe('The second claim is made here.');
         });
 
@@ -782,7 +832,7 @@ describe('overlay playback with the real audio manager', () => {
             sync.skipRules = { references: true };
             // Ornaments have nothing to say, and are not shown.
             const ornaments = Array.from({ length: 4 }, () => ({ type: 'text', content: '* * *' }));
-            await open({
+            await openInReader({
                 ...paper,
                 pendingContent: [...ornaments, ...paper.pendingContent],
                 pendingStartIndex: 7,

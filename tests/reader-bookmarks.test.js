@@ -65,6 +65,24 @@ describe('reader bookmarks helpers (#196)', () => {
         expect(samePos[0].label).toBe('Updated');
     });
 
+    test('two sentences of one block are two bookmarks, and each jumps to its own', () => {
+        const flatToc = [{ href: 'a.xhtml', label: 'A' }];
+        const jump = (entry) => resolveBookmarkPlayback({
+            bookmark: entry, flatToc, chapterFingerprint: 'fp', chapterBlockCount: 3,
+        });
+        // Bookmarks from before sentences were stored have no such field.
+        const old = bookmark({ id: 'bm_old' });
+        expect(old).not.toHaveProperty('sentenceIndex');
+        const third = bookmark({ id: 'bm_third', sentenceIndex: 2 });
+        let store = planBookmarkAdd({}, old).set;
+        store = planBookmarkAdd(store, third).set;
+        store = planBookmarkAdd(store, bookmark({ id: 'bm_again', sentenceIndex: 2 })).set;
+        expect(readBookmarks(store, id).map((entry) => entry.id).sort())
+            .toEqual(['bm_again', 'bm_old']);
+        expect(jump(third)).toMatchObject({ startIndex: 1, startSentence: 2 });
+        expect(jump(old).startSentence).toBeUndefined();
+    });
+
     test('planBookmarkAdd dedupes spine path after TOC fragment remap', () => {
         const first = bookmark({
             id: 'bm_file',

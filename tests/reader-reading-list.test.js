@@ -223,18 +223,18 @@ describe('reading list in the reader (#201)', () => {
     test('an article continues where it stopped, and starts again once finished', async () => {
         await press('B', 'Play');
         await ready();
-        await player('KOKORO_READING_PROGRESS', { blockIndex: 2 });
+        await player('KOKORO_READING_PROGRESS', { blockIndex: 2, sentenceIndex: 1 });
         await wait(450);
         await press('A', 'Play');
         await ready();
         await press('B', 'Play');
         await ready();
-        expect(snapshots().at(-1).pendingStartIndex).toBe(2);
+        expect(snapshots().at(-1)).toMatchObject({ pendingStartIndex: 2, pendingStartSentence: 1 });
         await end();
         expect(Object.keys(store).filter((key) => key.includes(ids.B) && key.startsWith('readerProgress')))
             .toEqual([]);
         await press('B', 'Play');
-        expect(snapshots().at(-1).pendingStartIndex).toBe(0);
+        expect(snapshots().at(-1)).toMatchObject({ pendingStartIndex: 0, pendingStartSentence: 0 });
     });
 
     test('a removed article leaves no position behind, also while it plays', async () => {

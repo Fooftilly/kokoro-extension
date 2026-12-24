@@ -171,6 +171,8 @@ let documentOpenGeneration = 0;
  * events fencing the newly selected chapter).
  */
 let lastKnownBlockIndex = null;
+/** Its sentence within that block, counted from 0. */
+let lastKnownSentenceIndex = 0;
 /** Player reload revision that last reported a bookmarkable progress position. */
 let bookmarkProgressRevision = null;
 
@@ -270,12 +272,17 @@ function hideResumeBanner() {
     if (resumeBannerText) resumeBannerText.textContent = '';
 }
 
+/** Such as "block 3" or "block 3, sentence 2". */
+function positionLabel(prefix, { blockIndex, sentenceIndex }) {
+    return `${prefix}${blockIndex + 1}` +
+        (sentenceIndex > 0 ? `, sentence ${sentenceIndex + 1}` : '');
+}
+
 function showResumeBanner(target) {
     pendingResumeTarget = target;
     if (!resumeBanner || !resumeBannerText) return;
-    const place = target.label
-        ? `"${target.label}" (block ${target.blockIndex + 1})`
-        : `block ${target.blockIndex + 1}`;
+    const position = positionLabel('block ', target);
+    const place = target.label ? `"${target.label}" (${position})` : position;
     resumeBannerText.textContent =
         'Saved reading position found for this file: ' + place +
         '. Resume continues without starting audio automatically.';
@@ -411,7 +418,7 @@ function keepsSavedProgress(blockIndex) {
     return false;
 }
 
-function scheduleProgressSave(blockIndex) {
+function scheduleProgressSave(blockIndex, sentenceIndex) {
     // Overlay init emits progress at block 0 while the resume banner is up.
     // Persisting that would clobber the saved position before the user chooses.
     // Explicit Play dismisses the banner via KOKORO_READER_RESUMED so later
@@ -454,6 +461,7 @@ function scheduleProgressSave(blockIndex) {
             chapterHref,
             chapterOccurrence: tocOccurrence(flatToc, chapterItem),
             blockIndex,
+            sentenceIndex,
             chapterFingerprint: fingerprintChapterBlocks(fingerprintBlocks),
             revision: write.writeRevision,
             updatedAt: Date.now(),
@@ -557,6 +565,7 @@ function updateAddBookmarkEnabled() {
 
 function resetBookmarkProgressFence() {
     lastKnownBlockIndex = null;
+    lastKnownSentenceIndex = 0;
     bookmarkProgressRevision = null;
     updateAddBookmarkEnabled();
 }
@@ -567,7 +576,7 @@ function appendBookmarkListItem(bookmark) {
     go.type = 'button';
     go.className = 'nav-btn bookmark-go';
     go.textContent = bookmark.label || 'Bookmark';
-    go.title = `${bookmark.chapterHref || 'chapter'} · block ${bookmark.blockIndex + 1}`;
+    go.title = positionLabel(`${bookmark.chapterHref || 'chapter'} · block `, bookmark);
     go.addEventListener('click', () => { goToBookmark(bookmark); });
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -615,6 +624,7 @@ async function addBookmarkAtCurrentPosition() {
     const chapterHref = currentBookmarkChapterHref();
     const chapterOccurrence = tocOccurrence(flatToc, currentActiveItem);
     const blockIndex = lastKnownBlockIndex;
+    const sentenceIndex = lastKnownSentenceIndex;
     const chapterLabel = prepareBookmarkForCurrentToc(
         { chapterHref, chapterOccurrence }, flatToc,
     ).item?.label || 'Chapter';
@@ -623,10 +633,11 @@ async function addBookmarkAtCurrentPosition() {
         bookmark = buildBookmarkRecord({
             id: `bm_${Date.now().toString(36)}_${blockIndex}`,
             documentId: meta.documentId,
-            label: `${chapterLabel} · ${blockIndex + 1}`,
+            label: positionLabel(`${chapterLabel} · `, { blockIndex, sentenceIndex }),
             chapterHref,
             chapterOccurrence,
             blockIndex,
+            sentenceIndex,
             chapterFingerprint: currentBookmarkFingerprint(),
             createdAt: Date.now(),
         });
@@ -1243,11 +1254,12 @@ function playArticle(id) {
 }
 
 /** Where to start: at the saved position of an article that is not finished. */
-async function articleStartBlock(documentId, article, blocks) {
-    if (article?.status === 'done') return 0;
+async function articleStart(documentId, article, blocks) {
+    if (article?.status === 'done') return { blockIndex: 0 };
     const stored = await browser.storage.local.get(null);
-    const saved = readProgressRecord(stored || {}, documentId)?.blockIndex;
-    return Number.isInteger(saved) && saved < blocks.length ? saved : 0;
+    const saved = readProgressRecord(stored || {}, documentId);
+    return Number.isInteger(saved?.blockIndex) && saved.blockIndex < blocks.length
+        ? saved : { blockIndex: 0 };
 }
 
 async function startArticleLoad(item) {
@@ -1269,7 +1281,7 @@ async function startArticleLoad(item) {
             { ...block, html: escapePlainTextAsHtml(block.content), ids: [] }));
         const documentId = documentIdFromDigest(id);
         const position = list.findIndex((article) => article.id === id);
-        const startIndex = await articleStartBlock(documentId, list[position], blocks);
+        const start = await articleStart(documentId, list[position], blocks);
         if (!isCurrent()) return;
         if (position !== -1) source.position = position;
         source.blocks = blocks;
@@ -1281,8 +1293,9 @@ async function startArticleLoad(item) {
             progressRevision: (currentDocumentMeta?.progressRevision || 0) + 1,
             openGeneration: documentOpenGeneration,
         };
-        await sendToPlayer(blocks, item.label, blocks[0].content.slice(0, 100), startIndex,
-            requestId, null, true, item.href, { keepOutOfStorage: true, reportsEnd: true });
+        await sendToPlayer(blocks, item.label, blocks[0].content.slice(0, 100), start.blockIndex,
+            requestId, null, true, item.href,
+            { keepOutOfStorage: true, reportsEnd: true, startSentence: start.sentenceIndex });
     } catch (error) {
         if (!isCurrent()) return;
         chapterErrorMsg.textContent = `Cannot read "${item.label}": ` + String(error.message || error);
@@ -1444,8 +1457,8 @@ async function loadPdfDocument(file, requestId) {
     }
 }
 
-async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandidate = null,
-    bookmarkJump = null) {
+async function startTextChapterLoad(title, forcedStartIndex = null,
+    { resumeCandidate = null, bookmarkJump = null, startSentence = 0 } = {}) {
     const source = textDocument;
     const requestId = ++chapterRequestId;
     resetBookmarkProgressFence();
@@ -1462,12 +1475,13 @@ async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandid
         if (bookmarkJump) {
             const playback = applyBookmarkJumpPlayback(bookmarkJump, source.blocks);
             startIndex = playback.startIndex;
+            startSentence = playback.startSentence;
             suppressAutoplay = playback.suppressAutoplay;
         }
         await sendToPlayer(source.blocks, title || source.title,
             source.blocks.map(entry => entry.content).join(' ').slice(0, 100),
             startIndex, requestId, null, source.pasted, currentToc[0]?.href || 'document:0',
-            { suppressAutoplay, keepOutOfStorage: source.pasted });
+            { suppressAutoplay, keepOutOfStorage: source.pasted, startSentence });
     } catch (error) {
         if (source !== textDocument || requestId !== chapterRequestId) return;
         chapterErrorMsg.textContent = 'Failed to load document: ' + String(error.message || error);
@@ -1476,8 +1490,8 @@ async function startTextChapterLoad(title, forcedStartIndex = null, resumeCandid
     }
 }
 
-function resolvePdfPagePlaybackStart(blocks, forcedStartIndex, resumeCandidate,
-    bookmarkJump) {
+function resolvePdfPagePlaybackStart(blocks, forcedStartIndex,
+    { resumeCandidate, bookmarkJump, startSentence = 0 }) {
     let startIndex = Number.isInteger(forcedStartIndex) ? forcedStartIndex : 0;
     let suppressAutoplay = Boolean(resumeCandidate) ||
         Number.isInteger(forcedStartIndex) || Boolean(bookmarkJump);
@@ -1487,14 +1501,12 @@ function resolvePdfPagePlaybackStart(blocks, forcedStartIndex, resumeCandidate,
     }
     if (bookmarkJump) {
         const playback = applyBookmarkJumpPlayback(bookmarkJump, blocks);
-        startIndex = playback.startIndex;
-        suppressAutoplay = playback.suppressAutoplay;
+        return playback;
     }
-    return { startIndex, suppressAutoplay };
+    return { startIndex, startSentence, suppressAutoplay };
 }
 
-async function startPdfPageLoad(href, title, forcedStartIndex = null, resumeCandidate = null,
-    bookmarkJump = null) {
+async function startPdfPageLoad(href, title, forcedStartIndex = null, options = {}) {
     const source = pdfDocument;
     const requestId = ++chapterRequestId;
     resetBookmarkProgressFence();
@@ -1521,12 +1533,11 @@ async function startPdfPageLoad(href, title, forcedStartIndex = null, resumeCand
         accountPdfPageChars(source.charBudget, pageNumber, blocks);
         currentChapterBlocks = blocks;
         currentChapterCanonicalBlocks = blocks;
-        const playback = resolvePdfPagePlaybackStart(
-            blocks, forcedStartIndex, resumeCandidate, bookmarkJump);
+        const playback = resolvePdfPagePlaybackStart(blocks, forcedStartIndex, options);
         await sendToPlayer(blocks, title || source.title,
             blocks.map((entry) => entry.content).join(' ').slice(0, 100),
             playback.startIndex, requestId, null, false, href,
-            { suppressAutoplay: playback.suppressAutoplay });
+            { suppressAutoplay: playback.suppressAutoplay, startSentence: playback.startSentence });
     } catch (error) {
         if (source !== pdfDocument || requestId !== chapterRequestId) return;
         // Blank / image-only pages are normal in mixed PDFs. Keep the sidebar
@@ -1814,15 +1825,13 @@ function activateChapter(item, continuePlaying = false, forcedStartIndex = null,
         startChapterLoad(item.href, item.label, continuePlaying, forcedStartIndex, options);
     } else if (pdfDocument) {
         activeTextChapterWrite = startPdfPageLoad(
-            item.href, item.label, forcedStartIndex,
-            options.resumeCandidate || null, options.bookmarkJump || null);
+            item.href, item.label, forcedStartIndex, options);
         void activeTextChapterWrite.catch(() => {});
     } else if (textDocument?.isReadingList) {
         activeTextChapterWrite = startArticleLoad(item);
     } else if (textDocument) {
         activeTextChapterWrite = startTextChapterLoad(
-            item.label, forcedStartIndex, options.resumeCandidate || null,
-            options.bookmarkJump || null);
+            item.label, forcedStartIndex, options);
         // The reader alert carries errors; avoid unhandled rejections.
         void activeTextChapterWrite.catch(() => {});
     }
@@ -2065,6 +2074,7 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
 
     // baseHref and fragment are already defined at the start of the function
     let startIndex = 0;
+    let startSentence = options.startSentence || 0;
     let suppressAutoplay = false;
 
     if (Number.isInteger(forcedStartIndex) && forcedStartIndex >= 0) {
@@ -2098,6 +2108,7 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
     if (options.bookmarkJump) {
         const playback = applyBookmarkJumpPlayback(options.bookmarkJump, mergedBlocks);
         startIndex = playback.startIndex;
+        startSentence = playback.startSentence;
         suppressAutoplay = playback.suppressAutoplay;
         // Remapped heading must update both href and title; initial progress
         // may lack heading IDs so updateActiveChapter cannot correct the label.
@@ -2108,7 +2119,7 @@ async function loadEpubChapter(href, title, continuePlaying = false, forcedStart
 
     const fullText = mergedBlocks.map(b => b.content).join(' ');
     await sendToPlayer(mergedBlocks, playerTitle, fullText.substring(0, 100), startIndex,
-        requestId, requestedBook, continuePlaying, playerHref, { suppressAutoplay });
+        requestId, requestedBook, continuePlaying, playerHref, { suppressAutoplay, startSentence });
 }
 
 // --- Content Processing & Extraction ---
@@ -2287,14 +2298,15 @@ window.addEventListener('message', (event) => {
     })) {
         return;
     }
-    const blockIndex = event.data.blockIndex;
+    const { blockIndex, sentenceIndex } = event.data;
     if (Number.isInteger(blockIndex) && blockIndex >= 0) {
         lastKnownBlockIndex = blockIndex;
+        lastKnownSentenceIndex = sentenceIndex;
         bookmarkProgressRevision = event.data.revision;
         updateAddBookmarkEnabled();
     }
     updateActiveChapter(blockIndex);
-    scheduleProgressSave(blockIndex);
+    scheduleProgressSave(blockIndex, sentenceIndex);
 });
 
 addBookmarkButton?.addEventListener('click', () => {
@@ -2312,7 +2324,7 @@ resumeReadingButton?.addEventListener('click', () => {
     hideResumeBanner();
     if (!item) return;
     // Explicit Resume never autoplays — user presses Play in the overlay.
-    activateChapter(item, false, target.blockIndex);
+    activateChapter(item, false, target.blockIndex, { startSentence: target.sentenceIndex });
 });
 
 startOverReadingButton?.addEventListener('click', () => {
@@ -2445,6 +2457,7 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
         pendingCustomPronunciations: settings.customPronunciations,
         pendingSiteSettings: null, // A document has no website.
         pendingStartIndex: startIndex,
+        pendingStartSentence: options.startSentence || 0,
         pendingChapterStarts: requestedBook
             ? chapterStartBlocks(chapterContent, sourceHref) : [],
         pendingAutoplay: options.suppressAutoplay
