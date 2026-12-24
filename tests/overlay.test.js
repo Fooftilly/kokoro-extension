@@ -208,6 +208,7 @@ function setupDOM() {
             </div>
         </div>
         <button id="moveToWindow" hidden></button>
+        <button id="goToPage"></button>
         <button id="collapse" aria-label="Collapse player">–</button>
         <button id="close">×</button>
         <div id="progressBar"></div>

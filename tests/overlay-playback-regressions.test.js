@@ -429,16 +429,27 @@ describe('overlay playback with the real audio manager', () => {
         };
         let answerMove;
         let moves;
+        let movedTo;
+        let returned; // sessions that wait for a player in a page
+        let goTo;
 
         beforeEach(() => {
             jest.spyOn(window, 'postMessage').mockImplementation(() => {});
             jest.spyOn(console, 'warn').mockImplementation(() => {});
             Object.defineProperty(audio, 'currentTime', { value: 0, writable: true });
             moves = [];
+            returned = {};
             const synthesize = browser.runtime.sendMessage;
             browser.runtime.sendMessage = jest.fn(message => {
-                if (message.action !== 'MOVE_PLAYER_TO_WINDOW') return synthesize(message);
+                if (message.action === 'TAKE_RETURNED_SESSION') {
+                    const taken = returned[message.id] || null;
+                    delete returned[message.id];
+                    return Promise.resolve(taken);
+                }
+                if (message.action === 'GO_TO_SOURCE_PAGE') return goTo(message.source);
+                if (!/^MOVE_PLAYER_TO_/.test(message.action)) return synthesize(message);
                 moves.push(message.session);
+                if (message.action === 'MOVE_PLAYER_TO_PAGE') movedTo = message.source;
                 return new Promise((resolve, reject) => { answerMove = { resolve, reject }; });
             });
         });
@@ -529,7 +540,9 @@ describe('overlay playback with the real audio manager', () => {
             expect(button('sleepTimer').value).toBe('15');
             expect(button('sleepRemaining').textContent).toBe('1:00 left');
             expect(document.title).toBe('Story');
+            // It is not known where this reading came from.
             expect(button('moveToWindow').hidden).toBe(true);
+            expect(button('goToPage').hidden).toBe(true);
             expect(posted()).toEqual([]);
         });
 
@@ -585,6 +598,85 @@ describe('overlay playback with the real audio manager', () => {
             expect(await tell({ action: 'CHECK_PLAYER_ACTIVE' })).toEqual({ active: true });
             await tell({ action: 'REMOVE_PLAYER' });
             expect(close).toHaveBeenCalledTimes(1);
+        });
+
+        describe('back to the page', () => {
+            const source = { url: 'https://news.example/a', loadedAt: 11, tabId: 3 };
+
+            async function openInPage(saved) {
+                returned.abc = saved;
+                window.history.replaceState({}, '', '?returnedSession=abc');
+                await open(article('Another page', 'Something else entirely.'));
+            }
+
+            test('the window falls silent first, hands everything over, and closes', async () => {
+                await openWindow({ ...session, source });
+                const close = jest.spyOn(window, 'close').mockImplementation(() => {});
+                expect(button('moveToWindow').hidden).toBe(false);
+                expect(button('moveToWindow').getAttribute('aria-label'))
+                    .toBe('Move the player back into the page');
+                button('moveToWindow').click();
+                expect(audio.paused).toBe(true);
+                expect(moves).toEqual([{ ...session,
+                    data: expect.objectContaining({ pendingTitle: 'Story' }) }]);
+                expect(movedTo).toEqual(source);
+                expect(close).not.toHaveBeenCalled();
+                answerMove.resolve({ success: true });
+                await flush();
+                expect(close).toHaveBeenCalledTimes(1);
+            });
+
+            test.each([
+                [{ reason: 'gone' }, 'The page is not open any more. "Go to page" opens it again.'],
+                [{ reason: 'busy' }, 'The page has another player. Close that one first.'],
+                [{}, 'The player could not move.'],
+            ])('the window can go on after %j', async (answer, message) => {
+                await openWindow({ ...session, source });
+                const close = jest.spyOn(window, 'close').mockImplementation(() => {});
+                button('moveToWindow').click();
+                answerMove.resolve({ success: false, ...answer });
+                await flush();
+                expect(status()).toBe(message + ' Press Play to go on here.');
+                expect(close).not.toHaveBeenCalled();
+                button('playPause').click();
+                await flush();
+                expect(audio.paused).toBe(false);
+            });
+
+            test('Go to page plays on, and remembers where the page is now', async () => {
+                await openWindow({ ...session, source });
+                goTo = jest.fn(async () => ({ url: source.url, tabId: 9 }));
+                button('goToPage').click();
+                button('goToPage').click();
+                await flush();
+                expect(goTo.mock.calls).toEqual([[source]]);
+                expect(audio.paused).toBe(false);
+                goTo = jest.fn(async () => null);
+                button('goToPage').click();
+                await flush();
+                expect(goTo).toHaveBeenCalledWith({ url: source.url, tabId: 9 });
+                expect(status()).toBe('The page could not be opened.');
+            });
+
+            test('the page goes on from the same place, and reads later requests as usual', async () => {
+                await openInPage(session);
+                expect(status()).toBe('Playing sentence 2/2');
+                expect(audio.currentTime).toBe(2.5);
+                expect(audio.volume).toBe(0.4);
+                expect(starts).toBe(1);
+                expect(button('goToPage').hidden).toBe(true);
+                expect(button('moveToWindow').hidden).toBe(false);
+                window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+                await flush();
+                expect(button('text-display').textContent).toContain('Something else entirely.');
+                expect(status()).toBe('Playing sentence 1/1');
+            });
+
+            test('a player that comes too late for the session closes again', async () => {
+                await openInPage(undefined);
+                expect(posted()).toContain('CLOSE_KOKORO_PLAYER');
+                expect(requests).toEqual([]);
+            });
         });
 
         test('a reloaded window says that the reading has ended', async () => {
