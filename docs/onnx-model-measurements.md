@@ -2,7 +2,7 @@
 
 A model or voice may be offered only after it passes this measurement (#214, #217). What was not measured does not pass.
 
-`scripts/measure-onnx-model.mjs` speaks 20 Harvard sentences with the packaged extension in Chromium. A speech recognizer writes down what it hears.
+`scripts/measure-onnx-model.mjs` speaks 20 Harvard sentences with the packaged extension in Chromium or Firefox. A speech recognizer writes down what it hears.
 
 | Measure | Limit | What it tells |
 | --- | --- | --- |
@@ -40,7 +40,9 @@ Chromium 159, CPU only, 4 cores of a Linux server.
 npm run package:ci
 python3 -m venv /tmp/asr && /tmp/asr/bin/pip install faster-whisper
 PLAYWRIGHT_MODULE_PATH=.../playwright/index.mjs PYTHON=/tmp/asr/bin/python \
-    node scripts/measure-onnx-model.mjs q8 voices/af.bin /tmp/audio
+    node scripts/measure-onnx-model.mjs chromium q8 voices/af.bin /tmp/audio
+GECKODRIVER_PATH=.../geckodriver FIREFOX_PATH=.../firefox PYTHON=/tmp/asr/bin/python \
+    node scripts/measure-onnx-model.mjs firefox q8 voices/af.bin /tmp/audio
 ```
 
 It downloads the model (about 100 MB) and the recognizer (`base.en`, about 150 MB) and takes two minutes. The audio stays in the last folder, so that you can listen to it. To try a model that is not in the catalog, add it to `model-catalog.js` on a branch first.

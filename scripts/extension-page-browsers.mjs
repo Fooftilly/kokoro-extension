@@ -18,7 +18,7 @@ function requireEnvironment(name) {
     return process.env[name];
 }
 
-/** `openPlayer(storage)` gives a page with evaluate(function), click(id) and close(). */
+/** `openPlayer(storage)` gives a page with evaluate(function, argument), click(id) and close(). */
 export async function startChromium() {
     const { chromium } = await import(pathToFileURL(requireEnvironment('PLAYWRIGHT_MODULE_PATH')).href);
     const extension = path.resolve('dist/chrome');
@@ -39,7 +39,7 @@ export async function startChromium() {
             const page = await context.newPage();
             await page.goto(`chrome-extension://${new URL(worker.url()).host}/overlay.html`);
             return {
-                evaluate: (run) => page.evaluate(run),
+                evaluate: (run, argument) => page.evaluate(run, argument),
                 click: (id) => page.click(`#${id}`),
                 close: () => page.close(),
             };
@@ -68,6 +68,7 @@ async function driverRequest(method, address, body) {
 async function startFirefoxSession() {
     const manifest = JSON.parse(await readFile('dist/firefox/manifest.json', 'utf8'));
     const { sessionId } = await driverRequest('POST', '/session', { capabilities: { alwaysMatch: {
+        timeouts: { script: 600_000 },
         'moz:firefoxOptions': {
             binary: requireEnvironment('FIREFOX_PATH'),
             args: ['-headless'],

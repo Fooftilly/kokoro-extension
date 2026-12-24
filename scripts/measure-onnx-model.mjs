@@ -1,20 +1,22 @@
 /**
- * Speaks 20 sentences with an ONNX model of the packaged extension (dist/chrome) in
- * Chromium, and measures speed, WASM memory and how many words a speech recognizer gets
+ * Speaks 20 sentences with an ONNX model of the packaged extension in Chromium
+ * (dist/chrome) or Firefox (dist/firefox), and measures speed, WASM memory and how many words a speech recognizer gets
  * wrong. Opt-in: it downloads the model (about 100 MB). Fails if the model may not be
  * offered. See docs/onnx-model-measurements.md.
  *
- *   PLAYWRIGHT_MODULE_PATH=.../playwright/index.mjs PYTHON=.../bin/python \
- *       node scripts/measure-onnx-model.mjs [variant] [voice asset] [folder for the audio]
+ *   PYTHON=.../bin/python node scripts/measure-onnx-model.mjs \
+ *       [chromium|firefox] [variant] [voice asset] [folder for the audio]
  *
+ * extension-page-browsers.mjs says what each browser needs, except for the sound device.
  * PYTHON needs faster-whisper. Without PYTHON the words are reported as not measured.
  */
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { startChromium, startFirefox } from './extension-page-browsers.mjs';
 import { problemsOf, summarize } from './onnx-measurements.mjs';
 
 // Lists 1 and 2 of the Harvard sentences (IEEE, 1969), made for judging speech.
@@ -39,11 +41,13 @@ The soft cushion broke the man's fall.
 The salt breeze came across from the sea.
 The girl at the booth sold fifty bonds.`.split('\n');
 
-const [variant = 'q8', voice = 'voices/af.bin', audioFolder] = process.argv.slice(2);
-if (!process.env.PLAYWRIGHT_MODULE_PATH) throw new Error('PLAYWRIGHT_MODULE_PATH is required');
+const [browserName = 'chromium', variant = 'q8', voice = 'voices/af.bin', audioFolder] =
+    process.argv.slice(2);
 
-/** Runs in a page of the extension. */
-async function speak({ variant, voice, sentences }) {
+// The functions below run in a page of the extension. They share `window.measurement`.
+
+/** Downloads what is missing, and starts the model. */
+async function prepare({ variant, voice }) {
     const memories = new Set();
     for (const name of ['instantiate', 'instantiateStreaming']) {
         const original = WebAssembly[name];
@@ -61,85 +65,88 @@ async function speak({ variant, voice, sentences }) {
     const { OnnxKokoroProvider } = await import('./onnx-provider.js');
     const { encodePcm16Wav } = await import('./pcm-wav.js');
     const store = new ModelDataStore({
-        origin: chrome.runtime.getURL('/'), cacheStorage: caches,
-        fetchImpl: fetch.bind(globalThis), responseClass: Response, streamClass: TransformStream,
+        origin: `${location.origin}/`, cacheStorage: window.caches,
+        fetchImpl: window.fetch.bind(window), responseClass: window.Response,
+        streamClass: window.TransformStream,
     });
     const manifests = [catalog.dictionaryManifest(), catalog.manifestForVariant('onnx', variant)];
     if (catalog.listOnnxVoiceAssets().find((item) => item.path === voice)?.voiceVariant) {
         manifests.push(catalog.manifestForOnnxVoiceAsset(voice));
     }
     for (const manifest of manifests) await store.install(manifest);
-
-    const provider = new OnnxKokoroProvider({ browserApi: chrome, variant, voiceAssetPath: voice });
+    const provider = new OnnxKokoroProvider({
+        browserApi: window.browser || window.chrome, variant, voiceAssetPath: voice,
+    });
+    window.measurement = { memories, provider, encodePcm16Wav };
     const start = performance.now();
     await provider.initialize();
-    const initializeMs = performance.now() - start;
-    const spoken = [];
-    for (const text of sentences) {
-        const from = performance.now();
-        try {
-            const { samples, sampleRateHz } = await provider.synthesize(text);
-            const synthesisMs = performance.now() - from;
-            spoken.push({
-                text, synthesisMs, audioSeconds: samples.length / sampleRateHz,
-                wav: Array.from(encodePcm16Wav(samples, sampleRateHz)),
-            });
-        } catch (error) {
-            spoken.push({ text, error: String(error?.message || error) });
-        }
-    }
-    const bytes = Math.max(0, ...[...memories].map((memory) => memory.buffer.byteLength));
-    return { initializeMs, wasmMemoryMB: bytes / 2 ** 20, sentences: spoken };
+    return { initializeMs: performance.now() - start, userAgent: navigator.userAgent,
+        processors: navigator.hardwareConcurrency };
 }
 
+async function speak(text) {
+    const { provider, encodePcm16Wav } = window.measurement;
+    const start = performance.now();
+    try {
+        const { samples, sampleRateHz } = await provider.synthesize(text);
+        const synthesisMs = performance.now() - start;
+        const bytes = encodePcm16Wav(samples, sampleRateHz);
+        const wav = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+        return { text, synthesisMs, audioSeconds: samples.length / sampleRateHz, wav };
+    } catch (error) {
+        return { text, error: String(error?.message || error) };
+    }
+}
+
+function readMemory() {
+    const sizes = [...window.measurement.memories].map((memory) => memory.buffer.byteLength);
+    return Math.max(0, ...sizes) / 2 ** 20;
+}
+
+async function measure() {
+    const browser = await (browserName === 'firefox' ? startFirefox() : startChromium());
+    try {
+        const page = await browser.openPlayer({});
+        const start = await page.evaluate(prepare, { variant, voice });
+        const sentences = [];
+        for (const text of SENTENCES) sentences.push(await page.evaluate(speak, text));
+        return { ...start, sentences, wasmMemoryMB: await page.evaluate(readMemory) };
+    } finally {
+        await browser.close();
+    }
+}
+
+/** Adds to each sentence what the recognizer hears. */
+async function transcribe(sentences) {
+    const script = fileURLToPath(new URL('./transcribe-wavs.py', import.meta.url));
+    const { stdout } = await promisify(execFile)(process.env.PYTHON,
+        [script, ...sentences.map(({ file }) => file)]);
+    const heard = JSON.parse(stdout);
+    sentences.forEach((entry, index) => { entry.heard = heard[index]; });
+}
+
+const { sentences, ...run } = await measure();
 const temporary = await mkdtemp(path.join(tmpdir(), 'kokoro-measure-'));
 try {
-    const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE_PATH).href);
-    const extension = path.resolve('dist/chrome');
-    const context = await chromium.launchPersistentContext(path.join(temporary, 'profile'), {
-        channel: 'chromium',
-        headless: true,
-        args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
-    });
-    let measured;
-    try {
-        const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-        const page = await context.newPage();
-        await page.goto(`chrome-extension://${new URL(worker.url()).host}/benchmark.html`);
-        measured = await page.evaluate(speak, { variant, voice, sentences: SENTENCES });
-    } finally {
-        await context.close();
-    }
-
-    const folder = path.resolve(audioFolder || path.join(temporary, 'audio'));
+    const folder = audioFolder ? path.resolve(audioFolder) : temporary;
     await mkdir(folder, { recursive: true });
-    const files = [];
-    for (const [index, entry] of measured.sentences.entries()) {
-        if (!entry.wav) continue;
+    const spoken = sentences.filter(({ wav }) => wav);
+    for (const [index, entry] of spoken.entries()) {
         entry.file = path.join(folder, `${variant}-${index + 1}.wav`);
-        await writeFile(entry.file, Buffer.from(entry.wav));
-        delete entry.wav;
-        files.push(entry.file);
+        await writeFile(entry.file, Buffer.from(entry.wav, 'base64'));
     }
-    if (process.env.PYTHON && files.length) {
-        const script = fileURLToPath(new URL('./transcribe-wavs.py', import.meta.url));
-        try {
-            const { stdout } = await promisify(execFile)(process.env.PYTHON, [script, ...files]);
-            const heard = JSON.parse(stdout);
-            measured.sentences.filter(({ file }) => file)
-                .forEach((entry, index) => { entry.heard = heard[index]; });
-        } catch (error) {
-            console.error('Cannot transcribe the audio', error); // the other numbers still count
-        }
+    if (process.env.PYTHON && spoken.length) {
+        // The other numbers still count without it.
+        await transcribe(spoken).catch((error) => console.error('Cannot transcribe', error));
     }
-    for (const { text, error, heard } of measured.sentences) {
-        console.log(`${text}\n    ${error ? `FAILED: ${error}` : heard ?? '(not transcribed)'}`);
-    }
-    const summary = summarize(measured);
-    const problems = problemsOf(summary);
-    console.log({ variant, voice, initializeMs: measured.initializeMs, ...summary });
-    console.log(problems.length ? `May not be offered: ${problems.join('; ')}` : 'Passed');
-    process.exitCode = problems.length ? 1 : 0;
 } finally {
     await rm(temporary, { recursive: true, force: true });
 }
+for (const { text, error, heard } of sentences) {
+    console.log(`${text}\n    ${error ? `FAILED: ${error}` : heard ?? '(not transcribed)'}`);
+}
+const summary = summarize({ ...run, sentences });
+const problems = problemsOf(summary);
+console.log({ browserName, variant, voice, ...run, ...summary });
+console.log(problems.length ? `May not be offered: ${problems.join('; ')}` : 'Passed');
+process.exitCode = problems.length ? 1 : 0;
