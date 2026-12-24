@@ -1,23 +1,15 @@
 /**
- * Packaged Chromium acceptance for server audio that plays while it arrives (#209).
- * Loads dist/chrome and speaks through a stand-in server on this computer, which
- * sends silent MP3 frames slowly. Opt-in: requires the Playwright module.
+ * Acceptance for server audio that plays while it arrives (#209), with the packaged
+ * extension in Chromium (dist/chrome) or Firefox (dist/firefox). It speaks through a
+ * stand-in server on this computer, which sends silent MP3 frames slowly. Opt-in: see
+ * extension-page-browsers.mjs for what each browser needs.
  *
- *   PLAYWRIGHT_MODULE_PATH=.../playwright/index.mjs \
- *   node scripts/progressive-playback-browser-acceptance.mjs
+ *   node scripts/progressive-playback-browser-acceptance.mjs [chromium|firefox]
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { startChromium, startFirefox } from './extension-page-browsers.mjs';
 
-if (!process.env.PLAYWRIGHT_MODULE_PATH) {
-    throw new Error('PLAYWRIGHT_MODULE_PATH is required for the packaged playback acceptance');
-}
-const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE_PATH).href);
-const extension = path.resolve('dist/chrome');
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 const PIECES = 12;
@@ -57,7 +49,8 @@ const server = http.createServer(async (request, response) => {
     const entry = { input, state: 'open' };
     requests.push(entry);
     response.on('close', () => { entry.state = response.writableFinished ? 'done' : 'aborted'; });
-    response.setHeader('Content-Type', 'audio/mpeg');
+    // The background passes only audio/mpeg on in pieces.
+    response.setHeader('Content-Type', input.includes('another type') ? 'audio/mp3' : 'audio/mpeg');
     if (input.includes('length')) {
         response.setHeader('Content-Length', mp3.length);
         response.end(mp3);
@@ -66,6 +59,8 @@ const server = http.createServer(async (request, response) => {
     let audio = mp3;
     if (input.includes('garbage')) audio = Buffer.alloc(mp3.length, 65);
     if (input.includes('mislabeled')) audio = wav;
+    if (input.includes('empty')) audio = Buffer.from('TAG'.padEnd(128));
+    if (input.includes('damaged')) audio = Buffer.concat([mp3.subarray(0, 417 * 60), Buffer.alloc(900, 65), mp3]);
     const size = Math.ceil(audio.length / PIECES);
     for (let i = 0; i < PIECES && !response.destroyed; i++) {
         if (input.includes('broken') && i === 5) {
@@ -80,49 +75,33 @@ const server = http.createServer(async (request, response) => {
 await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
 const apiUrl = `http://127.0.0.1:${server.address().port}/v1/`;
 
-const profile = await mkdtemp(path.join(tmpdir(), 'kokoro-playback-'));
-const context = await chromium.launchPersistentContext(profile, {
-    channel: process.env.KOKORO_CHROME_CHANNEL || 'chromium',
-    headless: true,
-    args: [
-        `--disable-extensions-except=${extension}`,
-        `--load-extension=${extension}`,
-        '--autoplay-policy=no-user-gesture-required',
-    ],
-});
+const browser = await (process.argv[2] === 'firefox' ? startFirefox() : startChromium());
 
 /** Open the player with these sentences. Returns its page. */
-async function play(sentences, { mediaSource = true, autoplay = true } = {}) {
+async function play(sentences, { autoplay = true } = {}) {
     requests.length = 0;
-    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    await worker.evaluate(({ sentences: texts, apiUrl: url, autoplay: starts }) => chrome.storage.local.set({
-        pendingText: texts.join(' '),
-        pendingContent: texts.map((content) => ({ type: 'text', content })),
+    return browser.openPlayer({
+        pendingText: sentences.join(' '),
+        pendingContent: sentences.map((content) => ({ type: 'text', content })),
         pendingVoice: 'af_sarah',
-        pendingApiUrl: url,
+        pendingApiUrl: apiUrl,
         pendingTtsBackend: 'fastapi',
-        pendingAutoplay: starts,
-    }), { sentences, apiUrl, autoplay });
-    const page = await context.newPage();
-    await page.addInitScript((keepMediaSource) => {
-        if (!keepMediaSource) delete window.MediaSource;
-        window.soundEvents = [];
-        for (const type of ['playing', 'ended']) {
-            document.addEventListener(type, () => window.soundEvents.push(
-                { type, at: performance.now() }), true);
-        }
-    }, mediaSource);
-    await page.goto(`chrome-extension://${new URL(worker.url()).host}/overlay.html`);
-    return page;
+        pendingAutoplay: autoplay,
+    });
 }
 
-const state = (page) => page.evaluate(() => ({
-    events: window.soundEvents,
-    times: window.__kokoroClipTimes,
-    status: document.getElementById('status').textContent,
-    time: document.getElementById('audio').currentTime,
-    canRetry: getComputedStyle(document.getElementById('retry')).display !== 'none',
-}));
+const state = (page) => page.evaluate(() => {
+    const audio = document.getElementById('audio');
+    return {
+        now: performance.now(),
+        times: window.__kokoroClipTimes,
+        status: document.getElementById('status').textContent,
+        time: audio.currentTime,
+        isWaiting: getComputedStyle(document.getElementById('loadingSpinner')).display !== 'none' ||
+            document.getElementById('playPause').textContent !== 'Play',
+        canRetry: getComputedStyle(document.getElementById('retry')).display !== 'none',
+    };
+});
 
 /** Wait until the player's state passes `check` (the page's CSP forbids waitForFunction). */
 async function until(page, what, check) {
@@ -135,34 +114,36 @@ async function until(page, what, check) {
     }
     throw new Error(`${what} did not happen: ${JSON.stringify({ last, requests })}`);
 }
-const hasEvent = (type) => ({ events }) => events.some((event) => event.type === type);
+const isPlaying = ({ time }) => time > 0;
+const isDone = ({ status }) => status === 'Done';
 
 try {
     let page = await play(['A slow sentence.']);
-    const early = await until(page, 'Playback to the end', hasEvent('ended'));
+    const early = await until(page, 'Playback', isPlaying);
     const { requested, received, appended, audible } = early.times;
     assert.ok(requested <= received && received <= appended && appended <= audible);
-    assert.ok(early.time > 3.5, 'the whole clip was played');
+    assert.equal(requests[0].state, 'open', 'sound starts before the response is complete');
+    const end = await until(page, 'Playback to the end', isDone);
+    assert.ok(end.time > 3.5, 'the whole clip was played');
     assert.equal(requests.length, 1, 'one request per sentence');
     await page.close();
 
-    page = await play(['A slow sentence.'], { mediaSource: false });
-    const late = await until(page, 'Playback without MediaSource', hasEvent('playing'));
-    assert.equal(late.times, undefined);
-    const startOf = ({ events }) => Math.round(events.find(({ type }) => type === 'playing').at);
-    assert.ok(startOf(late) - startOf(early) > PIECES * PIECE_DELAY_MS / 2,
+    page = await play(['A slow sentence with another type.']);
+    const late = await until(page, 'Playback of the complete response', isPlaying);
+    assert.ok(!late.times, 'it was not played in pieces');
+    assert.ok(late.now - early.now > PIECES * PIECE_DELAY_MS / 2,
         'sound starts earlier than with the complete response');
     await page.close();
     console.log(JSON.stringify({
         requestToFirstByteMs: Math.round(received - requested),
         requestToFirstAppendMs: Math.round(appended - requested),
         requestToSoundMs: Math.round(audible - requested),
-        pageOpenToSoundMs: startOf(early),
-        pageOpenToSoundWithoutMediaSourceMs: startOf(late),
+        pageOpenToSoundMs: Math.round(early.now),
+        pageOpenToSoundOfCompleteResponseMs: Math.round(late.now),
     }, null, 2));
 
     page = await play(['A length sentence.']);
-    const whole = await until(page, 'Playback with Content-Length', hasEvent('ended'));
+    const whole = await until(page, 'Playback with Content-Length', isDone);
     assert.ok(whole.time > 3.5);
     await page.close();
 
@@ -178,22 +159,36 @@ try {
         await page.close();
     }
 
+    page = await play(['An empty sentence.']);
+    await until(page, 'Giving up on a response without audio', ({ isWaiting }) =>
+        requests[0]?.state === 'done' && !isWaiting);
+    await page.close();
+
+    page = await play(['A damaged sentence.']);
+    let heard = 0;
+    await until(page, 'Playback past the damage', ({ time, status }) => {
+        assert.ok(time > heard - 0.1, `playback went back from ${heard} to ${time}`);
+        heard = time;
+        return status === 'Done';
+    });
+    await page.close();
+
     // MediaSource refuses these, so the complete clip has to take over.
     for (const autoplay of [true, false]) {
         page = await play(['A mislabeled sentence.', 'A mislabeled ending.'], { autoplay });
         if (!autoplay) {
             await until(page, 'The first request', () => requests.length > 0);
             await sleep(100);
-            await page.click('#playPause');
+            await page.click('playPause');
         }
-        await until(page, 'Both complete clips', ({ events }) =>
-            events.filter(({ type }) => type === 'ended').length === 2);
+        await until(page, 'Both complete clips', isDone);
+        assert.equal(requests.length, 2);
         await page.close();
     }
 
     page = await play(['Slow one.', 'Slow two.', 'Slow three.', 'Slow four.', 'Slow five.']);
-    await until(page, 'Playback', hasEvent('playing'));
-    for (let i = 0; i < 4; i++) await page.click('#seekFwd');
+    await until(page, 'Playback', isPlaying);
+    for (let i = 0; i < 4; i++) await page.click('seekFwd');
     await until(page, 'The last sentence', ({ status, time }) =>
         status.includes('5/5') && time > 0.2);
     assert.equal(requests.find(({ input }) => input.includes('one')).state, 'aborted');
@@ -204,8 +199,7 @@ try {
 
     console.log('Progressive playback acceptance passed');
 } finally {
-    await context.close();
+    await browser.close();
     server.closeAllConnections();
     server.close();
-    await rm(profile, { recursive: true, force: true });
 }
