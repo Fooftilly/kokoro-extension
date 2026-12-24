@@ -194,13 +194,20 @@ function readNumberOrCode(scan, dictionary) {
     return true;
 }
 
+/** The A of "Q&A", "Q&As" and "A&E" is the letter, not the article. */
+function letterBesideAnd(word, { input, offset }) {
+    if (!/^As?$/.test(word)) return null;
+    if (input[offset - word.length - 1] !== '&' && input[offset] !== '&') return null;
+    return word === 'A' ? LETTER_NAMES.A : withSuffixS(LETTER_NAMES.A);
+}
+
 function readWord(scan, dictionary) {
     WORD.lastIndex = scan.offset;
     const word = WORD.exec(scan.input)?.[0];
     if (!word) return false;
     scan.offset += word.length;
     const key = word.toLowerCase();
-    let phones = dictionary.get(key);
+    let phones = letterBesideAnd(word, scan) || dictionary.get(key);
     // A plural possessive ("students'"), unless the mark closes a quotation.
     if (scan.input[scan.offset] === "'" && dictionary.has(key + "'") &&
         !(scan.singleOpen && phones)) {
@@ -233,7 +240,7 @@ function readSingleQuote(scan, opens) {
 
 function readMark(scan, dictionary) {
     const source = scan.input[scan.offset];
-    const isDash = source === '-' && /^\s?-\s/.test(scan.input.slice(scan.offset - 1, scan.offset + 2));
+    const isDash = source === '-' && startsToken(scan) && /^-\s/.test(scan.input.slice(scan.offset));
     const character = isDash ? '—' : SAME_MARKS[source] || source;
     const starts = startsToken(scan);
     const opens = starts && /\S/.test(scan.input[scan.offset + 1] || ' ');

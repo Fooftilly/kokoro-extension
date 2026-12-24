@@ -22,7 +22,8 @@ const SHORT_SCALES = Object.freeze({ k: 'thousand', m: 'million', bn: 'billion' 
 const NUMBER = /'?([-−]?)([$€£¥]?)(\d{1,3}(?:[,\u00a0\u202f]\d{3})+(?!\d)|\d+)((?:\.\d+)*)/y;
 const DECADE = /^'\d0s\b/;
 const TIME = /^:([0-5]\d)(?::([0-5]\d))?(?![\d:])/;
-const HALF_OF_DAY = /^\s?([ap])\.?m\b/i;
+/** "am", "a.m." and "a m", which text-processor.js makes of "9am". */
+const HALF_OF_DAY = /^\s?([ap])\.?\s?m\b/i;
 const SCALE = /^(?:\s?(hundred|thousand|million|billion|trillion)|(k|m|bn))\b/i;
 
 function belowHundred(value) {
@@ -150,10 +151,13 @@ export function readNumber(text, offset) {
         end += half[0].length;
     }
     // "1914-1918" and "50/50", but in "10-year" the hyphen has no sound.
-    const [joint] = /^(?:[-–/](?=\d)|-(?=[a-z]))/i.exec(text.slice(end)) || [];
+    const [joint] = /^(?:[-–/](?=[$€£¥]?\d)|-(?=[a-z]))/i.exec(text.slice(end)) || [];
     if (joint) {
-        if (/\d/.test(text[end + 1])) words.push(joint === '/' ? 'slash' : 'to');
+        if (!/[a-z]/i.test(text[end + 1])) words.push(joint === '/' ? 'slash' : 'to');
         end++;
     }
-    return { words, length: end - offset, plural: amount.plural === true };
+    // "2026's" and "1990's" sound like a plural.
+    const hasSuffix = /^'s\b/.test(text.slice(end));
+    if (hasSuffix) end += 2;
+    return { words, length: end - offset, plural: hasSuffix || amount.plural === true };
 }

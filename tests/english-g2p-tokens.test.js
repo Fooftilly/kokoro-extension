@@ -103,7 +103,7 @@ describe('ONNX English G2P punctuation and letters', () => {
         const numbers = parseEnglishLexicon([
             'he HH IY1', 'and AH0 N D', 'files F AY1 L Z', 'five F AY1 V', 'four F AO1 R',
             'left L EH1 F T', 'minus M AY1 N AH0 S', 'nineteen N AY1 N T IY1 N', 'ninety N AY1 N T IY0',
-            'three TH R IY1', 'x EH1 K S',
+            'three TH R IY1', 'x EH1 K S', 'q K Y UW1', 'e IY1',
         ].join('\n'));
         const say = (text) => phonemizeEnglish(text, numbers);
 
@@ -112,6 +112,9 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['1994, 1990s', 'nˈaɪntˈin nˈaɪnti fˈɔɹ, nˈaɪntˈin nˈaɪntiz'],
             ['MP3 & X-5 files', 'ˈɛm pˈi θɹˈi ənd ˈɛks fˈaɪv fˈaɪlz'],
             ['-5', 'mˈaɪnəs fˈaɪv'],
+            ['- He left', '— hˈi lˈɛft'],
+            ["1990's files", 'nˈaɪntˈin nˈaɪntiz fˈaɪlz'],
+            ['Q&A, Q&As, A&E', 'kjˈu ənd ˈeɪ, kjˈu ənd ˈeɪz, ˈeɪ ənd ˈi'],
             ['He left – 5 - 3 [4] • 5', 'hˈi lˈɛft— fˈaɪv— θɹˈi (fˈɔɹ), fˈaɪv'],
         ])('%s', (text, expected) => { expect(say(text)).toBe(expected); });
 
