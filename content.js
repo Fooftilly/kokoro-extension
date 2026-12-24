@@ -563,7 +563,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         container.style.transition = 'opacity 0.2s ease-in-out';
 
         const iframe = document.createElement('iframe');
-        iframe.src = browser.runtime.getURL('overlay.html');
+        iframe.src = browser.runtime.getURL('overlay.html') +
+            (request.sessionId ? `?returnedSession=${request.sessionId}` : '');
         iframe.style.border = 'none';
         iframe.allow = 'autoplay';
         iframe.tabIndex = '-1';
@@ -598,6 +599,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     function showOverlayPlayer(request) {
         const existingContainer = document.getElementById('kokoro-overlay-container');
         if (existingContainer) {
+            // A player that comes back from its window (#207) replaces no other one.
+            if (request.sessionId) return;
             postToOverlayIframe(existingContainer.querySelector('iframe'), 'RELOAD_DATA');
             return;
         }
@@ -621,6 +624,12 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         if (request.action === "PARSE_ARTICLE") {
             void respondToArticleRequest(() => parseArticle(document), sendResponse);
             return true;
+        }
+
+        if (request.action === "GET_PAGE") {
+            // The time tells this visit apart from another one at the same address.
+            sendResponse({ url: location.href, loadedAt: performance.timeOrigin });
+            return;
         }
 
         if (request.action === "SHOW_PLAYER") {

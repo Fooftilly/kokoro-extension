@@ -13,7 +13,7 @@ import {
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
 import { createActivePlayer } from './active-player.js';
-import { moveToWindow, takeWindowSession, windowSessionId } from './player-window.js';
+import { goToPage, movedSession, moveToPage, moveToWindow, windowSessionId } from './player-window.js';
 
 const statusEl = document.getElementById('status');
 const skipNoticeEl = document.getElementById('skipNotice');
@@ -30,7 +30,8 @@ const speedSelect = document.getElementById('speed');
 const retryBtn = document.getElementById('retry');
 const closeBtn = document.getElementById('close');
 const collapseBtn = document.getElementById('collapse');
-const moveToWindowBtn = document.getElementById('moveToWindow');
+const moveToWindowBtn = document.getElementById('moveToWindow'); // and back into the page
+const goToPageBtn = document.getElementById('goToPage');
 const dragHandle = document.getElementById('dragHandle');
 const spinnerEl = document.getElementById('loadingSpinner');
 const saveAudioBtn = document.getElementById('saveAudio');
@@ -69,8 +70,10 @@ let awaitingNextChapter = false; // the reader was asked for the next chapter
 let isLastChapter = false; // the reader answered that there is none
 /** Document data this player loaded first; Retry must not read another tab's. */
 let ownPlaybackData = null;
-/** Where the player in the page stopped, until this window has gone on from there (#207). */
-let windowSession = null;
+/** Where the player before this one stopped, until this one has gone on from there (#207). */
+let handedOver = null;
+/** Only in a window: the page that the reading came from, if it is known. */
+let sourcePage = null;
 let ignoreNextPause = false;
 let overlayCollapsed = false;
 let overlayDraggable = true;
@@ -313,11 +316,36 @@ if (windowSessionId()) {
 }
 
 moveToWindowBtn.addEventListener('click', () => {
-    void continueInWindow();
+    void moveElsewhere();
 });
 
-/** Fall silent here first, so that two players are never heard at once. */
-async function continueInWindow() {
+goToPageBtn.addEventListener('click', async () => {
+    goToPageBtn.disabled = true; // a second press must not open the page twice
+    const found = await goToPage(sourcePage).catch(() => null);
+    goToPageBtn.disabled = false;
+    if (found) sourcePage = found;
+    else statusEl.textContent = 'The page could not be opened.';
+});
+
+function showMoveButtons() {
+    const isInWindow = Boolean(windowSessionId());
+    goToPageBtn.hidden = !isInWindow || !sourcePage;
+    moveToWindowBtn.hidden = isInWindow ? !sourcePage : !onOriginWebpage();
+    if (!isInWindow) return;
+    moveToWindowBtn.title = 'Move the player back into the page';
+    moveToWindowBtn.setAttribute('aria-label', moveToWindowBtn.title);
+}
+
+const MOVE_FAILURES = {
+    gone: 'The page is not open any more. "Go to page" opens it again.',
+    busy: 'The page has another player. Close that one first.',
+};
+
+/**
+ * From the page to a window, or back. Fall silent here first, so that two players are
+ * never heard at once.
+ */
+async function moveElsewhere() {
     if (exportInFlight) {
         statusEl.textContent = 'Wait until the audio is saved, or cancel that first.';
         return;
@@ -334,23 +362,27 @@ async function continueInWindow() {
         readingSkippedText,
         isActive: activePlayer.isActive(),
     };
+    const isInWindow = Boolean(windowSessionId());
     moveToWindowBtn.disabled = true;
     navigationRequestId++; // a sentence that is still being generated must not start here
     pause();
-    let hasMoved = false;
+    let result;
     try {
-        hasMoved = await moveToWindow(session);
+        result = await (isInWindow ? moveToPage(session, sourcePage) : moveToWindow(session));
     } catch (error) {
-        console.warn('Cannot open the player window', error);
+        console.warn('Cannot move the player', error);
     }
     moveToWindowBtn.disabled = false;
     if (loadId !== initializationRequestId) return; // the page has started another reading here
-    if (hasMoved) {
-        postToHostPage('CLOSE_KOKORO_PLAYER');
+    if (result?.success) {
+        if (isInWindow) window.close();
+        else postToHostPage('CLOSE_KOKORO_PLAYER');
         return;
     }
     // Stay paused: starting again would at once replace this message.
-    statusEl.textContent = 'The window did not open. Press Play to go on here.';
+    const failure = MOVE_FAILURES[result?.reason] ||
+        (isInWindow ? 'The player could not move.' : 'The window did not open.');
+    statusEl.textContent = failure + ' Press Play to go on here.';
 }
 
 if (collapseBtn) {
@@ -1524,22 +1556,28 @@ async function initialize({ retry = false } = {}) {
     const waitsForData = urlParams.get('waitForData') === 'true';
     const sessionId = waitsForData ? boundReaderSessionId() : null;
     const snapshot = readerSnapshot;
+    const takeSession = retry ? null : movedSession();
     const stored = await readPendingPlaybackData({
-        preferencesOnly: Boolean(sessionId || retryData || windowSessionId()),
+        preferencesOnly: Boolean(sessionId || retryData || takeSession || windowSessionId()),
     });
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
     if (loadId !== initializationRequestId) return;
 
-    if (windowSessionId() && !retry) {
-        windowSession = await takeWindowSession(windowSessionId());
-        if (!windowSession) {
+    if (takeSession) {
+        const session = await takeSession();
+        if (loadId !== initializationRequestId) return;
+        if (!session) {
             statusEl.textContent = 'This reading has ended. Start it again from the page.';
+            // In a page, the window has kept the reading: it did not wait this long.
+            postToHostPage('CLOSE_KOKORO_PLAYER');
             return;
         }
-        readingSkippedText = windowSession.readingSkippedText;
+        handedOver = session;
+        sourcePage = session.source;
+        readingSkippedText = handedOver.readingSkippedText;
     }
-    const ownData = retryData || windowSession?.data || (sessionId ? snapshot : null);
+    const ownData = retryData || handedOver?.data || (sessionId ? snapshot : null);
     if (waitsForData && (sessionId
         ? ownData?.pendingReaderSessionId !== sessionId
         : !window.hasReceivedData)) {
@@ -1552,7 +1590,7 @@ async function initialize({ retry = false } = {}) {
     siteSettings = data.pendingSiteSettings || {};
     skipRules = normalizeSkipRules(data.skipRules);
     // The reader keeps this choice for the other chapters of a document.
-    if (!retry && !readerSnapshot && !windowSession) readingSkippedText = false;
+    if (!retry && !readerSnapshot && !handedOver) readingSkippedText = false;
 
     // Bind this player generation to the provider context loaded with the
     // document — later popup/tab pending* writes must not redirect synthesis.
@@ -1618,13 +1656,13 @@ async function initialize({ retry = false } = {}) {
         if (volumeSlider) volumeSlider.value = data.defaultVolume;
     }
 
-    if (windowSession) {
-        speedSelect.value = windowSession.speed;
-        audioEl.playbackRate = Number.parseFloat(windowSession.speed);
-        audioEl.volume = windowSession.volume;
-        if (volumeSlider) volumeSlider.value = windowSession.volume;
-        sleepTimer.set(...windowSession.sleep);
-        if (windowSession.isActive) void activePlayer.start(); // also while paused
+    if (handedOver) {
+        speedSelect.value = handedOver.speed;
+        audioEl.playbackRate = Number.parseFloat(handedOver.speed);
+        audioEl.volume = handedOver.volume;
+        if (volumeSlider) volumeSlider.value = handedOver.volume;
+        sleepTimer.set(...handedOver.sleep);
+        if (handedOver.isActive) void activePlayer.start(); // also while paused
     }
 
     if (volumeSlider) {
@@ -1653,10 +1691,10 @@ async function initialize({ retry = false } = {}) {
     renderText();
 
     postToHostPage('KOKORO_PLAYER_READY');
-    moveToWindowBtn.hidden = !onOriginWebpage() || Boolean(windowSessionId());
-    if (windowSession) {
-        const { index, position, isPlaying } = windowSession;
-        windowSession = null;
+    showMoveButtons();
+    if (handedOver) {
+        const { index, position, isPlaying } = handedOver;
+        handedOver = null;
         void navigate(index, isPlaying, position);
         return;
     }

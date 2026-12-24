@@ -380,13 +380,14 @@ async function ensureContentScript(tabId) {
 }
 
 /** Show the player in a tab, injecting the content script if it is missing. */
-async function showPlayerInTab(tabId, mode) {
+async function showPlayerInTab(tabId, mode, sessionId) {
+    const message = { action: "SHOW_PLAYER", mode, ...(sessionId && { sessionId }) };
     try {
-        await browser.tabs.sendMessage(tabId, { action: "SHOW_PLAYER", mode });
+        await browser.tabs.sendMessage(tabId, message);
     } catch (err) {
         console.log("Show player failed, trying to inject...", err);
         await ensureContentScript(tabId);
-        await browser.tabs.sendMessage(tabId, { action: "SHOW_PLAYER", mode });
+        await browser.tabs.sendMessage(tabId, message);
     }
 }
 
@@ -770,7 +771,8 @@ async function saveArticleOfActiveTab(state) {
     return tab ? saveArticle(tab, state) : { success: false, error: 'No page is open.' };
 }
 
-const WINDOW_TAKEOVER_TIMEOUT_MS = 10_000;
+const TAKEOVER_TIMEOUT_MS = 10_000;
+const PAGE_LOAD_TIMEOUT_MS = 15_000;
 
 /** The window of a private page has to be private too (Firefox). */
 function openPlayerWindow(id, isPrivate) {
@@ -818,23 +820,29 @@ function setActivePlayer({ tab, frameId }) {
 
 const PLAYER_ANSWER_TIMEOUT_MS = 1000;
 
+/** The answer of a tab, or undefined if none comes: a frozen tab does not answer. */
+async function answerInTime(answer) {
+    let timeout;
+    const result = await Promise.race([
+        answer,
+        new Promise((resolve) => { timeout = setTimeout(resolve, PLAYER_ANSWER_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timeout);
+    return result;
+}
+
 /** False if there is no active player that can do this now. */
 async function commandActivePlayer(command) {
     const player = await activePlayer();
     if (!player) return false;
     // A frozen tab gets the command when it is used again, which is too late to do it.
     const expiresAt = Date.now() + PLAYER_ANSWER_TIMEOUT_MS;
-    let timeout;
-    const answer = await Promise.race([
-        sendToPlayer(player, { action: 'PLAYER_COMMAND', command, expiresAt }),
-        new Promise((resolve) => { timeout = setTimeout(resolve, PLAYER_ANSWER_TIMEOUT_MS); }),
-    ]);
-    clearTimeout(timeout);
-    return answer === true;
+    return await answerInTime(
+        sendToPlayer(player, { action: 'PLAYER_COMMAND', command, expiresAt })) === true;
 }
 
-/** Resolves to true when the window has taken `key` out of storage, to false if it does not. */
-function windowTakes(key) {
+/** Resolves to true when the new player has taken `key` out of storage, to false if it does not. */
+function playerTakes(key) {
     return new Promise((resolve) => {
         const finish = (hasTaken) => {
             clearTimeout(timeout);
@@ -844,30 +852,163 @@ function windowTakes(key) {
         const listener = (changes, area) => {
             if (area === 'session' && changes[key] && !changes[key].newValue) finish(true);
         };
-        const timeout = setTimeout(() => finish(false), WINDOW_TAKEOVER_TIMEOUT_MS);
+        const timeout = setTimeout(() => finish(false), TAKEOVER_TIMEOUT_MS);
         browser.storage.onChanged.addListener(listener);
     });
 }
 
 /**
- * Hand a player's session to a window of its own (#207). It waits in memory-only
- * storage, and the player in the page keeps it if no window takes it.
+ * Hand a player's session over to another player (#207), which `open` starts. The session
+ * waits in memory-only storage, and the old player keeps it if nobody takes it.
  */
-async function movePlayerToWindow(session, sender) {
-    // Only the player itself may do this, not the script in a webpage.
-    if (!sender?.url?.startsWith(browser.runtime.getURL('overlay.html'))) return { success: false };
-    const id = crypto.randomUUID();
-    const key = `playerWindow:${id}`; // as in player-window.js
+async function handOver(key, session, open) {
     try {
         await browser.storage.session.set({ [key]: session });
-        const taken = windowTakes(key);
-        await openPlayerWindow(id, sender.tab?.incognito === true);
+        const taken = playerTakes(key);
+        await open();
         if (await taken) return { success: true };
     } catch (error) {
-        console.warn('Cannot open the player window', error);
+        console.warn('Cannot move the player', error);
     }
     await browser.storage.session?.remove(key).catch(() => {});
     return { success: false };
+}
+
+/** Only the player itself may move, not the script in a webpage. */
+function isPlayer(sender) {
+    return sender?.url?.startsWith(browser.runtime.getURL('overlay.html')) === true;
+}
+
+/**
+ * The page in a tab, as its content script reports it: without the "tabs" permission
+ * the browser does not tell. Null if the tab shows a page of the browser itself.
+ */
+function pageInTab(tabId) {
+    return answerInTime(
+        browser.tabs.sendMessage(tabId, { action: 'GET_PAGE' }, { frameId: 0 }).catch(() => null));
+}
+
+/** Hand a webpage player's session to a window of its own. */
+async function movePlayerToWindow(session, sender) {
+    if (!isPlayer(sender)) return { success: false };
+    const { id: tabId, windowId, incognito } = sender.tab;
+    const page = await pageInTab(tabId);
+    const source = page ? { ...page, tabId, windowId } : null;
+    const id = crypto.randomUUID();
+    return handOver(`playerWindow:${id}`, { ...session, source }, // key as in player-window.js
+        () => openPlayerWindow(id, incognito === true));
+}
+
+const REPLACED_TABS_KEY = 'replacedTabs';
+let replacedTabsChange = Promise.resolve();
+
+// Chrome can give a tab another id when it unloads it to save memory.
+browser.tabs.onReplaced?.addListener((newId, oldId) => {
+    replacedTabsChange = replacedTabsChange.then(async () => {
+        const replaced = await replacedTabs();
+        await browser.storage.session.set({ [REPLACED_TABS_KEY]: { ...replaced, [oldId]: newId } });
+    }).catch((error) => console.warn('Cannot follow a tab', error));
+});
+
+async function replacedTabs() {
+    const stored = await browser.storage.session?.get(REPLACED_TABS_KEY);
+    return stored?.[REPLACED_TABS_KEY] || {};
+}
+
+/** The id that a tab has now. */
+async function currentTabId(tabId) {
+    await replacedTabsChange;
+    const replaced = await replacedTabs();
+    let id = tabId;
+    while (replaced[id]) id = replaced[id];
+    return id;
+}
+
+const withoutHash = (url) => url.split('#')[0];
+
+/** The tab that still shows the page a reading came from, or null. */
+async function sourceTab(source) {
+    const tab = await browser.tabs.get(await currentTabId(source.tabId)).catch(() => null);
+    if (!tab || tab.discarded) return tab;
+    const page = await pageInTab(tab.id);
+    if (page === undefined) return tab; // frozen, so nobody has gone to another page there
+    // Without an answer it can only be the page that goToSourcePage opened and that still loads.
+    if (!page) return !source.loadedAt && tab.status === 'loading' ? tab : null;
+    const isSame = page.loadedAt === source.loadedAt || // its address can change as it scrolls
+        withoutHash(page.url) === withoutHash(source.url);
+    return isSame ? tab : null;
+}
+
+async function showTab({ id, windowId }) {
+    await browser.tabs.update(id, { active: true });
+    await browser.windows?.update(windowId, { focused: true });
+}
+
+/** Wait until a page that loads, or that loads again now that its tab is shown, can take a player. */
+async function untilPageAnswers(tabId) {
+    const end = Date.now() + PAGE_LOAD_TIMEOUT_MS;
+    while (!await pageInTab(tabId) && Date.now() < end) {
+        await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
+}
+
+/** Open an address in a normal window, and that of a private page in a private one. */
+async function openPage(url, windowId, isPrivate) {
+    if (!browser.windows?.getAll) {
+        if (isPrivate) throw new Error('No private window available');
+        return browser.tabs.create({ url });
+    }
+    const windows = (await browser.windows.getAll({ windowTypes: ['normal'] }))
+        .filter(({ incognito }) => incognito === isPrivate);
+    const target = windows.find(({ id }) => id === windowId) || windows[0];
+    if (target) return browser.tabs.create({ url, windowId: target.id });
+    const created = await browser.windows.create({ url, ...(isPrivate && { incognito: true }) });
+    return created.tabs[0];
+}
+
+/**
+ * Show the page that the reading in a player window came from. Opens its address again
+ * only if no tab shows it any more. Resolves to where the page is now, or to null.
+ */
+async function goToSourcePage(source, sender) {
+    if (!isPlayer(sender)) return null;
+    try {
+        const open = await sourceTab(source);
+        const tab = open || await openPage(source.url, source.windowId, sender.tab.incognito === true);
+        await showTab(tab);
+        const place = { tabId: tab.id, windowId: tab.windowId };
+        return open ? { ...source, ...place } : { url: source.url, ...place };
+    } catch (error) {
+        console.warn('Cannot show the page', error);
+        return null;
+    }
+}
+
+/** Hand the session of a player window back to the page that it came from. */
+async function movePlayerToPage({ session, source }, sender) {
+    if (!isPlayer(sender)) return { success: false };
+    const tab = await sourceTab(source);
+    if (!tab) return { success: false, reason: 'gone' };
+    if (await answerInTime(hasPlayer(tab))) return { success: false, reason: 'busy' };
+    const sessionId = crypto.randomUUID();
+    await showTab(tab); // first, because a hidden page may not start to play
+    if (tab.discarded || tab.status === 'loading') await untilPageAnswers(tab.id);
+    const result = await handOver(returnedSessionKey(tab.id, sessionId), session,
+        () => showPlayerInTab(tab.id, 'popup', sessionId));
+    // The window says what went wrong, so it has to be seen.
+    if (!result.success) await showTab(sender.tab).catch(() => {});
+    return result;
+}
+
+const returnedSessionKey = (tabId, sessionId) => `playerInPage:${tabId}:${sessionId}`;
+
+/** In Firefox a player in a webpage cannot read session storage itself. */
+async function takeReturnedSession(id, sender) {
+    if (!isPlayer(sender)) return null;
+    const key = returnedSessionKey(sender.tab.id, id);
+    const { [key]: session } = await browser.storage.session.get(key);
+    await browser.storage.session.remove(key);
+    return session || null;
 }
 
 /** What each message does. Its answer goes back to the sender. */
@@ -892,6 +1033,9 @@ const MESSAGE_HANDLERS = {
         saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved')),
     PLAYER_STARTED: (request, sender) => (sender?.tab ? setActivePlayer(sender) : undefined),
     MOVE_PLAYER_TO_WINDOW: (request, sender) => movePlayerToWindow(request.session, sender),
+    MOVE_PLAYER_TO_PAGE: (request, sender) => movePlayerToPage(request, sender),
+    TAKE_RETURNED_SESSION: (request, sender) => takeReturnedSession(request.id, sender),
+    GO_TO_SOURCE_PAGE: (request, sender) => goToSourcePage(request.source, sender),
     GET_TTS_BACKEND_CAPABILITIES: (request) => ttsBackendCapabilitiesResponse(request),
     CANCEL_FETCH_TTS_AUDIO: (request) => cancelTtsFetch(request.requestId),
     FETCH_TTS_AUDIO: (request) => fetchTtsAudio(request),

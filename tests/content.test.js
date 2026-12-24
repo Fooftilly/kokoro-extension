@@ -721,4 +721,29 @@ describe('content.js parseArticle', () => {
             extensionOrigin
         );
     });
+
+    test('says which page this is, and opens a player for a session that comes back (#207)', async () => {
+        jest.isolateModules(() => {
+            delete window.kokoroContentInjected; // clearAllMocks dropped the first listener
+            require('../content.js');
+        });
+        const hear = browser.runtime.onMessage.addListener.mock.calls.at(-1)[0];
+        const answer = jest.fn();
+        hear({ action: 'GET_PAGE' }, {}, answer);
+        expect(answer).toHaveBeenCalledWith(
+            { url: window.location.href, loadedAt: performance.timeOrigin });
+        const show = async (sessionId) => {
+            hear({ action: 'SHOW_PLAYER', mode: 'popup', sessionId }, {}, jest.fn());
+            await new Promise(resolve => setTimeout(resolve));
+            return document.querySelector('#kokoro-overlay-container iframe');
+        };
+        const player = await show('abc');
+        expect(player.src).toBe('chrome-extension://kokoro-test/overlay.html?returnedSession=abc');
+        const post = jest.spyOn(player.contentWindow, 'postMessage').mockImplementation(() => {});
+        expect(await show('def')).toBe(player); // it replaces no other player
+        expect(post).not.toHaveBeenCalledWith('RELOAD_DATA', expect.anything());
+        await show();
+        expect(post).toHaveBeenCalledWith('RELOAD_DATA', expect.anything());
+        player.parentElement.remove();
+    });
 });

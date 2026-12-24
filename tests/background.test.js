@@ -28,6 +28,7 @@ global.browser = {
         }
     },
     tabs: {
+        onReplaced: { addListener: jest.fn() },
         sendMessage: jest.fn(),
         query: jest.fn(),
         executeScript: jest.fn()
@@ -335,8 +336,10 @@ describe('background.js logic', () => {
     describe('moving a player to a window of its own (#207)', () => {
         const sender = { url: 'moz-extension://uuid/overlay.html', tab: { id: 3 } };
         const request = { action: 'MOVE_PLAYER_TO_WINDOW', session: { index: 4 } };
-        const send = (from = sender) =>
-            browser.runtime.onMessage.addListener.mock.calls[0][0](request, from);
+        const send = (from = sender, message = request) =>
+            browser.runtime.onMessage.addListener.mock.calls[0][0](message, from);
+        const never = new Promise(() => {});
+        let page; // what the content script of the source tab answers
         const opened = () => new URL((browser.windows || browser.tabs).create.mock.calls[0][0].url)
             .searchParams.get('windowSession');
         let stored;
@@ -347,7 +350,14 @@ describe('background.js logic', () => {
             jest.spyOn(console, 'warn').mockImplementation(() => {});
             stored = {};
             listeners = new Set();
+            page = async () => ({ url: 'https://news.example/a#top', loadedAt: 11 });
+            browser.tabs.sendMessage.mockImplementation((_, { action }) => {
+                if (action === 'GET_PAGE') return page();
+                if (action === 'CHECK_PLAYER_ACTIVE') return Promise.resolve({ active: false });
+                return Promise.resolve();
+            });
             browser.storage.session = {
+                get: jest.fn(async key => (stored[key] ? { [key]: stored[key] } : {})),
                 set: jest.fn(async (items) => { Object.assign(stored, items); }),
                 remove: jest.fn(async (key) => {
                     delete stored[key];
@@ -375,7 +385,8 @@ describe('background.js logic', () => {
             const answer = send();
             await jest.advanceTimersByTimeAsync(0);
             const key = 'playerWindow:' + opened();
-            expect(stored).toEqual({ [key]: { index: 4 } });
+            expect(stored).toEqual({ [key]: { index: 4, source: {
+                url: 'https://news.example/a#top', loadedAt: 11, tabId: 3 } } });
             await browser.storage.session.remove(key);
             await expect(answer).resolves.toEqual({ success: true });
             expect(listeners.size).toBe(0);
@@ -387,6 +398,16 @@ describe('background.js logic', () => {
             await expect(answer).resolves.toEqual({ success: false });
             expect(stored).toEqual({});
             expect(listeners.size).toBe(0);
+        });
+
+        test('a page that does not say what it is does not keep the player', async () => {
+            page = () => Promise.reject(new Error('no receiver'));
+            const answer = send();
+            await jest.advanceTimersByTimeAsync(0);
+            const key = 'playerWindow:' + opened();
+            expect(stored[key].source).toBeNull();
+            await browser.storage.session.remove(key);
+            await expect(answer).resolves.toEqual({ success: true });
         });
 
         test('fails and forgets the session when the window cannot open', async () => {
@@ -416,6 +437,193 @@ describe('background.js logic', () => {
             await expect(send({ url: 'https://example.com/', tab: { id: 3 } }))
                 .resolves.toEqual({ success: false });
             expect(stored).toEqual({});
+        });
+
+        describe('and back to its page', () => {
+            const source = { url: 'https://news.example/a', loadedAt: 11, tabId: 3, windowId: 1 };
+            const player = { url: sender.url + '?windowSession=x',
+                tab: { id: 8, windowId: 2, incognito: false } };
+            const goToPage = (from = player) => send(from, { action: 'GO_TO_SOURCE_PAGE', source });
+            const moveBack = (from = player) =>
+                send(from, { action: 'MOVE_PLAYER_TO_PAGE', session: { index: 4 }, source });
+            const returned = () => browser.tabs.sendMessage.mock.calls
+                .find(([, { action }]) => action === 'SHOW_PLAYER')?.[1].sessionId;
+            let tab;
+
+            beforeEach(() => {
+                tab = { id: 3, windowId: 1 };
+                browser.tabs.get = jest.fn(async () => {
+                    if (!tab) throw new Error('No tab with id 3');
+                    return tab;
+                });
+                browser.tabs.update = jest.fn(async () => ({}));
+                browser.tabs.create.mockResolvedValue({ id: 5, windowId: 1 });
+                browser.windows.update = jest.fn(async () => ({}));
+                browser.windows.getAll = jest.fn(async () => [
+                    { id: 6, incognito: true }, { id: 4, incognito: false }, { id: 1, incognito: false }]);
+                browser.windows.create.mockResolvedValue({ tabs: [{ id: 9, windowId: 7 }] });
+            });
+
+            afterEach(() => {
+                delete browser.tabs.get;
+                delete browser.tabs.update;
+            });
+
+            test.each([
+                ['is still there', async () => ({ url: source.url + '#part', loadedAt: 11 })],
+                ['was loaded again', async () => ({ url: source.url, loadedAt: 12 })],
+                ['has changed its address', async () => ({ url: source.url + '/2', loadedAt: 11 })],
+                ['is frozen', () => never],
+            ])('Go to page shows the tab if the page %s', async (_, answer) => {
+                page = answer;
+                const found = goToPage();
+                await jest.advanceTimersByTimeAsync(1000);
+                await expect(found).resolves.toEqual(source);
+                expect(browser.tabs.update).toHaveBeenCalledWith(3, { active: true });
+                expect(browser.windows.update).toHaveBeenCalledWith(1, { focused: true });
+                expect(browser.tabs.create).not.toHaveBeenCalled();
+            });
+
+            describe('in a tab that the browser has unloaded', () => {
+                const replace = (newId, oldId) =>
+                    browser.tabs.onReplaced.addListener.mock.calls[0][0](newId, oldId);
+
+                beforeEach(() => {
+                    tab.discarded = true;
+                    page = () => Promise.reject(new Error('no receiver'));
+                });
+
+                test('Go to page shows it', async () => {
+                    await expect(goToPage()).resolves.toEqual(source);
+                });
+
+                test('Go to page finds it when it has another id now', async () => {
+                    replace(30, 3);
+                    replace(31, 30);
+                    browser.tabs.get.mockImplementation(async (id) => {
+                        if (id !== 31) throw new Error('No tab with id ' + id);
+                        return { ...tab, id };
+                    });
+                    await expect(goToPage()).resolves.toEqual({ ...source, tabId: 31 });
+                    expect(browser.tabs.update).toHaveBeenCalledWith(31, { active: true });
+                    expect(browser.tabs.create).not.toHaveBeenCalled();
+                });
+
+                test('the player waits until the page is loaded again', async () => {
+                    const answer = moveBack();
+                    await jest.advanceTimersByTimeAsync(3000);
+                    expect(browser.tabs.update).toHaveBeenCalledWith(3, { active: true });
+                    expect(returned()).toBeUndefined();
+                    page = async () => ({ url: source.url, loadedAt: 12 });
+                    await jest.advanceTimersByTimeAsync(200);
+                    await send(sender, { action: 'TAKE_RETURNED_SESSION', id: returned() });
+                    await expect(answer).resolves.toEqual({ success: true });
+                });
+            });
+
+            test.each([
+                ['is closed', () => { tab = null; }],
+                ['shows another page', () => {
+                    page = async () => ({ url: 'https://other.example/', loadedAt: 12 });
+                }],
+                ['shows a page of the browser', () => {
+                    page = () => Promise.reject(new Error('no receiver'));
+                }],
+            ])('Go to page opens the address again if the tab %s', async (_, change) => {
+                change();
+                await expect(goToPage()).resolves.toEqual({ url: source.url, tabId: 5, windowId: 1 });
+                expect(browser.tabs.create).toHaveBeenCalledWith({ url: source.url, windowId: 1 });
+                expect(browser.tabs.update).toHaveBeenCalledWith(5, { active: true });
+            });
+
+            describe('after Go to page has opened the address again', () => {
+                const reopened = { url: source.url, tabId: 5, windowId: 1 };
+                const goAgain = () => send(player, { action: 'GO_TO_SOURCE_PAGE', source: reopened });
+                const moveAgain = () => send(player,
+                    { action: 'MOVE_PLAYER_TO_PAGE', session: { index: 4 }, source: reopened });
+
+                beforeEach(() => {
+                    tab = { id: 5, windowId: 1, status: 'complete' };
+                    page = () => Promise.reject(new Error('no receiver'));
+                });
+
+                test('a page of the browser is not taken for the page', async () => {
+                    await goAgain();
+                    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+                    await expect(moveAgain()).resolves.toEqual({ success: false, reason: 'gone' });
+                });
+
+                test('a page that still loads is not opened twice', async () => {
+                    tab.status = 'loading';
+                    await expect(goAgain()).resolves.toEqual(reopened);
+                    expect(browser.tabs.create).not.toHaveBeenCalled();
+                });
+
+                test('the player waits until the page has loaded', async () => {
+                    tab.status = 'loading';
+                    const answer = moveAgain();
+                    await jest.advanceTimersByTimeAsync(3000);
+                    expect(returned()).toBeUndefined();
+                    page = async () => ({ url: source.url, loadedAt: 12 });
+                    await jest.advanceTimersByTimeAsync(200);
+                    await send({ ...sender, tab: { id: 5 } },
+                        { action: 'TAKE_RETURNED_SESSION', id: returned() });
+                    await expect(answer).resolves.toEqual({ success: true });
+                });
+            });
+
+            test('a private page opens only in a private window', async () => {
+                tab = null;
+                const privately = { ...player, tab: { ...player.tab, incognito: true } };
+                await goToPage(privately);
+                expect(browser.tabs.create).toHaveBeenCalledWith({ url: source.url, windowId: 6 });
+                browser.windows.getAll.mockResolvedValue([{ id: 1, incognito: false }]);
+                await expect(goToPage(privately)).resolves.toMatchObject({ tabId: 9, windowId: 7 });
+                expect(browser.windows.create)
+                    .toHaveBeenCalledWith({ url: source.url, incognito: true });
+                delete browser.windows; // Firefox on Android
+                await expect(goToPage(privately)).resolves.toBeNull();
+                expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+            });
+
+            test('the player in the page gets the session once, in the right tab', async () => {
+                const answer = moveBack();
+                await jest.advanceTimersByTimeAsync(0);
+                expect(browser.tabs.update).toHaveBeenCalledWith(3, { active: true });
+                const take = { action: 'TAKE_RETURNED_SESSION', id: returned() };
+                await expect(send({ url: 'https://news.example/a', tab: { id: 3 } }, take))
+                    .resolves.toBeNull();
+                await expect(send({ ...sender, tab: { id: 4 } }, take)).resolves.toBeNull();
+                await expect(send(sender, take)).resolves.toEqual({ index: 4 });
+                await expect(answer).resolves.toEqual({ success: true });
+                await expect(send(sender, take)).resolves.toBeNull();
+                expect(stored).toEqual({});
+            });
+
+            test('the window keeps the player when the page is gone or has another one', async () => {
+                browser.tabs.sendMessage.mockImplementation((_, { action }) => (
+                    action === 'GET_PAGE' ? page() : Promise.resolve({ active: true })));
+                await expect(moveBack()).resolves.toEqual({ success: false, reason: 'busy' });
+                tab = null;
+                await expect(moveBack()).resolves.toEqual({ success: false, reason: 'gone' });
+                expect(browser.tabs.update).not.toHaveBeenCalled();
+                expect(stored).toEqual({});
+            });
+
+            test('the window comes to the front again when the page does not take over', async () => {
+                const answer = moveBack();
+                await jest.advanceTimersByTimeAsync(10_000);
+                await expect(answer).resolves.toEqual({ success: false });
+                expect(browser.windows.update).toHaveBeenLastCalledWith(2, { focused: true });
+                expect(stored).toEqual({});
+            });
+
+            test('refuses the script in a webpage', async () => {
+                const script = { url: 'https://example.com/', tab: { id: 3 } };
+                await expect(goToPage(script)).resolves.toBeNull();
+                await expect(moveBack(script)).resolves.toEqual({ success: false });
+                expect(browser.tabs.get).not.toHaveBeenCalled();
+            });
         });
     });
 
