@@ -75,6 +75,7 @@ async function prepare({ variant, voice }) {
     }
     for (const manifest of manifests) await store.install(manifest);
     const provider = new OnnxKokoroProvider({
+        inWorker: false, // the memory of a worker cannot be read from here
         browserApi: window.browser || window.chrome, variant, voiceAssetPath: voice,
     });
     window.measurement = { memories, provider, encodePcm16Wav };
