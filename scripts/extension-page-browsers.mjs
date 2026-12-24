@@ -79,7 +79,7 @@ async function startFirefoxSession() {
             },
         },
     } } });
-    return `/session/${sessionId}`;
+    return `/session/${encodeURIComponent(sessionId)}`;
 }
 
 export async function startFirefox() {
