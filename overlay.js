@@ -465,6 +465,13 @@ function requestBrowserDownloadCancel(downloadId) {
     }
 }
 
+/** Without a folder, the browser asks where to save the file. */
+function downloadRequest(filename, folder) {
+    return folder
+        ? { filename: folder + '/' + filename, saveAs: false }
+        : { filename, saveAs: true };
+}
+
 // Keep the download Blob URL leased until the browser reports a terminal
 // download state. downloads.download() resolves when the download starts, not
 // when the browser finishes reading the blob URL.
@@ -483,9 +490,7 @@ async function downloadPinnedSentence(url, filename, release, {
     signal = null,
     folder = '',
 } = {}) {
-    const request = folder
-        ? { url, filename: folder + '/' + filename, saveAs: false }
-        : { url, filename, saveAs: true };
+    const request = { url, ...downloadRequest(filename, folder) };
     const events = browser.downloads.onChanged;
     if (!events?.addListener || !events?.removeListener) {
         // Older/mocked browser API: release at the only available completion
@@ -569,6 +574,29 @@ async function downloadPinnedSentence(url, filename, release, {
             reject(error);
         });
     });
+}
+
+/**
+ * Firefox gives a player in a webpage no downloads API, so background.js saves
+ * the file for it. Same contract as downloadPinnedSentence with awaitTerminal.
+ */
+async function saveThroughBackground(blob, request, release, signal) {
+    const id = crypto.randomUUID();
+    const send = message => browser.runtime.sendMessage({ ...message, id });
+    const cancel = () => void send({ action: 'CANCEL_SAVE_FILE' }).catch(() => {});
+    const saved = send({ action: 'SAVE_FILE', blob, ...request })
+        .then((result) => {
+            if (result?.state !== 'complete') {
+                throw new Error(result?.error || 'Download interrupted');
+            }
+        })
+        .finally(release);
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+        await awaitAbortable(saved, signal);
+    } finally {
+        signal?.removeEventListener('abort', cancel);
+    }
 }
 
 function exportSourceKind() {
@@ -716,11 +744,16 @@ async function downloadExportBlob(blob, filename, release, { signal = null, fold
         // or start the next part. Export AbortSignal unblocks immediately while
         // the download Blob URL stays leased until the browser's terminal
         // onChanged (bounded by MAX_OUTSTANDING_DOWNLOADS).
-        await downloadPinnedSentence(url, filename, releaseDownloadUrl, {
-            awaitTerminal: true,
-            signal,
-            folder,
-        });
+        if (browser.downloads) {
+            await downloadPinnedSentence(url, filename, releaseDownloadUrl, {
+                awaitTerminal: true,
+                signal,
+                folder,
+            });
+        } else {
+            await saveThroughBackground(blob, downloadRequest(filename, folder),
+                releaseDownloadUrl, signal);
+        }
     } catch (error) {
         // Abort: downloadPinnedSentence retains the Blob URL until terminal.
         if (error?.name !== 'AbortError') releaseDownloadUrl();

@@ -380,6 +380,11 @@ describe('audio-export scopes and bounds (#197)', () => {
             'My Article_ _Hello__World_',
         );
         expect(safeExportBasename('')).toBe('kokoro');
+        expect(safeExportBasename('Моја књига: море')).toBe('Моја књига_ море');
+        expect(safeExportBasename('C\u030carobna šuma')).toBe('Čarobna šuma');
+        const long = safeExportBasename('𠀀'.repeat(90));
+        expect(new Blob([long]).size).toBe(200);
+        expect(long.isWellFormed?.() ?? true).toBe(true);
         expect(safeExportBasename('a'.repeat(200)).length).toBeLessThanOrEqual(90);
     });
 

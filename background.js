@@ -1039,6 +1039,10 @@ const MESSAGE_HANDLERS = {
     GET_TTS_BACKEND_CAPABILITIES: (request) => ttsBackendCapabilitiesResponse(request),
     CANCEL_FETCH_TTS_AUDIO: (request) => cancelTtsFetch(request.requestId),
     FETCH_TTS_AUDIO: (request) => fetchTtsAudio(request),
+    SAVE_FILE: (request, sender) => saveFileForPlayer(request, sender),
+    CANCEL_SAVE_FILE: (request, sender) => {
+        if (isPlayer(sender)) savesForPlayers.get(request.id)?.();
+    },
 };
 
 browser.runtime.onMessage.addListener(async (request, sender) => (
@@ -1163,6 +1167,49 @@ async function downloadFastApiMp3(blob, filename) {
     } catch (error) {
         finish();
         throw error;
+    }
+}
+
+/** Files being saved for players in webpages, and how to stop each of them. */
+const savesForPlayers = new Map();
+
+/**
+ * Save a file for a player in a Firefox webpage, which has no downloads API.
+ * The answer comes when the download has ended.
+ */
+async function saveFileForPlayer({ id, blob, filename, saveAs }, sender) {
+    if (!isPlayer(sender) || !(blob instanceof Blob)) return undefined;
+    const url = URL.createObjectURL(blob);
+    const endStates = new Map();
+    let downloadId = null;
+    let cancelled = false;
+    let end;
+    const ended = new Promise((resolve) => { end = resolve; });
+    const onChanged = ({ id: changedId, state }) => {
+        if (!['complete', 'interrupted'].includes(state?.current)) return;
+        endStates.set(changedId, state.current); // can come before the id does
+        if (changedId === downloadId) end();
+    };
+    const stop = () => browser.downloads.cancel(downloadId).catch(() => {});
+    savesForPlayers.set(id, () => {
+        cancelled = true;
+        if (downloadId !== null) void stop();
+    });
+    browser.downloads.onChanged.addListener(onChanged);
+    try {
+        downloadId = await browser.downloads.download({
+            url, filename, saveAs: saveAs === true,
+            ...(sender.tab.incognito ? { incognito: true } : {}),
+        });
+        if (cancelled) void stop(); // while the Save As window was open
+        if (!endStates.has(downloadId)) await ended;
+        return { state: endStates.get(downloadId) };
+    } catch (error) {
+        return { state: 'interrupted', error: String(error?.message || error) };
+    } finally {
+        browser.downloads.onChanged.removeListener(onChanged);
+        URL.revokeObjectURL(url);
+        savesForPlayers.delete(id);
     }
 }
 

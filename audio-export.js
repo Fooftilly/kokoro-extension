@@ -430,10 +430,20 @@ export function assertExportBounds({ indices, sentences }) {
     }
 }
 
+/** Linux allows 255 bytes for a name; the rest is for the scope and the part numbers. */
+const MAX_BASENAME_BYTES = 200;
+
+/** Cuts between whole characters, so that no surrogate pair is cut in half. */
+function shortName(name, maxCharacters) {
+    const characters = Array.from(name).slice(0, maxCharacters);
+    while (new Blob(characters).size > MAX_BASENAME_BYTES) characters.pop();
+    return characters.join('').trim();
+}
+
+/** Keeps letters and digits of any script; other characters become "_". */
 export function safeExportBasename(title) {
-    const raw = typeof title === 'string' ? title : '';
-    const cleaned = raw.replace(/[^a-zA-Z0-9 _-]/g, '_').trim().slice(0, 90);
-    return cleaned || 'kokoro';
+    const raw = typeof title === 'string' ? title.normalize('NFC') : '';
+    return shortName(raw.replace(/[^\p{L}\p{M}\p{N} _-]/gu, '_').trim(), 90) || 'kokoro';
 }
 
 /**
@@ -482,7 +492,7 @@ export function buildExportFolderName({ title, scope, now = new Date() }) {
     const date = [now.getFullYear(), two(now.getMonth() + 1), two(now.getDate())];
     const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two);
     // The files repeat the title: a long one twice is too long a path on Windows.
-    const base = safeExportBasename(title).slice(0, 40).trim();
+    const base = shortName(safeExportBasename(title), 40);
     return `${base}-${scope}-${date.join('-')}-${time.join('')}`;
 }
 
