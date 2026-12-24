@@ -920,8 +920,10 @@ const ONNX_NOTHING_TO_READ =
 /** ONNX is English-only: one sentence in another script would stop it. */
 function processContentForBackend(blocks, segmenter, settingsSnapshot, chapterPlan = {}) {
     return resolveExportBackend(settingsSnapshot) === 'onnx'
-        ? processContent(blocks, segmenter,
-            { latinOnly: true, keepWordHyphens: true, skipRules: activeSkipRules(), ...chapterPlan })
+        ? processContent(blocks, segmenter, {
+            latinOnly: true, keepWordHyphens: true, keepAccents: true,
+            skipRules: activeSkipRules(), ...chapterPlan,
+        })
         : processContent(blocks, segmenter, { skipRules: activeSkipRules(), ...chapterPlan });
 }
 

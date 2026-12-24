@@ -1333,7 +1333,8 @@ function registerModel(entry) {
         }
         if (entry.provider === 'onnx') {
             await browser.storage.sync.set({ ttsBackend: 'onnx' });
-            setMessage(ui.status, 'ONNX q8 selected for dictionary-supported English reading. Unknown words fail without server fallback.');
+            setMessage(ui.status, 'ONNX q8 selected for dictionary-supported English reading. ' +
+                'Unknown words are spelled letter by letter. There is no server fallback.');
         } else {
             await browser.storage.sync.set({ ttsBackend: 'mediapipe', mediaPipeVariant: entry.variant });
             setMessage(ui.status, 'MediaPipe selected for future article and EPUB TTS.');

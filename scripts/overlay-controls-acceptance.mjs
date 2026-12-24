@@ -9,7 +9,7 @@ export function overlaySeedForBackend(backend, { includeUnsupported = false } = 
     if (!ALLOWED_OVERLAY_BACKENDS.includes(backend)) {
         throw new Error('Unsupported overlay acceptance backend: ' + backend);
     }
-    const third = includeUnsupported ? 'zzzzqwertyword.' : 'Hello again.';
+    const third = includeUnsupported ? 'Hello 😀.' : 'Hello again.';
     return {
         pendingTtsBackend: backend,
         pendingApiUrl: null,

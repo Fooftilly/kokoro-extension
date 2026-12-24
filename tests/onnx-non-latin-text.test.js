@@ -13,6 +13,7 @@ import { encodePcm16Wav } from '../pcm-wav.js';
 
 const DICTIONARY = new Map(Object.entries({
     hello: 'HH AH0 L OW1', there: 'DH EH1 R', goodbye: 'G UH2 D B AY1', now: 'N AW1',
+    facade: 'F AH0 S AA1 D', nino: 'N IY1 N Y OW0',
 }));
 const MIXED = 'Hello there. Это русское предложение. Goodbye now.';
 const RUSSIAN = 'Это русское предложение. И это тоже.';
@@ -181,6 +182,15 @@ describe('text ONNX cannot read', () => {
         await save('chapter');
         expect(status()).toBe('Download started');
         expect(spoken.join(' ')).toBe(split);
+    });
+
+    test('words with accents reach the voice as they are written, so that it finds them (#213)', async () => {
+        const accents = 'Hello façade. Goodbye Niño.';
+        await open('onnx', accents);
+        expect(loaded()).toBe(accents);
+        await save('chapter');
+        expect(status()).toBe('Download started');
+        expect(spoken.join(' ')).toBe(accents);
     });
 
     test('whole-document export succeeds and reports what it skipped', async () => {

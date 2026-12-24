@@ -386,8 +386,8 @@
      */
     function backendSupportNote(backend) {
         if (backend === 'onnx') {
-            return 'ONNX: replacements must be words the optional CMUdict download can pronounce. ' +
-                'Unsupported or OOV text fails closed — there is no silent FastAPI fallback.';
+            return 'ONNX: use words that the optional CMUdict download can pronounce. Other words are ' +
+                'spelled letter by letter. Unsupported text fails closed — there is no silent FastAPI fallback.';
         }
         if (backend === 'mediapipe') {
             return 'MediaPipe: free-text replacements are spoken on-device. ' +

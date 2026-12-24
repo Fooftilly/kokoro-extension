@@ -131,21 +131,53 @@ function expandShortScales(text) {
 }
 
 /**
+ * Phonetic expansion for multilingual Latin text: writes special characters
+ * closer to their native sounds, for a voice that guesses from the letters.
+ */
+function expandAccents(text) {
+    return text
+        // Slavic & Turkish (Common 'sh' and 'ch' sounds)
+        .replace(/ş|š/g, 'sh').replace(/Ş|Š/g, 'Sh')
+        .replace(/ć/g, 'tsh').replace(/Ć/g, 'Tsh')
+        .replace(/č/g, 'ch').replace(/Č/g, 'Ch')
+        .replace(/đ/g, 'dj').replace(/Đ/g, 'Dj')
+        .replace(/ž/g, 'zh').replace(/Ž/g, 'Zh')
+        // Case-specific ç: Turkish/Albanian (ch) vs French/Portuguese (s)
+        // We default to 'ch' as it is often a distinct phonetic marker, but 's' is also common.
+        // Given the goal of "better than flat", 'ch' is a stronger shift.
+        .replace(/ç/g, 'ch').replace(/Ç/g, 'Ch')
+        // Spanish & Portuguese
+        .replace(/ñ/g, 'ny').replace(/Ñ/g, 'Ny')
+        // German
+        .replace(/ä/g, 'ae').replace(/Ä/g, 'Ae')
+        .replace(/ö/g, 'oe').replace(/Ö/g, 'Oe')
+        .replace(/ü/g, 'ue').replace(/Ü/g, 'Ue')
+        .replace(/ß/g, 'ss')
+        // Turkish Soft G
+        .replace(/ğ/g, 'h').replace(/Ğ/g, 'H')
+        // Nordic
+        .replace(/ø/g, 'oe').replace(/Ø/g, 'Oe')
+        .replace(/å/g, 'aa').replace(/Å/g, 'Aa')
+        .replace(/æ/g, 'ae').replace(/Æ/g, 'Ae');
+}
+
+/**
  * @param {object[]} blocks
  * @param {{ segment: Function }} segmenter
- * @param {{ latinOnly?: boolean, keepWordHyphens?: boolean, skipRules?: object,
- *   skipPlan?: object, skipOffset?: number }} [options]
+ * @param {{ latinOnly?: boolean, keepWordHyphens?: boolean, keepAccents?: boolean,
+ *   skipRules?: object, skipPlan?: object, skipOffset?: number }} [options]
  *   latinOnly: leave out sentences without Latin letters or digits, for a
  *   backend that cannot speak them. keepWordHyphens: for a voice that reads
  *   "well-known" and "com-piler" itself; otherwise a space takes the place of
- *   the hyphen. skipRules: what to show but not read (#203).
+ *   the hyphen. keepAccents: for a voice that looks words up; otherwise "ñ"
+ *   becomes "ny". skipRules: what to show but not read (#203).
  *   skipPlan, skipOffset: findSkippedBlocks() of the chapter that these blocks
  *   are a part of, and their place in it
  * @returns {{ sentences: object[], renderData: object[], skippedCount: number,
  *   skippedByRule: Object<string, number> }}
  */
 export function processContent(blocks, segmenter, {
-    latinOnly = false, keepWordHyphens = false, skipRules = {}, skipPlan = null, skipOffset = 0,
+    latinOnly = false, keepWordHyphens = false, keepAccents = false, skipRules = {}, skipPlan = null, skipOffset = 0,
 } = {}) {
     const readable = latinOnly ? LATIN_ONLY : ANY_SCRIPT;
     let skippedCount = 0; // sentences left out only because of latinOnly
@@ -985,32 +1017,8 @@ export function processContent(blocks, segmenter, {
                     spokenText = window.transliterate(spokenText);
                 }
 
-                // --- Phonetic expansion for Multilingual Latin text ---
-                // Ensures special characters are pronounced closer to their native sounds by the TTS model
-                spokenText = spokenText
-                    // Slavic & Turkish (Common 'sh' and 'ch' sounds)
-                    .replace(/ş|š/g, 'sh').replace(/Ş|Š/g, 'Sh')
-                    .replace(/ć/g, 'tsh').replace(/Ć/g, 'Tsh')
-                    .replace(/č/g, 'ch').replace(/Č/g, 'Ch')
-                    .replace(/đ/g, 'dj').replace(/Đ/g, 'Dj')
-                    .replace(/ž/g, 'zh').replace(/Ž/g, 'Zh')
-                    // Case-specific ç: Turkish/Albanian (ch) vs French/Portuguese (s)
-                    // We default to 'ch' as it is often a distinct phonetic marker, but 's' is also common.
-                    // Given the goal of "better than flat", 'ch' is a stronger shift.
-                    .replace(/ç/g, 'ch').replace(/Ç/g, 'Ch')
-                    // Spanish & Portuguese
-                    .replace(/ñ/g, 'ny').replace(/Ñ/g, 'Ny')
-                    // German
-                    .replace(/ä/g, 'ae').replace(/Ä/g, 'Ae')
-                    .replace(/ö/g, 'oe').replace(/Ö/g, 'Oe')
-                    .replace(/ü/g, 'ue').replace(/Ü/g, 'Ue')
-                    .replace(/ß/g, 'ss')
-                    // Turkish Soft G
-                    .replace(/ğ/g, 'h').replace(/Ğ/g, 'H')
-                    // Nordic
-                    .replace(/ø/g, 'oe').replace(/Ø/g, 'Oe')
-                    .replace(/å/g, 'aa').replace(/Å/g, 'Aa')
-                    .replace(/æ/g, 'ae').replace(/Æ/g, 'Ae');
+                // Not for a voice that looks words up: "façade" is in its dictionary, "fachade" is not.
+                if (!keepAccents) spokenText = expandAccents(spokenText);
 
                 // Final cleanup: collapse multiple spaces and trim
                 spokenText = spokenText.replace(/\s+/g, ' ').trim();

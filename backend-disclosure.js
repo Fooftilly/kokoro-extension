@@ -41,7 +41,7 @@
                 'Output is local WAV using a catalogued voice asset (voices/af.bin or voices/af_bella.bin) ' +
                 '— not remote MP3 or weighted mixes. ' +
                 'Supported language: dictionary-backed US English only after the opt-in CMUdict download; ' +
-                'unknown words fail locally. WebGPU ONNX is not offered. Install and test on the TTS backends page.';
+                'unknown names and words are spelled letter by letter. WebGPU ONNX is not offered. Install and test on the TTS backends page.';
         }
         if (backend === 'fastapi') {
             return 'Kokoro server (Docker / FastAPI) is the default for existing users. ' +

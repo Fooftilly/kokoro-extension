@@ -263,6 +263,22 @@ function readMark(scan, dictionary) {
     scan.offset++;
 }
 
+// Letters that Unicode does not take apart into a base letter and a mark.
+const PLAIN_LETTERS = Object.freeze({
+    ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ı: 'i',
+});
+
+/** "Beyoncé" as "Beyonce": the dictionary has no accents. */
+function withoutAccents(text) {
+    return text.normalize('NFD')
+        .replace(/([a-z])\p{M}+/giu, '$1')
+        .replace(/[ßæœøłđðþı]/giu, (letter) => {
+            const plain = PLAIN_LETTERS[letter.toLowerCase()];
+            return letter === letter.toLowerCase() ? plain : plain[0].toUpperCase() + plain.slice(1);
+        })
+        .normalize('NFC');
+}
+
 /**
  * Split English text into pronounced words and punctuation. Words that are neither in
  * the dictionary nor a regular form of its words have no `phones`; unsupported characters are reported as such,
@@ -270,7 +286,7 @@ function readMark(scan, dictionary) {
  */
 function tokenizeEnglish(text, dictionary) {
     const scan = {
-        input: text.normalize('NFC').replace(/[‘’]/g, "'"),
+        input: withoutAccents(text).replace(/[‘’]/g, "'"),
         offset: 0, tokens: [], singleOpen: false, doubleOpen: false,
     };
     while (scan.offset < scan.input.length) {
@@ -297,14 +313,47 @@ export function listUnsupportedEnglishWords(text, dictionary) {
         .map(token => token.text);
 }
 
-function renderEnglishPhonemes(text, dictionary) {
+/**
+ * An unknown word as the names of its letters, which nobody can take for a guessed
+ * pronunciation. The known parts of "Zzgadget-like" are read as words.
+ */
+function spellWord({ text }, dictionary) {
+    const [, name, possessive] = /^(.*?)('s)?$/i.exec(text);
+    const tokens = name.split(/['-]/).flatMap((part) => {
+        const key = part.toLowerCase();
+        const phones = part.length > 1 &&
+            (dictionary.get(key) || pronounceWordForm(key, dictionary));
+        return phones ? [{ type: 'word', text: part, phones }]
+            : [...part.toUpperCase()].map((letter) => (
+                { type: 'word', text: letter, phones: LETTER_NAMES[letter] }));
+    });
+    if (possessive) tokens.push({ type: 'word', text, phones: withSuffixS(tokens.pop().phones) });
+    return tokens;
+}
+
+/**
+ * Spelled out, a sentence in another language is of no use to anyone. Unlike the
+ * names in English text, its unknown words mostly start with a small letter.
+ */
+function isOtherLanguage(tokens) {
+    const words = tokens.filter(({ type }) => type === 'word');
+    const unknown = words.filter(({ text, phones }) => !phones && /^[a-z]/.test(text)).length;
+    return unknown >= 3 && unknown >= words.length / 4;
+}
+
+function renderEnglishPhonemes(text, dictionary, spellUnknownWords) {
     if (typeof text !== 'string' || !text.trim() || text.length > 20000 ||
         !(dictionary instanceof Map)) {
         throw new TypeError('Bounded English text and a dictionary are required');
     }
     let output = '';
     let attachNext = true;
-    for (const token of tokenizeEnglish(text, dictionary)) {
+    let tokens = tokenizeEnglish(text, dictionary);
+    if (spellUnknownWords && !isOtherLanguage(tokens)) {
+        tokens = tokens.flatMap((token) => (
+            token.type === 'word' && !token.phones ? spellWord(token, dictionary) : token));
+    }
+    for (const token of tokens) {
         if (token.type === 'unsupported') {
             throw new RangeError('Unsupported English text at offset ' + token.offset);
         }
@@ -319,8 +368,8 @@ function renderEnglishPhonemes(text, dictionary) {
     return output;
 }
 
-export function phonemizeEnglish(text, dictionary) {
-    const phonemes = renderEnglishPhonemes(text, dictionary);
+export function phonemizeEnglish(text, dictionary, { spellUnknownWords = false } = {}) {
+    const phonemes = renderEnglishPhonemes(text, dictionary, spellUnknownWords);
     tokenizePhonemes(phonemes); // fail rather than discard unsupported symbols
     return phonemes;
 }
@@ -330,11 +379,12 @@ export function phonemizeEnglish(text, dictionary) {
 // word; no partial words, missing pronunciations or unknown symbols are dropped.
 // maxPhonemes caps graph size for voice binaries with fewer style rows than
 // the tokenizer max (e.g. af_bella.bin has 510 styles → max index 509).
-export function phonemizeEnglishChunks(text, dictionary, maxPhonemes = MAX_PHONEMES) {
+export function phonemizeEnglishChunks(text, dictionary, maxPhonemes = MAX_PHONEMES,
+    { spellUnknownWords = false } = {}) {
     if (!Number.isSafeInteger(maxPhonemes) || maxPhonemes < 1 || maxPhonemes > MAX_PHONEMES) {
         throw new RangeError('maxPhonemes must be an integer from 1 to ' + MAX_PHONEMES);
     }
-    const phonemes = renderEnglishPhonemes(text, dictionary);
+    const phonemes = renderEnglishPhonemes(text, dictionary, spellUnknownWords);
     const chunks = [];
     let current = '';
     let count = 0;

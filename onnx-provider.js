@@ -1,7 +1,8 @@
 // Original ONNX Runtime Web Kokoro adapter. Only documented model interfaces and
 // the official, packaged onnxruntime-web engine are used; no unofficial wrapper.
 // Plain English text synthesis uses the existing strict, cached CMUdict frontend.
-// Out-of-vocabulary words fail closed; do not silently send text to FastAPI.
+// The player spells words that are not in the dictionary; elsewhere they fail closed.
+// Do not silently send text to FastAPI.
 import {
     listOnnxVoiceAssets, manifestForOnnxVoiceAsset, manifestForVariant,
 } from './model-catalog.js';
@@ -187,9 +188,9 @@ export class OnnxKokoroProvider {
         }
     }
 
-    // Experimental US English dictionary mode. No invented OOV pronunciations,
-    // server fallback, or claim of coverage/quality parity with Kokoro's G2P.
-    async synthesize(text, { speed = 1 } = {}) {
+    // Experimental US English dictionary mode. No invented OOV pronunciations
+    // (spellUnknownWords reads the letters of such a word), server fallback, or claim of coverage/quality parity with Kokoro's G2P.
+    async synthesize(text, { speed = 1, spellUnknownWords = false } = {}) {
         if (typeof text !== 'string' || !text.trim() || text.length > 20000) {
             throw new TypeError('Bounded English text required');
         }
@@ -205,7 +206,7 @@ export class OnnxKokoroProvider {
         if (maxPhonemes < 1) {
             throw new RangeError('ONNX voice asset has no usable style vectors');
         }
-        const chunks = phonemizeEnglishChunks(text, dictionary, maxPhonemes);
+        const chunks = phonemizeEnglishChunks(text, dictionary, maxPhonemes, { spellUnknownWords });
         const audio = [];
         let sampleCount = 0;
         for (const chunk of chunks) {
