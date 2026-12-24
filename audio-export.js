@@ -473,6 +473,19 @@ export function buildExportFilename({
     return name + '.' + ext;
 }
 
+/**
+ * Folder (inside the browser's download folder) for an export of many files.
+ * The time keeps the files of two exports of the same text apart.
+ */
+export function buildExportFolderName({ title, scope, now = new Date() }) {
+    const two = value => String(value).padStart(2, '0');
+    const date = [now.getFullYear(), two(now.getMonth() + 1), two(now.getDate())];
+    const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two);
+    // The files repeat the title: a long one twice is too long a path on Windows.
+    const base = safeExportBasename(title).slice(0, 40).trim();
+    return `${base}-${scope}-${date.join('-')}-${time.join('')}`;
+}
+
 export function exportAudioFormat(backend) {
     if (LOCAL_BACKENDS.has(backend)) return 'wav';
     if (backend === 'fastapi') return 'mp3';
@@ -687,6 +700,9 @@ async function downloadCompressedParts({
     releases,
 }) {
     const total = indices.length;
+    // One Save As window for each sentence would make a long export unusable,
+    // so many files go into one new folder without asking.
+    const folder = total > 1 ? buildExportFolderName({ title, scope }) : '';
     for (let i = 0; i < total; i++) {
         ensureExportSession(signal, isSessionValid);
         const index = indices[i];
@@ -727,7 +743,7 @@ async function downloadCompressedParts({
             // Race abort so Cancel unblocks even if Save As is still open;
             // downloadFile retains the lease until browser terminal state.
             await raceAbortable(
-                downloadFile({ blob, bytes, filename, release }),
+                downloadFile({ blob, bytes, filename, folder, release }),
                 signal,
             );
             ensureExportSession(signal, isSessionValid);
