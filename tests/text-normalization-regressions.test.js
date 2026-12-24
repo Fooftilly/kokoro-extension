@@ -194,6 +194,30 @@ describe('text normalization regressions', () => {
     });
 
     test.each([
+        ['It cost £3m.', 'It cost £3 million.'],
+        ['It fell by $2.5m on Friday.', 'It fell by $2.5 million on Friday.'],
+        ['They paid €3bn and $1,200M.', 'They paid €3 billion and $1,200 million.'],
+        ['She earns $20k a year.', 'She earns $20 thousand a year.'],
+        ['A £4 m loss and a ¥5tn debt.', 'A £4 million loss and a ¥5 trillion debt.'],
+        ['A $5m-a-year job.', 'A $5 million a year job.'],
+        ['There are 8bn people.', 'There are 8 billion people.'],
+        ['There are 8BN people.', 'There are 8 billion people.'],
+        ['It costs £5m/year.', 'It costs £5 million/year.'],
+        // Not amounts
+        ['It is 3m long.', 'It is 3 meters long.'],
+        ['It is 3 m and 5km away.', 'It is 3 meters and 5 kilometers away.'],
+        ['It cost $5 million.', 'It cost $5 million.'],
+        ['Buy $5 M&M packs.', 'Buy $5 M&M packs.'],
+    ])('speaks "%s" as "%s"', (input, expected) => {
+        expect(speak(input)).toBe(expected);
+    });
+
+    test('both ends of a range of amounts are millions', () => {
+        expect(speak('It costs £300m-£400m.')).toMatch(/^It costs £300 million\W+£400 million\.$/);
+        expect(speak('It costs €3m–5m.')).toMatch(/^It costs €3 million\W+5 million\.$/);
+    });
+
+    test.each([
         ['This is a state-of-the-art design.', 'This is a state of the art design.'],
         ['We met one-to-one.', 'We met one to one.'],
         ['My brother-in-law is well-known.', 'My brother in law is well known.'],

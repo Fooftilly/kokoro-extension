@@ -112,6 +112,24 @@ function renderBlockFor(block, content) {
 const ANY_SCRIPT = /[\p{L}\p{N}]/u;
 const LATIN_ONLY = /[a-zA-Z0-9]/;
 
+const SHORT_SCALES = Object.freeze({
+    k: 'thousand', m: 'million', mn: 'million', b: 'billion', bn: 'billion', t: 'trillion', tn: 'trillion',
+});
+const AMOUNT = String.raw`\d[\d,]*(?:\.\d+)?`;
+/** "$2.5m", "£3 bn" and both ends of "€3m-5m". Units such as "m²" are left out. */
+const SHORT_AMOUNT = new RegExp(String.raw`([$€£¥]\s?${AMOUNT}(?:(?:[kmbt]|[mbt]n)?\s?[-–]\s?${AMOUNT})?)` +
+    String.raw`(?:([kmbt]|[mbt]n)|\s(m|[mbt]n))(?![\p{L}\p{N}²³&])`, 'giu');
+const SHORT_BILLIONS = new RegExp(String.raw`(?<![\d.,]|\p{L})(${AMOUNT})\s?(bn)(?![\p{L}\p{N}])`, 'giu');
+
+/** Writes "$2.5m" as "$2.5 million", which every voice reads as an amount. */
+function expandShortScales(text) {
+    const scale = (letters) => ' ' + SHORT_SCALES[letters.toLowerCase()];
+    return text
+        .replace(SHORT_AMOUNT, (_match, amount, attached, spaced) =>
+            amount.replace(/(?<=\d)([kmbt]|[mbt]n)(?=\s?[-–])/iu, scale) + scale(attached || spaced))
+        .replace(SHORT_BILLIONS, (_match, amount, letters) => amount + scale(letters));
+}
+
 /**
  * @param {object[]} blocks
  * @param {{ segment: Function }} segmenter
@@ -283,6 +301,9 @@ export function processContent(blocks, segmenter, {
                 // measurement, unlike "12 in"; compromise would split them. Not "2-in-1".
                 spokenText = spokenText.replace(
                     /(?:(?<![\p{L}\d_])|(?<=\d(?:in)?x))(\d+)(?:in(?=x\d|\b)|-in\b(?!-))\.?/giu, '$1 inches');
+
+                // Before "3m" is taken for meters and "3bn" is split into letters.
+                spokenText = expandShortScales(spokenText);
 
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
