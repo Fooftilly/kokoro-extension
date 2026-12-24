@@ -12,18 +12,20 @@ Each rule was measured against CMUdict itself: every entry that a rule can build
 
 | Rule | Entries | Agree | Common entries | Agree |
 | --- | ---: | ---: | ---: | ---: |
-| -s | 14,157 | 94.4 % | 6,433 | 96.0 % |
-| -'s | 6,255 | 96.2 % | 0 | - |
-| -ed | 4,612 | 94.1 % | 2,790 | 94.3 % |
-| -ing | 4,484 | 91.8 % | 2,533 | 93.2 % |
+| -s | 14,242 | 94.4 % | 6,445 | 96.0 % |
+| -'s | 6,270 | 96.2 % | 0 | - |
+| -ed | 4,628 | 94.1 % | 2,795 | 94.3 % |
+| -ing | 4,491 | 91.8 % | 2,535 | 93.2 % |
 | -ly | 1,535 | 89.8 % | 735 | 91.0 % |
-| -ness | 380 | 89.2 % | 132 | 91.7 % |
+| -ness | 385 | 89.1 % | 132 | 91.7 % |
 | -less | 163 | 96.3 % | 90 | 96.7 % |
-| British spelling | 59 | 88.1 % | 42 | 92.9 % |
+| British spelling | 61 | 86.9 % | 42 | 92.9 % |
 | un- | 571 | 89.7 % | 267 | 94.0 % |
 
 Many of the misses are variants inside CMUdict and not wrong speech ("actually", "differently"). Others are real: "abusing" gets the S of the noun "abuse". Rules that agreed less often were left out, such as re-, dis-, sub-, -er, -ism, and joining two words ("smartwatch").
 
-Of the 48,412 words in the list, 8,993 are not in CMUdict. The rules add 780 of them, and reading by parts adds 1,620 with hyphens. Most of the rest are names and foreign words.
+Of the 48,412 words in the list, 8,681 are not in CMUdict. The rules add 780 of them. Most of the rest are names and foreign words, or have hyphens.
+
+Reading by parts covers 1,309 words with hyphens. The player gains nothing from that, because `text-processor.js` already puts a space in place of a hyphen between letters. It matters where text goes to the voice without that step, such as on the page Test TTS backends or in a replacement from the user's pronunciation dictionary.
 
 To measure again: `node scripts/measure-english-word-forms.mjs cmudict.dict words.txt`.

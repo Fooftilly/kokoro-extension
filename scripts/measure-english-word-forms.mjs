@@ -21,7 +21,7 @@ const dictionary = new Map();
 const variants = new Map();
 for (const line of (await readFile(dictionaryPath, 'utf8')).split(/\r?\n/)) {
     const [entry, phones] = line.split('#', 1)[0].trim().split(/\s+(.*)/);
-    if (!phones || !/^[a-z']+(?:\(\d\))?$/.test(entry)) continue;
+    if (!phones || !/^[a-z']+(?:-[a-z']+)*(?:\(\d\))?$/.test(entry)) continue;
     const word = entry.replace(/\(\d\)$/, '');
     if (!dictionary.has(word)) dictionary.set(word, phones);
     variants.set(word, [...(variants.get(word) || []), phones]);
