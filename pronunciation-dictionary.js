@@ -154,12 +154,14 @@
         if (!validated.ok) return { ok: false, error: validated.error, rules: list };
 
         const next = validated.rule;
-        const key = duplicateKey(next.match, next.caseSensitive);
+        const key = sameTextKey(next);
         const existingIdx = list.findIndex((r) => r.id === next.id);
+        const previousKey = existingIdx >= 0 ? sameTextKey(list[existingIdx]) : null;
 
         for (let i = 0; i < list.length; i++) {
-            if (existingIdx === i) continue;
-            if (duplicateKey(list[i].match, list[i].caseSensitive) === key) {
+            // Two saved rules can be alike from before; both can still be changed.
+            if (existingIdx === i || key === previousKey) continue;
+            if (sameTextKey(list[i]) === key) {
                 return {
                     ok: false,
                     error: `Duplicate match for "${next.match}".`,
@@ -202,6 +204,15 @@
         const decomposed = char.normalize('NFD');
         if (decomposed !== char) return `(?:${char}|${decomposed})`;
         return char.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+    }
+
+    /** The same for two rules that match the same text, however it is typed. */
+    function sameTextKey({ match, caseSensitive }) {
+        const text = Array.from(match.normalize('NFC').replace(/\s+/g, ' '), (char) => {
+            const variant = VARIANTS.findIndex((re) => re.test(char));
+            return variant === -1 ? char : '\'"-'[variant];
+        }).join('');
+        return duplicateKey(text, caseSensitive);
     }
 
     /**
@@ -350,7 +361,7 @@
             if (!result.ok) {
                 return { ok: false, error: result.error };
             }
-            const key = duplicateKey(result.rule.match, result.rule.caseSensitive);
+            const key = sameTextKey(result.rule);
             if (seen.has(key)) {
                 return {
                     ok: false,

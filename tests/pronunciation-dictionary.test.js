@@ -156,6 +156,25 @@ describe('pronunciation-dictionary (#200)', () => {
         expect(Dict.removeRule(result.rules, 'same').map((r) => r.match)).toEqual(['GIF']);
     });
 
+    test.each([
+        ['apostrophes', "don't", 'Don\u2019t'],
+        ['spaces', 'New York', 'New\u00a0York'],
+        ['accents', 'Caf\u00e9', 'Cafe\u0301'],
+        ['hyphens', 'e-mail', 'e\u2011mail'],
+        ['quotation marks', '"Q"', '\u201cQ\u201d'],
+    ])('a rule that matches the same text with other %s is a duplicate', (_name, one, other) => {
+        const rule = (match) => ({ id: match, match, replacement: 'x' });
+        const { rules } = Dict.upsertRule([], rule(one));
+        expect(Dict.upsertRule(rules, rule(other))).toMatchObject({ ok: false, rules });
+        expect(Dict.importJson(JSON.stringify({ rules: [rule(one), rule(other)] })).ok).toBe(false);
+        // Rules saved before this check stay, and can be switched off.
+        const saved = Dict.normalizeStored({ rules: [rule(one), rule(other)] }).rules;
+        expect(saved).toHaveLength(2);
+        const off = Dict.upsertRule(saved, { ...saved[1], enabled: false });
+        expect(off.ok).toBe(true);
+        expect(off.rules[1].enabled).toBe(false);
+    });
+
     test('importJson reports duplicate conflicts inside the payload', () => {
         const payload = JSON.stringify({
             version: 1,
