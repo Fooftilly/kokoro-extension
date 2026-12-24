@@ -226,14 +226,30 @@ export async function openPdfDocument(buffer, pdfjs, options = {}) {
     const session = createPdfLoadingSession(buffer, pdfjs, options);
     return session.open();
 }
+
+/** Quarter turns of the text on the page, counter-clockwise. */
+function quarterTurns([a, b, , d]) {
+    if (Math.abs(b) > Math.abs(a)) return b > 0 ? 1 : 3;
+    return a < 0 && d < 0 ? 2 : 0;
+}
+
+/** Page coordinates as seen by someone who reads text with these turns. */
+function uprightPosition(x, y, turns) {
+    return [[x, y], [y, -x], [-x, -y], [-y, x]][turns];
+}
+
 function rowFromTextItem(item) {
     const str = String(item?.str || '');
     if (!str.trim()) return null;
     const transform = Array.isArray(item.transform) ? item.transform : null;
+    const turns = transform ? quarterTurns(transform) : 0;
+    const [x, y] = transform
+        ? uprightPosition(Number(transform[4]) || 0, Number(transform[5]) || 0, turns) : [0, 0];
     return {
         str,
-        x: transform ? Number(transform[4]) || 0 : 0,
-        y: transform ? Number(transform[5]) || 0 : 0,
+        turns,
+        x,
+        y,
         width: Number(item.width) || 0,
         // Vertical glyph scale: the font size in points for ordinary text.
         fontSize: transform
@@ -383,21 +399,23 @@ function blocksFromParagraphs(paragraphs) {
     return blocks;
 }
 
-/** Speech blocks of one page, in reading order. */
+/**
+ * Speech blocks of one page, in reading order. Text in another direction than
+ * most of the page, such as a stamp in the margin, comes last.
+ */
 function pageBlocksFromRows(rows) {
-    const blocks = blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(rows)));
+    const byDirection = [0, 1, 2, 3].map((turns) => rows.filter((row) => row.turns === turns));
+    const [blocks, ...others] = byDirection.sort((a, b) => textLength(b) - textLength(a))
+        .map((group) => blocksFromParagraphs(groupPdfParagraphs(orderPdfTextItems(group))));
     // A page number stands alone at the top or bottom of the page.
     for (const edge of new Set([blocks[0], blocks.at(-1)])) {
         if (edge && PDF_PAGE_NUMBER.test(edge.content)) edge.role = 'navigation';
     }
-    return blocks;
+    return blocks.concat(...others);
 }
 
 /**
- * Convert PDF.js text items into speech blocks with basic reading order:
- * top-to-bottom, left-to-right, with a coarse two-column split on body bands
- * when the partition accounts for every body item (no silent drops). Spanning
- * titles/footers and short centered headings are separate horizontal bands.
+ * Convert PDF.js text items into speech blocks in reading order.
  */
 export function blocksFromPdfTextContent(textContent, options = {}) {
     const rows = Array.isArray(textContent?.items)
@@ -416,169 +434,210 @@ function byReadingOrder(a, b) {
  * offset same-line fragments (e.g. raised/subscript glyphs).
  * Single forward pass after descending-Y sort — O(n log n) overall, not O(n²).
  */
-function sortPdfReadingOrder(rows) {
-    if (!rows.length) return [];
-    if (rows.length === 1) return [...rows];
+function baselineLines(rows) {
     const ordered = [...rows].sort(byReadingOrder);
-    const result = [];
+    const lines = [];
     let i = 0;
     while (i < ordered.length) {
         const seedY = ordered[i].y;
-        const band = [];
+        const line = [];
         while (i < ordered.length && Math.abs(ordered[i].y - seedY) < 4) {
-            band.push(ordered[i]);
+            line.push(ordered[i]);
             i += 1;
         }
-        band.sort((a, b) => a.x - b.x);
-        result.push(...band);
+        lines.push(line.sort((a, b) => a.x - b.x));
     }
-    return result;
+    return lines;
 }
 
-function classifyPdfColumnRow(row, mid, gap) {
-    const rightEdge = row.x + (Number(row.width) || 0);
-    if (row.x < mid - gap && rightEdge > mid + gap) return 'span';
-    if (row.x < mid - gap && rightEdge <= mid + gap) return 'left';
-    if (row.x > mid + gap) return 'right';
-    return 'mid';
-}
+const rightEdge = (row) => row.x + row.width;
+const textLength = (rows) => rows.reduce((sum, row) => sum + row.str.length, 0);
 
-/**
- * Infer column gutter from repeated body x starts and their occupied widths so
- * a one-off spanning title at x=0 cannot skew the midpoint, and wide left-column
- * lines are not classified as gutter-spanning. Full-width footers that share a
- * left-column x start are excluded from the occupied-width estimate.
- */
-function estimateBodyColumnGutter(rows) {
-    const clusters = new Map();
-    for (const row of rows) {
-        const key = Math.round(Number(row.x) / 5) * 5;
-        const cur = clusters.get(key) || { x: key, count: 0 };
-        cur.count += 1;
-        clusters.set(key, cur);
-    }
-    const strong = [...clusters.values()]
-        .filter((cluster) => cluster.count >= 2)
-        .sort((a, b) => a.x - b.x);
-    if (strong.length < 2) return null;
-    const left = strong[0];
-    const right = strong[strong.length - 1];
-    const span = right.x - left.x;
-    if (!(span > 120)) return null;
-    // Ignore lines wider than most of the column start span — those are
-    // spanning footers/titles, not column body text.
-    const maxBodyWidth = span * 0.75;
-    let leftMaxRight = -Infinity;
-    for (const row of rows) {
-        const key = Math.round(Number(row.x) / 5) * 5;
-        if (key !== left.x) continue;
-        const width = Number(row.width) || 0;
-        if (width > maxBodyWidth) continue;
-        leftMaxRight = Math.max(leftMaxRight, Number(row.x) + width);
-    }
-    if (!Number.isFinite(leftMaxRight)) leftMaxRight = left.x;
-    const clearGap = right.x - leftMaxRight;
-    if (!(clearGap >= 8)) return null;
-    return {
-        minX: left.x,
-        maxX: right.x,
-        mid: leftMaxRight + clearGap / 2,
-        gap: Math.max(clearGap * 0.2, 4),
-    };
-}
+/** Fewest lines that a column needs, and the narrowest space between columns. */
+const MIN_COLUMN_LINES = 3;
+const MIN_GUTTER_WIDTH = 8;
+/** Positions tried across the page. */
+const GUTTER_STEPS = 600;
 
 /**
- * Forms / two-column tables place a left label beside a right value on the
- * same baseline. That is not independent flowing prose — keep row-major order.
- * Wide body runs (even when baselines align) are treated as prose columns.
- * Matching is a linear two-pointer pass after sorting both sides by Y.
+ * For positions across the page: the text of the shorter column, in the
+ * longest stretch of lines with a gap at that position.
  */
-function isAlignedLabelValueTable(left, right) {
-    if (left.length < 2 || left.length !== right.length) return false;
-    const maxWidth = Math.max(
-        ...left.concat(right).map((row) => Number(row.width) || 0));
-    // Short cells look like label/value forms; wide runs are flowing prose.
-    if (maxWidth >= 80) return false;
-    const leftSorted = [...left].sort((a, b) => b.y - a.y);
-    const rightSorted = [...right].sort((a, b) => b.y - a.y);
+function columnTextAt(lines, positions) {
+    const columns = positions.map(() => ({ best: 0, left: 0, right: 0, leftLines: 0, rightLines: 0 }));
+    for (const line of lines) {
+        const total = textLength(line);
+        let next = 0; // the first item that starts after the position
+        let before = 0; // the text of the items that start earlier
+        let reach = -Infinity;
+        positions.forEach((x, k) => {
+            while (next < line.length && line[next].x < x) {
+                reach = Math.max(reach, rightEdge(line[next]));
+                before += line[next].str.length;
+                next += 1;
+            }
+            const column = columns[k];
+            // The space between two words is not a gutter.
+            if (reach > x || line[next]?.x - reach < MIN_GUTTER_WIDTH) {
+                Object.assign(column, { left: 0, right: 0, leftLines: 0, rightLines: 0 });
+                return;
+            }
+            column.left += before;
+            column.right += total - before;
+            if (next > 0) column.leftLines += 1;
+            if (next < line.length) column.rightLines += 1;
+            if (Math.min(column.leftLines, column.rightLines) >= MIN_COLUMN_LINES) {
+                column.best = Math.max(column.best, Math.min(column.left, column.right));
+            }
+        });
+    }
+    return columns.map((column) => column.best);
+}
+
+/** The space between two columns of text, or null. */
+function findGutter(lines) {
+    const rows = lines.flat();
+    const minX = Math.min(...rows.map((row) => row.x));
+    const step = Math.max(1, (Math.max(...rows.map(rightEdge)) - minX) / GUTTER_STEPS);
+    const positions = Array.from({ length: GUTTER_STEPS }, (_, k) => minX + (k + 0.5) * step);
+    const support = columnTextAt(lines, positions);
+    const most = Math.max(...support);
+    if (!most) return null;
+    const best = support.indexOf(most);
+    let last = best;
+    while (support[last + 1] === most) last += 1;
+    // A few lines can reach into the gutter, so half of the text is enough to
+    // tell how wide it is.
+    let start = best;
+    let end = last + 1;
+    while (support[start - 1] >= most / 2) start -= 1;
+    while (support[end] >= most / 2) end += 1;
+    const gutter = { width: (end - start) * step, x: positions[(best + last) >> 1] };
+    if (gutter.width < MIN_GUTTER_WIDTH) return null;
+    const free = lines.filter((line) => !crossesGutter(line, gutter)).flat();
+    return areColumns(
+        baselineLines(free.filter((row) => row.x < gutter.x)),
+        baselineLines(free.filter((row) => row.x >= gutter.x))) ? gutter : null;
+}
+
+/** Whether text goes on across the gutter, as in a title or a wide caption. */
+function crossesGutter(line, gutter) {
+    let left = -Infinity;
+    for (const row of line) {
+        if (row.x >= gutter.x) return left > gutter.x || row.x - left < gutter.width / 2;
+        left = Math.max(left, rightEdge(row));
+    }
+    return left > gutter.x;
+}
+
+/** A running title such as "Journal … 12" stands apart from the columns. */
+function isRunningTitle(lines, index, gutter) {
+    const neighbour = lines[index === 0 ? 1 : index - 1];
+    if ((index > 0 && index < lines.length - 1) || !neighbour) return false;
+    const line = lines[index];
+    if (line[0].x >= gutter.x || line.at(-1).x < gutter.x) return false;
+    const gaps = lines.slice(1).map((other, k) => lines[k][0].y - other[0].y);
+    return Math.abs(line[0].y - neighbour[0].y) >
+        Math.max(line[0].fontSize * 1.8, quartile(gaps, 2) * 1.5);
+}
+
+/** Narrowest column of prose in font sizes, also when its lines are side by side. */
+const MIN_COLUMN_EMS = 6;
+const MIN_ALIGNED_COLUMN_EMS = 10;
+
+/** Width of the longest part of a line without the space between two cells. */
+function longestPart(line) {
+    let longest = 0;
+    let start = line[0].x;
+    let end = start;
+    for (const row of line) {
+        if (row.x - end > row.fontSize * 1.5) start = row.x;
+        end = Math.max(end, rightEdge(row));
+        longest = Math.max(longest, end - start);
+    }
+    return longest;
+}
+
+/** Whether most lines of a column fill it, as in flowing text. */
+function isProse(lines, minimumEms) {
+    const widths = lines.map((line) => rightEdge(line.at(-1)) - line[0].x);
+    const minimum = quartile(lines.map((line) => line[0].fontSize), 2) * minimumEms;
+    return quartile(widths, 2) >= quartile(widths, 3) * 0.6 &&
+        quartile(lines.map(longestPart), 3) >= minimum;
+}
+
+/** Whether nearly every line of the shorter side has one beside it. */
+function hasRows(left, right) {
+    const [short, long] = left.length < right.length ? [left, right] : [right, left];
+    let aligned = 0;
     let j = 0;
-    for (const row of leftSorted) {
-        while (j < rightSorted.length && rightSorted[j].y > row.y + 4) j += 1;
-        if (j >= rightSorted.length || Math.abs(row.y - rightSorted[j].y) >= 4) {
-            return false;
-        }
-        j += 1;
+    for (const [{ y }] of short) {
+        while (j < long.length && long[j][0].y >= y + 4) j += 1;
+        if (j < long.length && Math.abs(long[j][0].y - y) < 4) aligned += 1;
     }
-    return j === rightSorted.length;
+    return aligned >= short.length * 0.8;
 }
 
-function tryColumnPartition(bodyRows, gutter) {
-    if (bodyRows.length < 6 || !gutter) return null;
-    const { mid, gap } = gutter;
-    const left = [];
-    const right = [];
-    for (const row of bodyRows) {
-        const kind = classifyPdfColumnRow(row, mid, gap);
-        if (kind === 'left') left.push(row);
-        else if (kind === 'right') right.push(row);
-        else return null;
-    }
-    // Need enough flowing items per side; short label/value pairs stay
-    // row-major even when x clusters look column-like.
-    if (left.length < 3 || right.length < 3 ||
-        left.length + right.length !== bodyRows.length) {
-        return null;
-    }
-    if (isAlignedLabelValueTable(left, right)) return null;
-    return sortPdfReadingOrder(left).concat(sortPdfReadingOrder(right));
+/**
+ * Whether most lines have three cells or more, which nearly all start with a
+ * capital letter or a digit. Lines of prose mostly go on in lowercase.
+ */
+function isTable(lines) {
+    const cells = lines.map((line) => line.filter((row, index) => (
+        index === 0 || row.x - rightEdge(line[index - 1]) > row.fontSize * 0.8)));
+    const all = cells.flat();
+    const starts = all.filter(({ str }) => /^\P{L}*[\p{Lu}\p{N}]/u.test(str));
+    return quartile(cells.map((row) => row.length), 2) >= 3 && starts.length >= all.length * 0.8;
 }
 
+/**
+ * Forms, tables, numbered lists and tables of contents have short cells side
+ * by side. They are read row by row, unlike columns of flowing text.
+ */
+function areColumns(left, right) {
+    const sideBySide = hasRows(left, right);
+    if (sideBySide && isTable(baselineLines(left.concat(right).flat()))) return false;
+    const minimumEms = sideBySide ? MIN_ALIGNED_COLUMN_EMS : MIN_COLUMN_EMS;
+    return isProse(left, minimumEms) && isProse(right, minimumEms);
+}
+
+/**
+ * Reading order: top-to-bottom, left-to-right, and column by column between
+ * the lines that go across the page. No item is dropped.
+ */
 function orderPdfTextItems(rows) {
-    if (rows.length < 4) {
-        return sortPdfReadingOrder(rows);
-    }
-    const gutter = estimateBodyColumnGutter(rows);
-    if (!gutter) {
-        return sortPdfReadingOrder(rows);
-    }
-    const { mid, gap, minX, maxX } = gutter;
-
-    const bands = [];
-    const body = [];
-    for (const row of rows) {
-        const kind = classifyPdfColumnRow(row, mid, gap);
-        if (kind === 'left' || kind === 'right') {
-            // Outliers far from repeated body x clusters are title/footer bands.
-            if (row.x < minX - 20 || row.x > maxX + 20) bands.push(row);
-            else body.push(row);
+    const lines = baselineLines(rows);
+    const gutter = lines.length < MIN_COLUMN_LINES ? null : findGutter(lines);
+    if (!gutter) return lines.flat();
+    const result = [];
+    let columns = [];
+    const endColumns = () => {
+        const left = baselineLines(columns.filter((row) => row.x < gutter.x));
+        const right = baselineLines(columns.filter((row) => row.x >= gutter.x));
+        // A table can go across both columns. Either side can hold columns again.
+        if (hasRows(left, right) && !areColumns(left, right)) {
+            result.push(...baselineLines(columns).flat());
         } else {
-            bands.push(row);
+            result.push(...orderPdfTextItems(left.flat()), ...orderPdfTextItems(right.flat()));
         }
-    }
-
-    const orderedBody = tryColumnPartition(body, gutter);
-    if (!orderedBody) {
-        return sortPdfReadingOrder(rows);
-    }
-
-    // Spanning / centered items that overlap the body vertically are ambiguous.
-    const bodyMaxY = Math.max(...body.map((row) => row.y));
-    const bodyMinY = Math.min(...body.map((row) => row.y));
-    const above = [];
-    const below = [];
-    for (const row of bands) {
-        if (row.y > bodyMaxY + 4) above.push(row);
-        else if (row.y < bodyMinY - 4) below.push(row);
-        else return sortPdfReadingOrder(rows);
-    }
-    return sortPdfReadingOrder(above)
-        .concat(orderedBody)
-        .concat(sortPdfReadingOrder(below));
+        columns = [];
+    };
+    lines.forEach((line, index) => {
+        if (crossesGutter(line, gutter) || isRunningTitle(lines, index, gutter)) {
+            endColumns();
+            result.push(...line);
+        } else {
+            columns.push(...line);
+        }
+    });
+    endColumns();
+    return result;
 }
 
 /** Text ending in a space or any hyphen continues without an added space. */
 const LINE_BREAKABLE_END = /[\s\u00ad\u2010\u2011-]$/;
 const STARTS_LOWERCASE = /^\p{Ll}/u;
+const ENDS_SENTENCE = /[.!?:;]\P{L}{0,5}$/u;
 /** A lettered or Roman-numbered clause, such as "b)" or "iv.". */
 const LIST_LABEL = /^(?:[a-z]|[ivx]{2,5})[.)]\s/;
 /** Largest gap joined when a page does not show its own line pitch. */
@@ -711,7 +770,10 @@ function groupPdfParagraphs(orderedItems) {
         // pitch, which single-spaced quotations of the same size can lower.
         const limit = STARTS_LOWERCASE.test(line.text)
             ? line.fontSize * WIDEST_LINE_SPACING : limits.get(size) || 0;
-        const joins = gap < DEFAULT_LINE_JOIN_GAP ||
+        // The next column starts higher up. Only an unfinished sentence goes on there.
+        const joins = line.y > prev.y + 4 ? size === Math.round(prev.fontSize) &&
+            STARTS_LOWERCASE.test(line.text) && !ENDS_SENTENCE.test(prev.text)
+            : gap < DEFAULT_LINE_JOIN_GAP ||
             (size === Math.round(prev.fontSize) && gap < limit && !LIST_LABEL.test(line.text) &&
                 looksWrapped(prev, line, gap, typicalWidth));
         if (joins) paragraphs.push(joinPdfLines(paragraphs.pop(), line.text));
