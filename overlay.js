@@ -56,6 +56,7 @@ function boundReaderSessionId() {
 let documentExportAvailable = false;
 let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
+let arrivingClip = null; // see AudioManager.getPlayback()
 let loadedIndex = null; // sentence whose clip is in audioEl.src
 let reachedEnd = false; // finished playing; Play repeats the last sentence
 /** The skip rules left nothing from the chosen place on, so nothing was started. */
@@ -1299,6 +1300,21 @@ retryBtn.addEventListener('click', () => {
     void initialize({ retry: true });
 });
 
+audioEl.addEventListener('waiting', () => {
+    if (!arrivingClip) return;
+    spinnerEl.style.display = 'block';
+    if (audioEl.currentTime > 0) arrivingClip.waitForRest();
+});
+audioEl.addEventListener('playing', () => {
+    if (!arrivingClip) return;
+    spinnerEl.style.display = 'none';
+    // For the browser tests: first byte, first piece added, and sound are not the same.
+    window.__kokoroClipTimes ??= { ...arrivingClip.times, audible: performance.now() };
+});
+audioEl.addEventListener('error', () => {
+    arrivingClip?.fail(audioEl.error);
+});
+
 audioEl.addEventListener('ended', () => {
     // A manual skip during the gap must cancel this obsolete automatic step.
     const endedRequestId = navigationRequestId;
@@ -1902,6 +1918,7 @@ function resume() {
     }
     isPaused = false;
     const requestId = navigationRequestId;
+    const clip = arrivingClip;
     audioEl.play().then(() => {
         // A successful user gesture clears the earlier autoplay-blocked text,
         // without changing status from a newer chapter/navigation request.
@@ -1911,6 +1928,7 @@ function resume() {
         }
     }).catch(e => {
         if (requestId !== navigationRequestId || isPaused) return;
+        if (clip && e.name === 'NotSupportedError') return; // see startLoadedClip()
         if (e.name === 'NotAllowedError') {
             showBlockedPlayback();
             clearOriginPageHighlight();
@@ -2030,27 +2048,20 @@ async function navigate(index, forcePlay = null) {
         // until the replacement is ready for retainWindow() to reclaim it.
         audioManager.prioritizeNavigation(currentIndex);
         spinnerEl.style.display = 'block';
-        const blobUrl = await audioManager.getAudio(currentIndex);
+        const clip = await audioManager.getPlayback(currentIndex);
         if (requestId !== navigationRequestId) return; // Stale result
         spinnerEl.style.display = 'none';
 
-        audioEl.src = blobUrl;
+        audioEl.src = clip.url;
+        arrivingClip = clip.failed ? clip : null;
+        clip.failed?.then(() => playCompleteClip(clip, requestId));
         loadedIndex = currentIndex;
         // Only prune old cached URLs after replacing the active source.
         // Back/forward navigation and the next two prefetched sentences remain.
         audioManager.retainWindow(currentIndex);
 
         if (!isPaused) {
-            audioEl.play().catch(e => {
-                // Ignore expected interruptions during rapid navigation
-                if (e.name === 'AbortError' || e.message.includes('interrupted')) return;
-                if (e.name === 'NotAllowedError') {
-                    if (requestId === navigationRequestId && !isPaused) showBlockedPlayback();
-                    return;
-                }
-                console.warn("Play failed", e, e.name);
-                if (requestId === navigationRequestId) pause();
-            });
+            startLoadedClip(requestId);
             playPauseBtn.textContent = "Pause";
         } else {
             playPauseBtn.textContent = "Play";
@@ -2064,24 +2075,64 @@ async function navigate(index, forcePlay = null) {
         audioManager.prefetch(currentIndex + 2);
 
     } catch (e) {
-        if (requestId !== navigationRequestId) return; // Do not overwrite newer status.
-        spinnerEl.style.display = 'none';
-        if (e.name === 'AbortError') return;
-        console.error("Playback error", e);
-        const wasPlaying = !isPaused;
-        // Do not let Play resume the preceding sentence under the failed one's
-        // highlight. Clear the stale media source and expose the recovery action.
-        isPaused = true;
-        loadedIndex = null;
-        audioEl.removeAttribute('src');
-        audioEl.load();
-        playPauseBtn.textContent = "Play";
-        syncPlayPauseLabel();
-        statusEl.textContent = playbackErrorStatus();
-        retryBtn.style.display = 'inline-flex';
-        clearOriginPageHighlight();
-        if (wasPlaying) reportPlaybackFailure();
+        showPlaybackError(e, requestId);
     }
+}
+
+function startLoadedClip(requestId) {
+    const clip = arrivingClip; // by the time play() rejects, another one may be loaded
+    audioEl.play().catch(e => {
+        // Ignore expected interruptions during rapid navigation
+        if (e.name === 'AbortError' || e.message.includes('interrupted')) return;
+        // playCompleteClip() takes over from a clip that cannot be played in pieces.
+        if (clip && e.name === 'NotSupportedError') return;
+        if (e.name === 'NotAllowedError') {
+            if (requestId === navigationRequestId && !isPaused) showBlockedPlayback();
+            return;
+        }
+        console.warn("Play failed", e, e.name);
+        if (requestId === navigationRequestId) pause();
+    });
+}
+
+/** Go on with the complete clip when one cannot be played while it arrives (#209). */
+async function playCompleteClip(clip, requestId) {
+    if (requestId !== navigationRequestId) return;
+    const position = audioEl.currentTime;
+    spinnerEl.style.display = 'block';
+    try {
+        const url = await clip.complete;
+        if (requestId !== navigationRequestId) return;
+        spinnerEl.style.display = 'none';
+        arrivingClip = null;
+        audioEl.src = url;
+        audioEl.currentTime = position;
+        audioEl.playbackRate = parseFloat(speedSelect.value);
+        if (!isPaused) resume();
+    } catch (e) {
+        showPlaybackError(e, requestId);
+    }
+}
+
+function showPlaybackError(e, requestId) {
+    if (requestId !== navigationRequestId) return; // Do not overwrite newer status.
+    arrivingClip = null;
+    spinnerEl.style.display = 'none';
+    if (e.name === 'AbortError') return;
+    console.error("Playback error", e);
+    const wasPlaying = !isPaused;
+    // Do not let Play resume the preceding sentence under the failed one's
+    // highlight. Clear the stale media source and expose the recovery action.
+    isPaused = true;
+    loadedIndex = null;
+    audioEl.removeAttribute('src');
+    audioEl.load();
+    playPauseBtn.textContent = "Play";
+    syncPlayPauseLabel();
+    statusEl.textContent = playbackErrorStatus();
+    retryBtn.style.display = 'inline-flex';
+    clearOriginPageHighlight();
+    if (wasPlaying) reportPlaybackFailure();
 }
 
 // Handle theme changes in real-time

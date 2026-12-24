@@ -24,6 +24,7 @@ Guidance for humans and coding agents working in this repository.
 | `voice-presets.js` | Saved voice presets: validate, add, rename, remove (#206) |
 | `voice-preview.js` | Popup voice preview: newest request only, small clip cache (#206) |
 | `audio-manager.js` | Playback / streaming audio handling |
+| `server-clip.js` | Server audio that plays while it still arrives, through a port and MediaSource (#209) |
 | `audio-export.js` | Scoped audio export (#197): sentence/chapter/article, WAV merge, no MP3 concat |
 | `skip-rules.js` | Text that is shown but not read aloud: citations, references, links, code, navigation (#203) |
 | `sleep-timer.js` | Sleep timer for the player (#204) |

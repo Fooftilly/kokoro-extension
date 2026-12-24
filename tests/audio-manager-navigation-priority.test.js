@@ -251,8 +251,8 @@ describe('navigation priority over speculative local synthesis (#57)', () => {
         });
         await expect(first).rejects.toMatchObject({ name: 'AbortError' });
         await expect(selected).resolves.toBe('data:audio/mpeg;base64,jump');
-        expect(browser.runtime.sendMessage.mock.calls.map(([request]) => request.payload.input))
-            .toEqual(['Sentence 0', 'Sentence 9']);
+        expect(browser.runtime.sendMessage.mock.calls.map(([request]) => request.payload?.input || request.action))
+            .toEqual(['Sentence 0', 'CANCEL_FETCH_TTS_AUDIO', 'Sentence 9']);
         expect(provider.synthesize).not.toHaveBeenCalled();
     });
 

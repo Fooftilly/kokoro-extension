@@ -3,6 +3,7 @@ import { MediaPipeKokoroProvider } from './mediapipe-provider.js';
 import { OnnxKokoroProvider } from './onnx-provider.js';
 import { withModelDataLock } from './model-data-lock.js';
 import { pcmToWavBlob } from './pcm-wav.js';
+import { canPlayWhileArriving, playWhileArriving, receiveClip, ServerClip } from './server-clip.js';
 
 /** Storage keys that select provider / voice / endpoint for a synthesis. */
 export const AUDIO_SETTINGS_KEYS = Object.freeze([
@@ -69,6 +70,8 @@ export class AudioManager {
         this.localActivityRevision = 0;
         this.objectUrls = new Set();
         this.generation = 0;
+        this.playbackRequest = 0;
+        this.arriving = null; // the clip that plays while it still arrives (#209)
         // Provider/voice/endpoint snapshot for this loaded player document.
         // Export and playback share it so cross-tab pending* writes cannot
         // redirect synthesis until the next initialize()/clear().
@@ -85,7 +88,12 @@ export class AudioManager {
         const activity = this.beginLocalActivity();
         this.generation++;
         this.defaultSettings = null;
-        for (const entry of this.audioCache.values()) entry.evicted = true;
+        this.arriving?.release();
+        this.arriving = null;
+        for (const entry of this.audioCache.values()) {
+            this.cancelRemoteRequest(entry);
+            entry.evicted = true;
+        }
         this.cacheWindow = null;
         // A browser download may still be reading a blob URL after its page
         // moves to a new document. Keep only leased URLs until downloads end.
@@ -194,6 +202,7 @@ export class AudioManager {
     evictAudio(index, entry) {
         if (this.audioCache.get(index) !== entry) return;
         this.audioCache.delete(index);
+        this.cancelRemoteRequest(entry);
         entry.evicted = true;
         // Reclaim an already-resolved URL immediately so memory is bounded
         // after a navigation. A pending entry may still settle later; then
@@ -321,6 +330,7 @@ export class AudioManager {
             pending: true, speculative, executing: false,
             settingsKey: wantKey,
             remoteRequestId: null,
+            clip: canPlayWhileArriving() ? new ServerClip() : null,
         };
         // Export AbortSignal is honored by the overlay awaitAbortable race and
         // by cancelPendingSynthesis after eviction — do not fold it into the
@@ -353,6 +363,38 @@ export class AudioManager {
     }
 
     /**
+     * What to play for a sentence: its complete clip, or, as soon as the first
+     * bytes of it are here, one that still arrives. That one also has `failed`
+     * (see playWhileArriving) and `complete`, the URL of the complete clip.
+     */
+    async getPlayback(index) {
+        this.arriving?.release();
+        this.arriving = null;
+        const request = ++this.playbackRequest;
+        const audio = this.getAudio(index);
+        const entry = this.audioCache.get(index);
+        const startsEarly = Boolean(entry?.clip) && await Promise.race([
+            audio.then(() => false), entry.clip.started.then(() => true)]);
+        // Nobody plays a sentence any more once another one was asked for.
+        const isLatest = request === this.playbackRequest;
+        if (!startsEarly || !isLatest || entry.clip.isComplete || entry.evicted) return { url: await audio };
+        audio.catch(() => {}); // the player asks for it only if `failed` resolves
+        this.arriving = { ...playWhileArriving(entry.clip), complete: audio };
+        return this.arriving;
+    }
+
+    /** Stop a request that the background still has open. */
+    cancelRemoteRequest(entry) {
+        const requestId = entry.remoteRequestId;
+        if (requestId == null) return;
+        entry.remoteRequestId = null;
+        void browser.runtime.sendMessage({
+            action: 'CANCEL_FETCH_TTS_AUDIO',
+            requestId,
+        })?.catch(() => {});
+    }
+
+    /**
      * Best-effort cancel of an export-owned in-flight synthesis. Does not
      * touch playback's current sentence — callers must skip that index.
      * Aborts background HTTP via requestId and local WASM via provider.cancel.
@@ -361,13 +403,7 @@ export class AudioManager {
      */
     cancelPendingSynthesis(entry) {
         if (!entry || entry.evicted) return;
-        const requestId = entry.remoteRequestId;
-        if (requestId != null) {
-            void browser.runtime.sendMessage({
-                action: 'CANCEL_FETCH_TTS_AUDIO',
-                requestId,
-            }).catch(() => {});
-        }
+        this.cancelRemoteRequest(entry);
         if (entry.executing && this.localProvider) {
             const provider = this.localProvider;
             const cancellation = Promise.resolve().then(() => provider.cancel())
@@ -487,6 +523,17 @@ export class AudioManager {
         return work;
     }
 
+    /** All of a clip that arrived in pieces, as a URL like that of any other clip. */
+    completeClip(clip, sentBytes) {
+        if (!clip?.bytes || clip.bytes !== sentBytes) {
+            throw new Error('The audio did not arrive completely');
+        }
+        clip.complete();
+        const url = URL.createObjectURL(clip.toBlob());
+        this.objectUrls.add(url);
+        return url;
+    }
+
     async remoteAudio(text, data, onRequestStart = () => {}, { entry = null } = {}) {
         if (!data.pendingApiUrl) throw new Error('Missing API URL');
         const endpoint = new URL('audio/speech', data.pendingApiUrl).href;
@@ -502,6 +549,9 @@ export class AudioManager {
         if (entry?.evicted) {
             throw new DOMException('Audio request cancelled', 'AbortError');
         }
+        // The background passes the bytes on only if it finds this port.
+        const clip = entry?.clip;
+        const closePort = clip ? receiveClip(requestId, clip) : null;
         try {
             const result = await browser.runtime.sendMessage({
                 action: 'FETCH_TTS_AUDIO',
@@ -523,8 +573,12 @@ export class AudioManager {
             if (!result || !result.success) {
                 throw new Error(result?.error || 'Background fetch failed');
             }
-            return result.dataUrl;
+            return result.dataUrl || this.completeClip(clip, result.sentBytes);
+        } catch (error) {
+            clip?.fail(error);
+            throw error;
         } finally {
+            closePort?.();
             if (entry && entry.remoteRequestId === requestId) {
                 entry.remoteRequestId = null;
             }

@@ -57,6 +57,7 @@ describe('text ONNX cannot read', () => {
             exportAudioForText: jest.fn(async (text, { settings }) =>
                 ({ url: speak(text, settings), release: jest.fn() })),
             pinAudio: jest.fn(() => jest.fn()),
+            getPlayback: async (index) => ({ url: await mockManager.getAudio(index) }),
             retainWindow: jest.fn(),
             prioritizeNavigation: jest.fn(),
             prefetch: jest.fn(),

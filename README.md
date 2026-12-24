@@ -46,7 +46,7 @@ Verified against the current source (not aspirational):
 - **Kokoro-FastAPI TTS** — speech generation via the OpenAI-compatible `/v1/audio/speech` API on a **user-configured** endpoint (default `http://127.0.0.1:8880/v1/`; localhost, LAN, or remote).
 - **Chrome & Firefox (MV3)** — separate builds under `dist/chrome` and `dist/firefox`.
 - **Selection or whole article** — context menus “Send to Kokoro TTS” (selection) and “Read Article with Kokoro TTS” (Readability-based article extract).
-- **Stream or download** — stream audio into the overlay player, or download a file.
+- **Stream or download** — stream audio into the overlay player, or download a file. In Chrome, server audio starts while the sentence still arrives; where the browser or the server's format does not allow that (Firefox cannot play MP3 in pieces), it starts once the sentence is complete.
 - **Voice mixer** — search voices from the API and blend multiple voices with weights.
 - **Voice presets and preview** — hear a short sample of the selected voice in the popup, and save up to 30 named voices with their backend and speed.
 - **Text normalization** (toggleable) — contractions, transliteration of non-Latin scripts, dates/numbers, units, URLs, emails, phones, and related pronunciation prep in `text-processor.js`.

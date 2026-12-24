@@ -160,14 +160,17 @@ describe('AudioManager', () => {
         finishRemote({ success: true, dataUrl: 'data:audio/mpeg;base64,stale' });
         await expect(first).rejects.toMatchObject({ name: 'AbortError' });
         await expect(second).rejects.toMatchObject({ name: 'AbortError' });
-        expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(1);
+        const actions = () => browser.runtime.sendMessage.mock.calls.map(([{ action }]) => action);
+        expect(actions()).toEqual(['FETCH_TTS_AUDIO', 'CANCEL_FETCH_TTS_AUDIO']);
+        const [[request], [cancel]] = browser.runtime.sendMessage.mock.calls;
+        expect(cancel.requestId).toBe(request.requestId);
 
         browser.runtime.sendMessage.mockResolvedValueOnce({
             success: true, dataUrl: 'data:audio/mpeg;base64,new',
         });
         audioManager.setSentences([{ text: 'New' }]);
         await expect(audioManager.getAudio(0)).resolves.toBe('data:audio/mpeg;base64,new');
-        expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(2);
+        expect(actions().slice(2)).toEqual(['FETCH_TTS_AUDIO']);
     });
 
     test('a failed sentence request is retried rather than permanently cached', async () => {

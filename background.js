@@ -643,6 +643,65 @@ function ttsBackendCapabilitiesResponse(request) {
     }
 }
 
+/**
+ * Players that play server audio while it arrives (#209, server-clip.js), by
+ * request id. The port only carries the bytes: the pending answer to
+ * FETCH_TTS_AUDIO is what keeps this service worker alive.
+ */
+const CLIP_PORT_PREFIX = 'kokoro-clip:';
+const clipPorts = new Map();
+
+browser.runtime.onConnect?.addListener((port) => {
+    if (!port.name.startsWith(CLIP_PORT_PREFIX) ||
+        !port.sender?.url?.startsWith(browser.runtime.getURL(''))) return;
+    const requestId = port.name.slice(CLIP_PORT_PREFIX.length);
+    clipPorts.set(requestId, port);
+    port.onDisconnect.addListener(() => {
+        clipPorts.delete(requestId);
+        cancelTtsFetch(requestId); // the player is gone, or has everything
+    });
+});
+
+function toBase64(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+}
+
+/** Pass a response on, reading each piece only after the player has the last one. */
+async function sendClip(response, port, started, signal) {
+    let received;
+    let stop;
+    const stopped = new Promise((_, reject) => {
+        stop = () => reject(new DOMException('Aborted', 'AbortError'));
+    });
+    stopped.catch(() => {});
+    port.onMessage.addListener(() => received?.());
+    signal.addEventListener('abort', stop, { once: true });
+    const reader = response.body.getReader();
+    let sentBytes = 0;
+    let firstBodyByteMs = null;
+    try {
+        while (true) {
+            const { done, value } = await Promise.race([reader.read(), stopped]);
+            if (done) return { sentBytes, firstBodyByteMs };
+            if (!value?.byteLength) continue;
+            firstBodyByteMs ??= performance.now() - started;
+            const isReceived = new Promise((resolve) => { received = resolve; });
+            port.postMessage({ chunk: toBase64(value) });
+            await Promise.race([isReceived, stopped]);
+            sentBytes += value.byteLength;
+        }
+    } catch (error) {
+        reader.cancel().catch(() => {});
+        throw error;
+    } finally {
+        signal.removeEventListener('abort', stop);
+    }
+}
+
 async function fetchTtsAudio(request) {
     const fetchController = new AbortController();
     const requestId = request.requestId;
@@ -681,6 +740,11 @@ async function fetchTtsAudio(request) {
         if (!response.ok) {
             const errText = await response.text();
             throw new Error(`API Error: ${response.status} ${errText}`);
+        }
+        const port = clipPorts.get(requestId);
+        if (port && response.body?.getReader &&
+            /^audio\/mpeg\b/i.test(response.headers.get('Content-Type') || '')) {
+            return { success: true, ...await sendClip(response, port, started, fetchController.signal) };
         }
         // Stream the body so firstBodyByteMs is time-to-first-byte, not
         // full-buffer completion. This is TTFB, not decoded/playable TTFA.
