@@ -27,10 +27,27 @@ Chromium 159, CPU only, 4 cores of a Linux server.
 - af_bella and q8f16 were measured at the same time, so their computing times are a little too high.
 - The recognizer makes mistakes of its own. "Smokey" for "Smoky" and "50" for "fifty" count as errors.
 
+## Other systems (2026-12-24)
+
+The workflow **ONNX model on other systems** measures q8 with the voice `af (pack)` on computers of GitHub (#215). It runs by hand, and for a pull request that changes the model catalog or the measurement. Results of [this run](https://github.com/Fooftilly/kokoro-extension/actions/runs/51647494447), 20 sentences each:
+
+| System | Browser | Failed sentences | Word errors | WASM memory | Computing time per second of audio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Windows Server 2025, x64 | Chromium 158 | 0 | 5.7% | 242 MB | 0.8 s |
+| Windows Server 2025, x64 | Firefox 162 | 0 | 5.7% | 242 MB | 1.1 s |
+| macOS 15, Apple processor | Chromium 158 | 0 | 5.7% | 242 MB | 2.4 s |
+| macOS 15, Apple processor | Firefox 162 | 0 | 5.7% | 242 MB | 1.6 s |
+| Ubuntu 24.04, x64 | Chromium 158 | 0 | 6.3% | 242 MB | 1.2 s |
+| Ubuntu 24.04, x64 | Firefox 162 | 0 | 5.7% | 242 MB | 1.0 s |
+| Ubuntu 24.04, ARM | Chromium 158 | 0 | 5.7% | 242 MB | 3.0 s |
+
+These are virtual computers with 3 or 4 processor cores, so the speeds say little about a computer at home. A failure there is a bug: open an issue for it.
+
 ## Not measured
 
+- **Computers and phones of people.** Windows 10 and 11, Windows on ARM, Chrome and Edge as people install them, and Android were not tried. The measurement downloads the model and speaks, but does not play the sound or use the player.
+
 - **How natural a voice sounds (MOS).** A recognizer cannot tell. It needs people who rate the same sentences without knowing which model speaks. The extension makes no claim about it.
-- **Firefox.** `docs/runtime-validation-2026-11-07.md` has its speed for q8. WASM memory was not read there.
 - **All memory of the browser process.** Only the WebAssembly memory is measured.
 - **Other precisions and WebGPU.** WebGPU also needs a computer with a graphics card.
 

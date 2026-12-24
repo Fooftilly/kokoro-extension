@@ -45,7 +45,7 @@ jobs:
       - name: Install the extension's packages and the speech recognizer
         run: |
           npm ci --ignore-scripts
-          python -m pip install --disable-pip-version-check faster-whisper==1.2.1
+          python -m pip install --disable-pip-version-check --only-binary :all: faster-whisper==1.2.1
       - name: Build
         run: npm run package:ci
       - name: Install Chromium
@@ -54,7 +54,7 @@ jobs:
           mkdir "$RUNNER_TEMP/browser"
           cd "$RUNNER_TEMP/browser"
           npm install --no-save --ignore-scripts playwright@1.65.0
-          npx playwright install chromium
+          node node_modules/playwright/cli.js install chromium
           node -p "'PLAYWRIGHT_MODULE_PATH=' + require.resolve('playwright').replace(/index\.js$/, 'index.mjs')" >> "$GITHUB_ENV"
       - name: Install Firefox
         if: matrix.browser == 'firefox'
