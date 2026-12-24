@@ -781,6 +781,17 @@ function isRunningLine(line, other, distance) {
         part === others[index] || (index % 2 === 1 && Number(others[index]) - Number(part) === distance)));
 }
 
+/**
+ * "Exercise 3" at the left or in the middle is a heading, also where each page
+ * has the next one. At the right it is a header, as in "Smith 3".
+ */
+function isNumberedHeading({ text, rows: [first] }, rows) {
+    if (!/^\p{L}+ \d+[.:]?$/u.test(text) || PDF_PAGE_NUMBER.test(text)) return false;
+    const left = rows.reduce((least, row) => Math.min(least, row.x), Infinity);
+    const right = rows.reduce((most, row) => Math.max(most, row.x + row.width), -Infinity);
+    return first.x < (left + right) / 2;
+}
+
 /** Font size of most of the text. */
 function bodyFontSize(rows) {
     const lengths = new Map();
@@ -821,6 +832,7 @@ async function findRunningRows(pdf, pageNumber, rows, options) {
         const lines = await edgeLinesOfPage(pdf, other, options);
         for (const edge of ['top', 'bottom']) {
             const isRunning = (line) => line.fontSize <= largest &&
+                !(edge === 'top' && isNumberedHeading(line, rows)) &&
                 lines[edge].some((candidate) => isRunningLine(line, candidate, distance));
             while (own[edge][counts[edge]] && isRunning(own[edge][counts[edge]])) counts[edge] += 1;
         }

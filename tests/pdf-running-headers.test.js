@@ -51,9 +51,15 @@ test.each([
     ['another text', [line('Methods', 760)], [line('Results', 760)]],
     ['a number that does not count the pages', [line('Room 5', 760)], [line('Room 9', 760)]],
     ['a heading', [line('Lesson 1', 760, 18)], [line('Lesson 2', 760, 18)]],
+    ['a heading in the size of the text', [line('Exercise 1', 760)], [line('Exercise 2', 760)]],
 ])('a first line is read when the next page has %s', async (_name, first, second) => {
     const pdf = documentOf([...first, ...body('One')], [...second, ...body('Two')]);
     expect(await read(pdf, 1)).toEqual([first[0].str, ...bodyOf('One')]);
+});
+
+test('a name with the page number at the right is a header', async () => {
+    const page = (number, word) => [line(`Smith ${number}`, 760, 10, 500), ...body(word)];
+    expect(await read(documentOf(page(1, 'One'), page(2, 'Two')), 1)).toEqual(['[Smith 1]', ...bodyOf('One')]);
 });
 
 test('a number above the footer is not the page number', async () => {
