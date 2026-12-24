@@ -295,8 +295,8 @@ function closePlayer() {
 const activePlayer = createActivePlayer({
     onReplaced: () => { if (!isPaused) pause(); },
     onCommand(command) {
-        if (command === 'NAV_NEXT') navigate(currentIndex + 1);
-        else if (command === 'NAV_PREV') navigate(currentIndex - 1);
+        if (command === 'NAV_NEXT') void navigate(currentIndex + 1);
+        else if (command === 'NAV_PREV') void navigate(currentIndex - 1);
         else if (command === 'CLOSE' && onOriginWebpage()) closePlayer();
         else return false; // the document reader stays open
         return true;
