@@ -360,6 +360,20 @@ describe('overlay playback with the real audio manager', () => {
             expect(starts).toBe(2);
         });
 
+        test('says it again at the next start if nobody could be told', async () => {
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+            const send = browser.runtime.sendMessage;
+            browser.runtime.sendMessage = jest.fn(message => (message.action === 'PLAYER_STARTED'
+                ? Promise.reject(new Error('no background')) : send(message)));
+            await open(story);
+            expect(audio.paused).toBe(false);
+            browser.runtime.sendMessage = send;
+            button('playPause').click();
+            button('playPause').click();
+            expect(starts).toBe(1);
+            warn.mockRestore();
+        });
+
         test('a sentence that is still being generated stays silent once replaced', async () => {
             holdSynthesis = true;
             await open(story);

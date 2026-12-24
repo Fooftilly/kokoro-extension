@@ -32,6 +32,7 @@ export function createActivePlayer({ onReplaced, onCommand }) {
             try {
                 await browser.runtime.sendMessage({ action: 'PLAYER_STARTED' });
             } catch (error) {
+                isActive = false; // try again at the next start
                 console.warn('Cannot pause other players', error);
             }
         },
