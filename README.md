@@ -63,7 +63,7 @@ Verified against the current source (not aspirational):
 - **Player window** — the ⧉ button moves the player from a webpage to a small window of its own, which plays on when you close the page. There, ↗ (**Go to page**) shows the page again, and opens it if you have closed it; ⧉ moves the player back into the page. Without the window, the player stays in the page as before.
 - **One voice at a time** — starting a reading pauses the one that was playing, whether in another page, the reader or the player window. The shortcuts for the next and previous sentence go to the reading that started last, from any tab.
 - **Connection status icon** — toolbar icon reflects API reachability.
-- **Three TTS backends** — Kokoro server (FastAPI), on-device MediaPipe (CPU/WASM product path), and on-device ONNX Runtime Web (WASM). Choose in the popup; install/test models on **Test TTS backends**. Local modes keep speech text on-device (no server fallback). ONNX English reading needs an opt-in CMUdict download and rejects unknown words. MediaPipe GPU is not offered until a WebGPU adapter and correct inference are verified.
+- **Three TTS backends** — Kokoro server (FastAPI), on-device MediaPipe (CPU/WASM product path), and on-device ONNX Runtime Web (WASM). Choose in the popup; install/test models on **Test TTS backends**. Local modes keep speech text on-device (no server fallback). ONNX English reading needs an opt-in CMUdict download. It reads the words in it, their regular forms (such as "hibernating"), British spellings and words with hyphens, and rejects other unknown words. MediaPipe GPU is not offered until a WebGPU adapter and correct inference are verified.
 
 ## Privacy & data handling
 

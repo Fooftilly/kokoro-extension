@@ -2002,8 +2002,10 @@ describe('EPUB file read/parse lifecycle', () => {
         await tick();
         await tick();
         expect(document.querySelector('.chapter-label').textContent).toBe('Book B 1');
-        expect(browser.storage.local.set.mock.calls.every(([value]) =>
-            value.pendingTitle.startsWith('Book B'))).toBe(true);
+        // Only document writes: a reading position from an earlier test can be saved here late.
+        const titles = browser.storage.local.set.mock.calls
+            .filter(([value]) => 'pendingTitle' in value).map(([value]) => value.pendingTitle);
+        expect(titles).toEqual(['Book B 1']);
         expect(document.getElementById('file-name-display').textContent).toBe('b.epub');
         expect(messages).toEqual(['KOKORO_READER_RELOAD']);
     });
