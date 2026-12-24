@@ -859,43 +859,36 @@ async function movePlayerToWindow(session, sender) {
     return { success: false };
 }
 
-browser.runtime.onMessage.addListener(async (request, sender) => {
-    if (request.action === "REQUEST_TTS" && request.text) {
-        if (sender.tab) {
-            // Without the tabs permission, the tab itself may come without its URL.
-            await handleTtsAction({ ...sender.tab, url: sender.tab.url || sender.url },
-                "send-to-kokoro", request.text);
-        }
-        return;
-    }
+/** What each message does. Its answer goes back to the sender. */
+const MESSAGE_HANDLERS = {
+    async REQUEST_TTS(request, sender) {
+        if (!request.text || !sender.tab) return;
+        // Without the tabs permission, the tab itself may come without its URL.
+        await handleTtsAction({ ...sender.tab, url: sender.tab.url || sender.url },
+            "send-to-kokoro", request.text);
+    },
     // Extension pages only: a content script must not open players in other tabs.
-    if (request.action === "SHOW_PLAYER_IN_TAB" && !sender?.tab) {
+    async SHOW_PLAYER_IN_TAB(request, sender) {
+        if (sender?.tab) return undefined;
         try {
             await showPlayerInTab(request.tabId, 'popup');
             return { success: true };
         } catch (error) {
             return { success: false, error: String(error?.message || error) };
         }
-    }
-    if (request.action === "SAVE_ARTICLE" && !sender?.tab) {
-        return saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved');
-    }
-    if (request.action === "PLAYER_STARTED" && sender?.tab) {
-        return setActivePlayer(sender);
-    }
-    if (request.action === "MOVE_PLAYER_TO_WINDOW") {
-        return movePlayerToWindow(request.session, sender);
-    }
-    if (request.action === "GET_TTS_BACKEND_CAPABILITIES") {
-        return ttsBackendCapabilitiesResponse(request);
-    }
-    if (request.action === "CANCEL_FETCH_TTS_AUDIO") {
-        return cancelTtsFetch(request.requestId);
-    }
-    if (request.action === "FETCH_TTS_AUDIO") {
-        return fetchTtsAudio(request);
-    }
-});
+    },
+    SAVE_ARTICLE: (request, sender) => (sender?.tab ? undefined :
+        saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved')),
+    PLAYER_STARTED: (request, sender) => (sender?.tab ? setActivePlayer(sender) : undefined),
+    MOVE_PLAYER_TO_WINDOW: (request, sender) => movePlayerToWindow(request.session, sender),
+    GET_TTS_BACKEND_CAPABILITIES: (request) => ttsBackendCapabilitiesResponse(request),
+    CANCEL_FETCH_TTS_AUDIO: (request) => cancelTtsFetch(request.requestId),
+    FETCH_TTS_AUDIO: (request) => fetchTtsAudio(request),
+};
+
+browser.runtime.onMessage.addListener(async (request, sender) => (
+    Object.hasOwn(MESSAGE_HANDLERS, request.action)
+        ? MESSAGE_HANDLERS[request.action](request, sender) : undefined));
 
 
 function blobToDataUrl(blob) {
