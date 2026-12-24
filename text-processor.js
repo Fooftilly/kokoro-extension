@@ -121,6 +121,27 @@ const SHORT_AMOUNT = new RegExp(String.raw`([$€£¥]\s?${AMOUNT}(?:(?:[kmbt]|[
     String.raw`(?:([kmbt]|[mbt]n)|\s(m|[mbt]n))(?![\p{L}\p{N}²³&])`, 'giu');
 const SHORT_BILLIONS = new RegExp(String.raw`(?<![\d.,]|\p{L})(${AMOUNT})\s?(bn)(?![\p{L}\p{N}])`, 'giu');
 
+const EUROPEAN_AMOUNT = String.raw`\d{1,3}(?:[\u0020\u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?|\d[\d.,]*(?<![.,])`;
+/** "5 €", "5m €", "5-10 €" and "2,5 Mio. €": the sign after the number (#341). */
+const AMOUNT_BEFORE_SIGN = new RegExp(String.raw`(?<![\p{L}\d.,$€£¥]|[$€£¥][\s\u00a0])((?:${EUROPEAN_AMOUNT})\s?[-–]\s?)?(${EUROPEAN_AMOUNT})` +
+    String.raw`(?:\s?(k|m|mn|mio\.?|b|bn|mrd\.?|t|tn|thousand|million|billion|trillion))?\s?([$€£¥])(?![\p{L}\p{N}])`, 'giu');
+
+/** "1.234,50" and "10 000" as "1234.50" and "10000"; "1,234.50" does not change. */
+function plainAmount(amount) {
+    const digits = amount.replace(/(?<=\d)[\u0020\u00a0\u202f](?=\d)/g, '');
+    if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(digits)) return digits.replaceAll('.', '').replace(',', '.');
+    return digits.replace(/^(\d+),(\d{1,2})$/, '$1.$2');
+}
+
+/** Writes "5m €" as "€5m", which every voice reads as an amount. */
+function moveSignToFront(text) {
+    return text.replace(AMOUNT_BEFORE_SIGN, (_match, from, amount, scale, sign) => {
+        const start = from ? plainAmount(from.replace(/\s?[-–]\s?$/, '')) + '-' : '';
+        const letters = (scale || '').toLowerCase().replace(/^mio\.?$/, 'million').replace(/^mrd\.?$/, 'billion');
+        return sign + start + plainAmount(amount) + (letters && ' ') + letters;
+    });
+}
+
 /** Writes "$2.5m" as "$2.5 million", which every voice reads as an amount. */
 function expandShortScales(text) {
     const scale = (letters) => ' ' + SHORT_SCALES[letters.toLowerCase()];
@@ -335,7 +356,7 @@ export function processContent(blocks, segmenter, {
                     /(?:(?<![\p{L}\d_])|(?<=\d(?:in)?x))(\d+)(?:in(?=x\d|\b)|-in\b(?!-))\.?/giu, '$1 inches');
 
                 // Before "3m" is taken for meters and "3bn" is split into letters.
-                spokenText = expandShortScales(spokenText);
+                spokenText = expandShortScales(moveSignToFront(spokenText));
 
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
@@ -543,24 +564,27 @@ export function processContent(blocks, segmenter, {
 
                 // 3. Fix Cubic Meters
                 spokenText = spokenText.replace(/kg\/m[3³]/gi, 'kilograms per cubic meter');
-                spokenText = spokenText.replace(/\bm³/g, 'cubic meters');
+                spokenText = spokenText.replace(/\/m³/g, ' per cubic meter').replace(/\bm³/g, 'cubic meters');
                 spokenText = spokenText.replace(/\b(\d+)\s*m3\b/gi, '$1 cubic meters');
                 spokenText = spokenText.replace(/\bcfm\b/gi, 'cubic feet per minute');
 
                 // 4. Fix Square Meters and Power
-                spokenText = spokenText.replace(/MW\/m[2²]/g, 'megawatts per square meter');
-                spokenText = spokenText.replace(/mW\/m[2²]/g, 'milliwatts per square meter');
-                spokenText = spokenText.replace(/W\/m[2²]/g, 'watts per square meter');
+                // The whole unit or nothing: not "kwatts per square meter" for "kW/m²" (#354).
+                const prefixes = { G: 'giga', M: 'mega', k: 'kilo', c: 'centi', m: 'milli' };
+                spokenText = spokenText.replace(/(?<!\p{L})([GMkm]?)W\/m[2²]/gu,
+                    (_match, prefix) => `${prefixes[prefix] || ''}watts per square meter`);
                 spokenText = spokenText.replace(/kg\/m[2²]/g, 'kilograms per square meter');
-                spokenText = spokenText.replace(/\bm²/g, 'square meters');
+                spokenText = spokenText.replace(/\/m²/g, ' per square meter').replace(/\bm²/g, 'square meters');
                 spokenText = spokenText.replace(/\b(\d+)\s*m2\b/gi, '$1 square meters');
 
                 // 5. Velocity
-                spokenText = spokenText.replace(/m\/s\b/g, 'meters per second');
+                spokenText = spokenText.replace(/(?<!\p{L})([kcm]?)m\/s\b/gu,
+                    (_match, prefix) => `${prefixes[prefix] || ''}meters per second`);
 
                 // Math Power (Refined): handle x2, y3 etc AFTER specialized units
-                spokenText = spokenText.replace(/\b([xyzabc])2\b/gi, '$1 squared');
-                spokenText = spokenText.replace(/\b([xyzabc])3\b/gi, '$1 cubed');
+                // Small letters only: "B2" and "A3" are names (#353).
+                spokenText = spokenText.replace(/\b([xyzabc])2\b/g, '$1 squared');
+                spokenText = spokenText.replace(/\b([xyzabc])3\b/g, '$1 cubed');
                 spokenText = spokenText.replace(/([xyzabc])\s*²\b/gi, '$1 squared');
                 spokenText = spokenText.replace(/([xyzabc])\s*³\b/gi, '$1 cubed');
 
@@ -855,6 +879,8 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(/\b(\d)000\b/g, '$1 thousand');
                 spokenText = spokenText.replace(/\b(\d{2})00\b/g, '$1 hundred');
 
+                // "fig", "c", "d" and "trans" can also end a sentence (#356). The numeral of "fig. IV" is a word by now.
+                const numeral = Object.values(cardinalRomanMap).join('|');
                 const abbrevMap = [
                     { regex: /\be\.?g\./gi, replacement: "for example" },
                     { regex: /\bi\.?e\./gi, replacement: "that is" },
@@ -865,20 +891,22 @@ export function processContent(blocks, segmenter, {
                     { regex: /\bfl\./gi, replacement: "flourished" },
                     // Not the software names "VS"/"VSCode". "Vs" was expanded above.
                     { regex: /\bvs\b\.?|\bVS\./g, replacement: "versus" },
+                    // "SPAIN VS ITALY", but not "NEW VS CODE UPDATE" (#342).
+                    { regex: /(?<=\b[A-Z\d]+["”')]? )VS(?= ["“'(]?(?!CODE\b)(?:[A-Z]{2,}|[A-Z]\b))/g, replacement: "versus" },
                     { regex: /\bv\./g, replacement: "versus" }, // Lowercase v. only, avoids "John V. Smith"
                     { regex: /\betc\./gi, replacement: "et cetera" },
                     { regex: /\bapprox\./gi, replacement: "approximately" },
                     { regex: /\bvol\./gi, replacement: "Volume" },
                     { regex: /\bch\./gi, replacement: "Chapter" },
-                    { regex: /\bfig\./gi, replacement: "Figure" },
+                    { regex: new RegExp(`\\bF(?:ig|IG)\\.|\\bfig\\.(?=\\s*(?:\\d|(?:${numeral})\\b))`, 'g'), replacement: "Figure" },
                     { regex: /\beq\./gi, replacement: "Equation" },
                     { regex: /\bJr\b\.?/g, replacement: "Junior" },
                     { regex: /\bSr\b\.?/g, replacement: "Senior" },
-                    { regex: /\bc\./g, replacement: "circa" },
+                    { regex: /\bc\.(?=\s*(?:\d|(?:AD|the|early|mid|late)\b))/g, replacement: "circa" },
                     { regex: /\bca\./gi, replacement: "circa" },
-                    { regex: /\bd\./g, replacement: "died" },
+                    { regex: /\bd\.(?=\s*(?:\d|(?:AD|the|circa|ca)\b))/g, replacement: "died" },
                     { regex: /\bed\./g, replacement: "edited by" },
-                    { regex: /\btrans\./gi, replacement: "translated by" },
+                    { regex: /(?<=^|[([,;]\s*)[Tt]rans\.(?:\s+by\b)?(?=\s+[A-Z])/g, replacement: "translated by" },
                     { regex: /\brec\./gi, replacement: "recensuit" },
                     { regex: /\bsc\./gi, replacement: "namely" },
                     { regex: /\bn\./g, replacement: "note" },
