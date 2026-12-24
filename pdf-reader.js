@@ -579,11 +579,25 @@ function hasRows(left, right) {
 }
 
 /**
+ * Whether most lines have three cells or more, which nearly all start with a
+ * capital letter or a digit. Lines of prose mostly go on in lowercase.
+ */
+function isTable(lines) {
+    const cells = lines.map((line) => line.filter((row, index) => (
+        index === 0 || row.x - rightEdge(line[index - 1]) > row.fontSize * 0.8)));
+    const all = cells.flat();
+    const starts = all.filter(({ str }) => /^\P{L}*[\p{Lu}\p{N}]/u.test(str));
+    return quartile(cells.map((row) => row.length), 2) >= 3 && starts.length >= all.length * 0.8;
+}
+
+/**
  * Forms, tables, numbered lists and tables of contents have short cells side
  * by side. They are read row by row, unlike columns of flowing text.
  */
 function areColumns(left, right) {
-    const minimumEms = hasRows(left, right) ? MIN_ALIGNED_COLUMN_EMS : MIN_COLUMN_EMS;
+    const sideBySide = hasRows(left, right);
+    if (sideBySide && isTable(baselineLines(left.concat(right).flat()))) return false;
+    const minimumEms = sideBySide ? MIN_ALIGNED_COLUMN_EMS : MIN_COLUMN_EMS;
     return isProse(left, minimumEms) && isProse(right, minimumEms);
 }
 

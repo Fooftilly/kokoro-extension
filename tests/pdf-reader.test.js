@@ -303,9 +303,15 @@ describe('text item ordering and paragraph grouping', () => {
                 ['Paris', 'The capital of France and its largest city'], ['Rome', 'The capital of Italy, on the Tiber'],
                 ['Vienna', 'The capital of Austria, on the Danube'], ['Prague', 'The capital of the Czech Republic'],
             ]],
+            ['a table with three wide columns', [
+                ['Finance and accounting', 'Close the books of last year', 'End of January'],
+                ['Human resources department', 'Train the new team leaders', 'Middle of April'],
+                ['Information technology', 'Replace the old mail server', 'Start of June'],
+                ['Warehouse and logistics', 'Count the stock of all shelves', '30 September'],
+            ]],
         ])('%s is read row by row', (_name, rows) => {
-            const items = rows.flatMap(([left, right], i) => [
-                ...words(left, 50, 700 - i * 20), ...words(right, 260, 700 - i * 20)]);
+            const items = rows.flatMap((cells, i) => cells.flatMap((cell, k) =>
+                words(cell, 50 + k * 210, 700 - i * 20)));
             expect(blocksFromPdfTextContent({ items }).map((block) => block.content).join(' '))
                 .toBe(rows.flat().join(' '));
         });
