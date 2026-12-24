@@ -261,7 +261,7 @@ describe('spoken article text is found again on the page', () => {
             ['p', '<p id="fn1">A short note.</p>'],
             ['div', '<div id="fn1"><p>A short</p><p>note.</p></div>'],
         ])('a note in a %s leaves the text', async (_tag, note) => {
-            mount(`<p id="target">It is short.<sup><a href="${location.href}#fn1">1</a></sup></p>${note}`);
+            mount(`<p id="target">It is short.<sup><a href="http://localhost/#fn1">1</a></sup></p>${note}`);
             const { content } = await readSentences();
             expect(content.map(b => b.content)).toContain('It is short.');
             expect(content.map(b => b.content).join(' ')).not.toContain('note.');
