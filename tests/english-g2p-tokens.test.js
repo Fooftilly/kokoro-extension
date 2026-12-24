@@ -192,6 +192,9 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['Vitamin™ © books', 'vˈaɪtəmən bˈʊks'],
             ['He said the books.² Then² he left', 'hˈi sˈɛd ðə bˈʊks. ðˈɛn hˈi lˈɛft'],
             ['He² is³ left', 'hˈi ˈɪz lˈɛft'],
+            ["The students'³ budget, O'Brien's³ and man's⁴ books",
+                'ðə stˈudənts bˈʌʤɪt, oʊbɹˈaɪənz ənd mˈænz bˈʊks'],
+            ["Man’s⁴ books, man’s² books", 'mˈænz bˈʊks, mˈænz bˈʊks'],
             ['The budget (he said)³ is² (US)² big', 'ðə bˈʌʤɪt (hˈi sˈɛd) ˈɪz (jˈu ˈɛs) bˈɪɡ'],
         ])('leaves out symbols without words: %s', (text, expected) => {
             expect(spell(text)).toBe(expected);
