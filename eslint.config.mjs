@@ -43,6 +43,8 @@ export default [
       'dist/**',
       'node_modules/**',
       'coverage/**',
+      '.stryker-tmp/**',
+      'reports/**',
       'assets/**',
       'eslint.config.mjs',
     ],

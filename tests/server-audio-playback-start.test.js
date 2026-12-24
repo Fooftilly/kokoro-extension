@@ -125,4 +125,41 @@ describe('waitServerAudioPlaybackStart', () => {
             expect(audio._listeners.get('playing') || []).toHaveLength(0);
             expect(audio._listeners.get('error') || []).toHaveLength(0);
         });
+
+    test('plays muted from the start, and leaves no timer behind', async () => {
+        jest.useFakeTimers();
+        try {
+            const audio = fakeAudio({
+                playImpl: () => {
+                    expect(audio.muted).toBe(true);
+                    expect(audio.currentTime).toBe(0);
+                    for (const handler of audio._listeners.get('playing')) handler();
+                },
+            });
+            await waitServerAudioPlaybackStart(audio); // play() returns nothing here
+            expect(jest.getTimerCount()).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    test.each([[0, 0], [-1, 1], [NaN, 1], [undefined, 1]])(
+        'timeoutMs %s sets %s timers', async (timeoutMs, timers) => {
+            jest.useFakeTimers();
+            try {
+                const audio = fakeAudio({ playImpl: () => new Promise(() => {}) });
+                const started = waitServerAudioPlaybackStart(audio, { timeoutMs });
+                expect(jest.getTimerCount()).toBe(timers);
+                for (const handler of audio._listeners.get('error')) handler();
+                await expect(started).rejects.toThrow(/failed to start/);
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
+    test.each([[{ message: 'blocked' }, 'blocked'], ['no sound', 'no sound']])(
+        'reports a rejection that is not an Error: %j', async (reason, message) => {
+            const audio = fakeAudio({ playImpl: () => Promise.reject(reason) });
+            await expect(waitServerAudioPlaybackStart(audio)).rejects.toThrow(new Error(message));
+        });
 });

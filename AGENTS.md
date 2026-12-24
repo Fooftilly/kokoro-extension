@@ -78,6 +78,11 @@ npm run package        # build + zip packages (Chrome zip + web-ext Firefox zip)
 - `npm run knip:shipped` leaves out the tests and scripts, and so also reports shipped files and dependencies that only those use. CI runs both. `npx knip --production` adds exports, some of which exist for the tests.
 - `node scripts/verify-knip.mjs` checks that Knip still finds unused files and dependencies, also those that only a test uses.
 
+### Mutation testing (Stryker)
+
+- `npm run mutation` changes the audio code in 910 small ways and shows which ones no test notices. It is advisory, takes about 20 minutes, and is not part of `npm test`. See `docs/mutation-testing.md`.
+- Never weaken an assertion, raise a timeout, or test an implementation detail only to raise the score.
+
 ## Regression expectations before a PR
 
 1. Add or update **targeted Jest tests** for the changed behavior.
