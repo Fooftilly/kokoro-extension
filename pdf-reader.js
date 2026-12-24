@@ -735,6 +735,34 @@ function lineJoinGaps(lines) {
     return limits;
 }
 
+const WORD_INFLECTION = /^(?:e?s|e?d|e?rs?|ing|ly|al|ions?)$/;
+
+/** Whether the page has this word, or another form of a long one ("compiled"). */
+function isKnownWord(word, known) {
+    if (known.has(word)) return true;
+    if (word.length < 6) return false;
+    return [...known].some((other) => {
+        const [short, long] = word.length < other.length ? [word, other] : [other, word];
+        return short.length > 5 && long.startsWith(short) &&
+            WORD_INFLECTION.test(long.slice(short.length));
+    });
+}
+
+/**
+ * LaTeX writes "com-/piler" with an ASCII hyphen, as in "well-/known". Where
+ * the page has "compiler" and not "com-piler", the hyphen is the line break's
+ * and becomes U+2010.
+ */
+function markLineBreakHyphens(lines) {
+    const known = new Set(lines.flatMap((line) => line.text.toLowerCase().match(/[\p{L}-]+/gu) || []));
+    return lines.map((line, index) => {
+        const start = /(\p{L}[\p{L}-]*)-$/u.exec(line.text)?.[1].toLowerCase();
+        const end = start && /^\p{Ll}+/u.exec(lines[index + 1]?.text || '')?.[0];
+        if (!end || known.has(start + '-' + end) || !isKnownWord(start + end, known)) return line;
+        return { ...line, text: line.text.slice(0, -1) + '\u2010' };
+    });
+}
+
 /** Whether a line is long enough to have wrapped, not a one-line paragraph. */
 function looksWrapped(line, next, gap, typicalWidth) {
     if (!line.width) return true;
@@ -747,7 +775,8 @@ function looksWrapped(line, next, gap, typicalWidth) {
 
 function joinPdfLines(current, next) {
     // A soft hyphen between letters is the line break's. So is U+2010 before a
-    // lowercase letter. An ASCII "-" is kept: "well-/known" looks the same.
+    // lowercase letter. An ASCII "-" is kept: "well-/known" looks the same, so
+    // markLineBreakHyphens() has replaced those that it is sure of.
     if ((/\p{L}\u00ad$/u.test(current) && /^\p{L}/u.test(next)) ||
         (/\p{L}\u2010$/u.test(current) && STARTS_LOWERCASE.test(next))) {
         return current.slice(0, -1) + next;
@@ -756,7 +785,7 @@ function joinPdfLines(current, next) {
 }
 
 function groupPdfParagraphs(orderedItems) {
-    const lines = groupPdfLines(orderedItems);
+    const lines = markLineBreakHyphens(groupPdfLines(orderedItems));
     if (!lines.length) return [];
     const limits = lineJoinGaps(lines);
     const typicalWidth = quartile(lines.map((line) => line.width), 3);

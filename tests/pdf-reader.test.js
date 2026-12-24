@@ -831,6 +831,23 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
             expect(lines([[first, 700], [second, 686]])).toEqual([expected]);
         });
 
+        test.each([
+            ['the same word', 'compiler', 'A com-', 'piler runs.', 'A compiler runs.'],
+            ['another form of it', 'compilers', 'It com-', 'piles.', 'It com-piles.'],
+            ['a longer form of it', 'Interpreters', 'An inter-', 'preter runs.', 'An interpreter runs.'],
+            ['a shorter form of it', 'discover', 'We discov-', 'ered it.', 'We discovered it.'],
+            ['both spellings', 'runtime and run-time', 'The run-', 'time is short.', 'The run-time is short.'],
+            ['only a part of it', 'known', 'A well-', 'known fact.', 'A well-known fact.'],
+            ['a word with the same start', 'interpreter', 'From interpreter-', 'to native.', 'From interpreter-to native.'],
+        ])('an ASCII hyphen at the end of a line, with %s on the page (#198)', (_name, seen, first, second, expected) => {
+            expect(lines([[`Seen: ${seen}.`, 740], [first, 700], [second, 686]]))
+                .toEqual([`Seen: ${seen}.`, expected]);
+        });
+
+        test('a hyphen at the end of the page stays (#198)', () => {
+            expect(lines([['The words preundefined and pre-', 700]])).toEqual(['The words preundefined and pre-']);
+        });
+
         test('reads a soft hyphen inside a line as a hyphen (#282)', () => {
             expect(lines([['Pages 10\u00ad12 of the well\u00adknown report.', 700]]))
                 .toEqual(['Pages 10-12 of the well-known report.']);
