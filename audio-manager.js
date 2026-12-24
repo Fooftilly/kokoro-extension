@@ -455,8 +455,7 @@ export class AudioManager {
         // across sessions; never concurrently invoke the same engine.
         const generation = this.generation;
         const abortSignal = this.abortController.signal;
-        // q8 is the only ONNX model accepted for regular text playback. Model
-        // manager still permits separate diagnostic tests of q8f16.
+        // q8 is the only ONNX model in the catalog.
         const variant = backend === globalThis.KokoroTtsProviders.MEDIAPIPE
             ? (data.pendingMediaPipeVariant || 'cpu') : 'q8';
         const onnxVoiceAsset = data.pendingOnnxVoiceAsset || 'voices/af.bin';

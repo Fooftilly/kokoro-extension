@@ -71,6 +71,8 @@ The maintainer reran all four selectable local model tests from the installed Ch
 | MediaPipe CPU | — | — | Failed task creation: `No tokenizer found in the model for model type: tf_lite_prefill_decode` |
 | MediaPipe GPU | — | — | Same task creation failure; this is not evidence that WebGPU was used |
 
+**Later result:** q8f16 fails on ordinary sentences and is no longer in the catalog. See [ONNX model measurements](onnx-model-measurements.md).
+
 The optional English pronunciation dictionary is installed at its verified 3.6 MB size. The q8 sample p50 is ~4.8% lower than q8f16; with only three runs and IPA input, this is neither a production performance ranking nor a long-form/English throughput measurement. Prior capability preflight reported `webgpu.status=no-adapter`; the GPU failure must not be interpreted as a functional WebGPU benchmark.
 
 ### Targeted next diagnostic: inspect MediaPipe container tokenizer sections

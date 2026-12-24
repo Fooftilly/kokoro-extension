@@ -4140,7 +4140,7 @@ try {
         });
         await saveReport();
 
-        // #57 / #61 / KE-53: observe catalog (incl. onnx-q8f16) then assert
+        // #57 / #61 / KE-53: observe the catalog, then assert
         // only onnx-q8 + MediaPipe CPU are accepted/measured.
         liveHeartbeat('model-variants-disclosure-start');
         const {

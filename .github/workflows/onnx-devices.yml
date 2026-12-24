@@ -1,0 +1,82 @@
+name: ONNX model on other systems
+
+# Speaks 20 sentences with the real ONNX model on Windows, macOS and ARM (#215). It
+# downloads about 100 MB from Hugging Face for each job, so it runs only by hand, or when
+# a pull request changes this workflow, the measurement, or the model.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/onnx-devices.yml'
+      - 'scripts/measure-onnx-model.mjs'
+      - 'scripts/onnx-measurements.mjs'
+      - 'model-catalog.js'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.browser }} on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2025, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+        browser: [chromium, firefox]
+        exclude:
+          # Mozilla has no release build that this job could install.
+          - system: ubuntu-24.04-arm
+            browser: firefox
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Install the extension's packages and the speech recognizer
+        run: |
+          npm ci --ignore-scripts
+          python -m pip install --disable-pip-version-check --only-binary :all: faster-whisper==1.2.1
+      - name: Build
+        run: npm run package:ci
+      - name: Install Chromium
+        if: matrix.browser == 'chromium'
+        run: |
+          mkdir "$RUNNER_TEMP/browser"
+          cd "$RUNNER_TEMP/browser"
+          npm install --no-save --ignore-scripts playwright@1.65.0
+          node node_modules/playwright/cli.js install chromium
+          node -p "'PLAYWRIGHT_MODULE_PATH=' + require.resolve('playwright').replace(/index\.js$/, 'index.mjs')" >> "$GITHUB_ENV"
+      - name: Install Firefox
+        if: matrix.browser == 'firefox'
+        id: firefox
+        uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1
+        with:
+          firefox-version: latest
+      - name: Install geckodriver
+        if: matrix.browser == 'firefox'
+        uses: browser-actions/setup-geckodriver@5ef1526ed36211ab6cb531ec1cfb11f924ca2dee
+        with:
+          geckodriver-version: '0.37.1'
+      - name: Measure
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+          FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
+          GECKODRIVER_PATH: geckodriver
+        run: node scripts/measure-onnx-model.mjs ${{ matrix.browser }} q8 voices/af.bin audio
+      - name: Upload the audio
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audio-${{ matrix.browser }}-${{ matrix.system }}
+          path: audio
+          if-no-files-found: ignore

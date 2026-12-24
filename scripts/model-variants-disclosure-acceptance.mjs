@@ -1,7 +1,7 @@
 /**
  * #57 / #61 / KE-53 — other model variants + verified-GPU-when-offered disclosure.
  * Dual scopes accept only onnx-q8 + MediaPipe CPU. Catalog may still list other
- * variants (e.g. onnx-q8f16); those must be observed and marked unmeasured.
+ * variants (e.g. onnx-voice-af-bella); those must be observed and marked unmeasured.
  * Shared by Chromium + Firefox dual live harnesses + Jest contracts.
  *
  * Callers pass listModelVariants() results (or keys) — do not import
@@ -12,7 +12,7 @@
 export const ACCEPTED_MODEL_VARIANTS = Object.freeze(['mediapipe-cpu', 'onnx-q8']);
 
 /** Catalog key that must appear among non-accepted offered variants. */
-export const REQUIRED_NON_ACCEPTED_CATALOG_VARIANT = 'onnx-q8f16';
+export const REQUIRED_NON_ACCEPTED_CATALOG_VARIANT = 'onnx-voice-af-bella';
 
 export const MODEL_VARIANTS_DISCLOSURE_NEEDLE =
     'other catalog variants not measured; only onnx-q8 + mediapipe-cpu accepted; ' +
@@ -113,7 +113,7 @@ function assertObservedCatalogEvidence(block, expectedAccepted) {
 }
 
 function assertHonestyFlags(block) {
-    // Catalog offers extras (e.g. onnx-q8f16) — honesty must not claim they
+    // Catalog offers extras (e.g. onnx-voice-af-bella) — honesty must not claim they
     // are absent from the product catalog.
     if (block.otherCatalogVariantsOffered !== true) {
         throw Error(
@@ -156,7 +156,7 @@ function assertDisclosureNeedle(block) {
 
 /**
  * Assert dual disclosure against catalog evidence + honesty flags.
- * Fail closed if onnx-q8f16 (or other non-accepted catalog keys) are missing
+ * Fail closed if onnx-voice-af-bella (or other non-accepted catalog keys) are missing
  * from observedCatalogVariantKeys, or if non-accepted variants are claimed measured.
  *
  * @param {object} report
