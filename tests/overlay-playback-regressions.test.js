@@ -966,6 +966,46 @@ describe('overlay playback with the real audio manager', () => {
             expect(status()).toBe('Your skip settings leave nothing to read here.');
         });
 
+        describe('reading on passes a chapter without anything to read (#351)', () => {
+            const revisions = () => endedMessages().map(([message]) => message.revision);
+            const picture = [{ type: 'image', src: 'data:image/png;base64,AAAA' }];
+            const russian = [{ type: 'text', content: 'Привет, мир.' }];
+
+            async function openEmpty(revision, content, more = {}) {
+                Object.assign(local, article('Plate', 'x'), {
+                    pendingContent: content, pendingAutoplay: true, pendingContinuousReader: true,
+                    pendingReaderReloadRevision: revision, ...more,
+                });
+                fromReader('RELOAD_DATA');
+                await flush();
+            }
+
+            test('several in a row, up to the end of the book', async () => {
+                await openEmpty(2, picture);
+                await openEmpty(3, [{ type: 'text', content: '* * *' }]);
+                await openEmpty(4, russian, { pendingTtsBackend: 'onnx' });
+                expect(revisions()).toEqual([1, 2, 3, 4]);
+                fromReader({ type: 'KOKORO_READER_LAST_CHAPTER', revision: 4 });
+                expect(status()).toBe('Done');
+                await openChapter(5, 'Chapter five text.');
+                expect(status()).toBe('Playing sentence 1/1');
+                expect(audio.paused).toBe(false);
+            });
+
+            test('but not when it was chosen, when paused, or without continuous reading', async () => {
+                await openEmpty(2, picture, { pendingContinuousReader: false });
+                expect(status()).toBe('Done');
+                await openEmpty(3, picture);
+                expect(revisions()).toEqual([1]);
+                await openChapter(4, 'Chapter four text.');
+                await end();
+                button('playPause').click();
+                await openEmpty(5, picture);
+                expect(revisions()).toEqual([1, 4]);
+            });
+
+        });
+
         test('Close cancels the timer, and media keys then start nothing (#204)', async () => {
             button('sleepTimer').value = '15';
             button('sleepTimer').dispatchEvent(new Event('change'));
@@ -999,6 +1039,114 @@ describe('overlay playback with the real audio manager', () => {
             await openChapter(2, 'Chapter two text.');
             await end();
             expect(endedMessages()).toHaveLength(2);
+        });
+    });
+
+    describe('Retry and new chapters keep what the user has (#335, #350)', () => {
+        const defaults = { defaultSpeed: '1.0', defaultVolume: '1' };
+        const chosen = () => [audio.playbackRate, button('speed').value, audio.volume, button('volumeControl').value];
+        const story = {
+            ...article('Story', 'x'),
+            pendingContent: [
+                { type: 'text', content: 'Sentence one is here. Sentence two is here.' },
+                { type: 'text', content: 'Sentence three is here. Sentence four is here. Sentence five is here.' },
+            ],
+        };
+
+        function choose() {
+            for (const [id, value, event] of [['speed', '1.5', 'change'], ['volumeControl', '0.4', 'input']]) {
+                button(id).value = value;
+                button(id).dispatchEvent(new Event(event));
+            }
+        }
+
+        async function sendChapter(revision, snapshot = {}) {
+            window.dispatchEvent(new MessageEvent('message', {
+                source: window.parent, origin: window.location.origin,
+                data: { type: 'KOKORO_READER_RELOAD', snapshot: {
+                    ...article('Chapter', 'Chapter text ' + revision + '.'),
+                    pendingReaderSessionId: 'tab', pendingReaderReloadRevision: revision,
+                    pendingDocumentGeneration: 1, ...snapshot,
+                } },
+            }));
+            await flush();
+        }
+
+        beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
+        afterEach(() => console.error.mockRestore());
+
+        test('Retry plays, also in a reader that does not start by itself', async () => {
+            failSynthesis = true;
+            await open({ ...story, pendingAutoplay: false });
+            failSynthesis = false;
+            button('retry').click();
+            await flush();
+            expect(status()).toBe('Playing sentence 1/5');
+            expect(audio.paused).toBe(false);
+        });
+
+        test('Retry asks for the failed sentence of its block, and keeps speed and volume', async () => {
+            sync = { ...defaults };
+            await open(story);
+            choose();
+            failSynthesis = true;
+            document.querySelectorAll('.sentence')[3].click();
+            await flush();
+            expect(status()).toMatch(/^Error playing audio/);
+            failSynthesis = false;
+            requests = [];
+            button('retry').click();
+            await flush();
+            expect(status()).toBe('Playing sentence 4/5');
+            expect(requests[0].text).toBe('Sentence four is here.');
+            expect(audio.paused).toBe(false);
+            expect(chosen()).toEqual([1.5, '1.5', 0.4, '0.4']);
+        });
+
+        test('other chapters keep speed and volume; another document has the defaults', async () => {
+            window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
+            sync = { ...defaults };
+            await open({});
+            await sendChapter(1);
+            expect(chosen()).toEqual([1, '1.0', 1, '1']);
+            choose();
+            await sendChapter(2);
+            expect(chosen()).toEqual([1.5, '1.5', 0.4, '0.4']);
+            // The next article of the reading list, from a website with a profile.
+            await sendChapter(3, { pendingSiteSettings: { defaultSpeed: '2.0' } });
+            expect(chosen()).toEqual([1.5, '1.5', 0.4, '0.4']);
+            await sendChapter(4, { pendingDocumentGeneration: 2, pendingSiteSettings: { defaultSpeed: '2.0' } });
+            expect(chosen()).toEqual([2, '2.0', 1, '1']);
+        });
+
+        test('the reading list goes on after an unreadable article by the failure alone (#351)', async () => {
+            window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
+            const posted = jest.spyOn(window, 'postMessage').mockImplementation(() => {});
+            const list = { pendingContinuousReader: true, pendingIsReadingList: true };
+            await open({});
+            await sendChapter(1, list);
+            await end();
+            await sendChapter(2, { ...article('Story', 'Привет, мир.'), ...list, pendingTtsBackend: 'onnx' });
+            expect(posted.mock.calls.map(([message]) => message).filter(({ type }) =>
+                /CHAPTER_ENDED|PLAYBACK_FAILED/.test(type)).map(({ type, revision }) => type + revision))
+                .toEqual(['KOKORO_READER_CHAPTER_ENDED1', 'KOKORO_READER_PLAYBACK_FAILED2']);
+            posted.mockRestore();
+        });
+
+        test('the switch for skipped text keeps them, another article on a page does not', async () => {
+            sync = { ...defaults, skipRules: { links: true } };
+            const page = { ...story, pendingContent: [
+                ...story.pendingContent, { type: 'text', content: 'https://example.com/data' }] };
+            await open(page);
+            choose();
+            button('skipRuleToggle').click();
+            await flush();
+            expect(chosen()).toEqual([1.5, '1.5', 0.4, '0.4']);
+            window.dispatchEvent(new MessageEvent('message', {
+                data: 'RELOAD_DATA', source: window.parent, origin: window.location.origin,
+            }));
+            await flush();
+            expect(chosen()).toEqual([1, '1.0', 1, '1']);
         });
     });
 

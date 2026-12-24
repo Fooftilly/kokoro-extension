@@ -27,6 +27,7 @@ const textDisplay = document.getElementById('text-display');
 const seekBackBtn = document.getElementById('seekBack');
 const seekFwdBtn = document.getElementById('seekFwd');
 const speedSelect = document.getElementById('speed');
+const volumeSlider = document.getElementById('volumeControl');
 const retryBtn = document.getElementById('retry');
 const closeBtn = document.getElementById('close');
 const collapseBtn = document.getElementById('collapse');
@@ -1411,6 +1412,8 @@ window.addEventListener('message', (event) => {
         readerSnapshot.pendingDocumentGeneration) {
         sleepTimer.cancel();
         readingSkippedText = false;
+        chosenSpeed = null;
+        chosenVolume = null;
     }
     readerSnapshot = snapshot;
     void initialize();
@@ -1446,8 +1449,28 @@ if (sleepSelect) {
     sleepSelect.addEventListener('change', () => sleepTimer.set(sleepSelect.value));
 }
 
-speedSelect.addEventListener('change', (e) => {
-    audioEl.playbackRate = parseFloat(e.target.value);
+/** Set in the player. They win over the defaults until another text is opened (#350). */
+let chosenSpeed = null;
+let chosenVolume = null;
+
+function setSpeed(speed) {
+    speedSelect.value = speed;
+    audioEl.playbackRate = Number.parseFloat(speed);
+}
+
+function setVolume(volume) {
+    audioEl.volume = Number.parseFloat(volume);
+    if (volumeSlider) volumeSlider.value = volume;
+}
+
+speedSelect.addEventListener('change', () => {
+    chosenSpeed = speedSelect.value;
+    setSpeed(chosenSpeed);
+});
+
+volumeSlider?.addEventListener('input', () => {
+    chosenVolume = volumeSlider.value;
+    setVolume(chosenVolume);
 });
 
 audioEl.addEventListener('ratechange', () => {
@@ -1460,6 +1483,15 @@ audioEl.addEventListener('ratechange', () => {
 skipRuleToggle.addEventListener('click', toggleSkippedText);
 
 retryBtn.addEventListener('click', () => {
+    // Without sentences the text was not loaded, so it starts where it was to start.
+    const failed = sentences[currentIndex];
+    if (failed) {
+        const blockStart = sentences.findIndex(s => s.blockIndex === failed.blockIndex);
+        ownPlaybackData = {
+            ...ownPlaybackData, pendingAutoplay: true,
+            pendingStartIndex: failed.blockIndex, pendingStartSentence: currentIndex - blockStart,
+        };
+    }
     void initialize({ retry: true });
 });
 
@@ -1707,32 +1739,19 @@ async function initialize({ retry = false } = {}) {
     mediaControls.setTitle(titleEl.textContent);
     if (windowSessionId()) document.title = titleEl.textContent;
 
-    // Set defaults
-    if (data.defaultSpeed) {
-        audioEl.playbackRate = parseFloat(data.defaultSpeed);
-        speedSelect.value = data.defaultSpeed;
-    }
-
-    const volumeSlider = document.getElementById('volumeControl');
-    if (data.defaultVolume) {
-        audioEl.volume = parseFloat(data.defaultVolume);
-        if (volumeSlider) volumeSlider.value = data.defaultVolume;
-    }
-
     if (handedOver) {
-        speedSelect.value = handedOver.speed;
-        audioEl.playbackRate = Number.parseFloat(handedOver.speed);
-        audioEl.volume = handedOver.volume;
-        if (volumeSlider) volumeSlider.value = handedOver.volume;
+        chosenSpeed = handedOver.speed;
+        chosenVolume = handedOver.volume;
         sleepTimer.set(...handedOver.sleep);
         if (handedOver.isActive) void activePlayer.start(); // also while paused
+    } else if (!retry && onOriginWebpage()) { // another article
+        chosenSpeed = null;
+        chosenVolume = null;
     }
-
-    if (volumeSlider) {
-        volumeSlider.addEventListener('input', (e) => {
-            audioEl.volume = parseFloat(e.target.value);
-        });
-    }
+    const speed = chosenSpeed ?? data.defaultSpeed;
+    if (speed) setSpeed(speed);
+    const volume = chosenVolume ?? data.defaultVolume;
+    if (volume != null && volume !== '') setVolume(volume);
 
     // Pipeline
     // Use structured content if available, fallback to text
@@ -1798,13 +1817,19 @@ async function initialize({ retry = false } = {}) {
     } else {
         navigate(initialIndex, shouldAutoplay);
     }
-    if (sentences.length === 0 && result.skippedCount > 0) {
+    const isUnreadable = sentences.length === 0 && result.skippedCount > 0;
+    if (isUnreadable) {
         statusEl.textContent = ONNX_NOTHING_TO_READ;
         if (shouldAutoplay) reportPlaybackFailure();
     } else if (nothingFromStart ||
         (sentences.length === 0 && Object.keys(result.skippedByRule || {}).length > 0)) {
         statusEl.textContent = 'Your skip settings leave nothing to read here.';
-        if (continuesReading && shouldAutoplay) requestNextChapter();
+    }
+    // Reading on also passes a picture page and a chapter that the voice cannot read (#351).
+    // The reading list goes on by itself after the failure above.
+    if ((nothingFromStart || sentences.length === 0) && continuesReading && shouldAutoplay &&
+        continuousReaderEnabled && !(isUnreadable && data.pendingIsReadingList)) {
+        requestNextChapter();
     }
 }
 
@@ -2349,6 +2374,7 @@ function showPlaybackError(e, requestId) {
     loadedIndex = null;
     audioEl.removeAttribute('src');
     audioEl.load();
+    audioEl.playbackRate = Number.parseFloat(speedSelect.value); // load() resets it
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
     statusEl.textContent = playbackErrorStatus();
