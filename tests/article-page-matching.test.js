@@ -270,11 +270,11 @@ describe('spoken article text is found again on the page', () => {
 
         test('text before the link and links to other pages are left alone', async () => {
             mount(`<p id="p5">Rule five is about noise.</p><p id="target">Rule <a href="#p5">5</a> and page
-                <a href="https://example.com/other#p6">6</a> apply.</p><p id="p6">Rule six is about light.</p>`);
+                <a href="https://example.com/other#p6">6</a>, or <a href="?page=2#p6">6</a> apply.</p><p id="p6">Rule six is about light.</p>`);
             const { content, sentences } = await readSentences();
             const texts = content.map(b => b.content);
             expect(texts).toEqual(expect.arrayContaining(
-                ['Rule five is about noise.', 'Rule 5 and page 6 apply.', 'Rule six is about light.']));
+                ['Rule five is about noise.', 'Rule 5 and page 6, or 6 apply.', 'Rule six is about light.']));
             expect(highlight(sentences.find(s => s.text.startsWith('Rule 5')))?.id).toBe('target');
         });
     });

@@ -57,7 +57,11 @@
 
     const FOOTNOTE_LABEL = /^\[?\(?\d+\)?\]?$/;
 
-    const pageOf = ({ host, pathname }) => host + pathname.replace(/\/$/, '');
+    /** A link can leave out the query of the page, but not have another one. */
+    function isSamePage(target, page) {
+        const pathOf = ({ host, pathname }) => host + pathname.replace(/\/$/, '');
+        return pathOf(target) === pathOf(page) && (!target.search || target.search === page.search);
+    }
 
     /** Fragment id of a numeric footnote link such as "1" or "[1]" to the same page. */
     function footnoteTargetId(link, pageUrl = link.ownerDocument.location?.href) {
@@ -66,7 +70,7 @@
         const hashIndex = href.indexOf('#');
         if (hashIndex === -1) return '';
         try {
-            if (hashIndex > 0 && pageOf(new URL(href, pageUrl)) !== pageOf(new URL(pageUrl))) return '';
+            if (hashIndex > 0 && !isSamePage(new URL(href, pageUrl), new URL(pageUrl))) return '';
         } catch { return ''; }
         return href.slice(hashIndex + 1);
     }
