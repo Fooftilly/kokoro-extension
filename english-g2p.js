@@ -38,10 +38,10 @@ const SYMBOL_WORDS = Object.freeze({
     '≈': 'about', '≠': 'not equal to', '≤': 'at most', '≥': 'at least',
     '¢': 'cents', '¥': 'yen', '₹': 'rupees', '₽': 'rubles', ...FRACTION_WORDS, '½': 'half',
 });
-const AMOUNT = /^\s?[-−]?[$€£¥]?[\d½⅓⅔¼¾⅛]/;
+const AMOUNT = /^\s?[-−]?\p{Sc}?[\d½⅓⅔¼¾⅛]/u;
 // After any other word or remark in brackets ("is²", "(WHO)²"), or after a year,
 // it is the number of a footnote.
-const POWER_BASE = /(?:^|[^a-z])(?:[a-z]|[cdkm]m|ft|mi)$|(?<!(?:^|\D)(?:1\d|20)\d\d)(?<=\d)$|\((?:\d+|[a-z])\)$|(?:meters|feet)$/i;
+const POWER_BASE = /(?:^|[^a-z])(?:[a-z]|[cdkm]m|ft|mi)$|(?<!(?:^|\D)(?:1\d|20)\d\d\s?)(?<=\d\s?)$|\((?:\d+|[a-z])\)$|(?:meters|feet)$/i;
 /** Words for a symbol only after the first pattern and before the second one. */
 const SYMBOL_WORDS_IN_PLACE = Object.freeze({
     // Elsewhere they are part of a menu path ("File > Open") or of code.
@@ -334,7 +334,7 @@ function plainCharacters(text) {
     return text.replace(/[\p{Cf}\uFE0E\uFE0F]/gu, '')
         .replace(/[\u2010\u2011]/g, '-')
         // "²" and "³" have words of their own. A year has a footnote, and "¹" is always one.
-        .replace(/(?<=\d)(?<!(?:^|\D)(?:1\d|20)\d\d)\s?(?![²³¹](?![⁰¹²³⁴-⁹]))(⁻?[⁰¹²³⁴-⁹]+)/gu,
+        .replace(/(?<=\d|(?<!\p{L})[a-z])(?<!(?:^|\D)(?:1\d|20)\d\d)\s?(?![²³¹](?![⁰¹²³⁴-⁹]))(⁻?[⁰¹²³⁴-⁹]+)(?![⁺⁻])/giu,
             (_match, power) => '^' + power.normalize('NFKD'))
         .replace(/(?<=[<>~=≈≤≥]\s?)\.(?=\d)/g, '0.')
         .replace(/(?![a-z])\p{L}|[₀-₉]/giu, (character) => character.normalize('NFKD'));

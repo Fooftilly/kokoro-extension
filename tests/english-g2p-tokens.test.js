@@ -130,7 +130,8 @@ describe('ONNX English G2P punctuation and letters', () => {
                 'five to the power of minus three and x to the power of three'],
             ['x <$5, x ~ $5, x < .5', 'x less than five dollars, x about five dollars, x less than zero point five'],
             ['x > ½, ⅓ files, 5⅔ files', 'x greater than half, a third files, five and two thirds files'],
-            ['5¢, 5 ¥, 5 ₹', 'five cents, five yen, five rupees'],
+            ['5¢, 5 ¥, <₹5', 'five cents, five yen, less than rupees five'],
+            ['x⁴ + 5 ³', 'x to the power of four plus five cubed'],
         ])('reads the symbols of "%s" like "%s"', (text, words) => {
             const symbols = parseEnglishLexicon([
                 'five F AY1 V', 'four F AO1 R', 'three TH R IY1', 'times T AY1 M Z', 'at AE1 T',
