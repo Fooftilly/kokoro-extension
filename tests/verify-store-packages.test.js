@@ -76,15 +76,21 @@ describe('a file from the store', () => {
         return Buffer.concat([start, header, zip(files)]);
     };
     const storeManifest = (changes) => JSON.stringify({
-        update_url: 'https://clients2.google.com/service/update2/crx', key: 'k', ...manifest, ...changes,
+        update_url: 'https://clients2.google.com/service/update2/crx', key: 'k',
+        differential_fingerprint: '1.f', ...manifest, ...changes,
     }, null, 3);
-    const signature = { '_metadata/verified_contents.json': '[]' };
+    const signature = { '_metadata/verified_contents.json': '[]', 'manifest.fingerprint': '1.f' };
 
-    test('passes with a signature and the fields that Chrome Web Store adds', () => {
+    test('passes with a signature and what the Chrome Web Store adds', () => {
         write('a.xpi', zip({ ...built, 'META-INF/mozilla.rsa': 's', 'META-INF/manifest.mf': 'm' }));
         write('a.crx', crx({ ...built, ...signature, 'manifest.json': storeManifest() }));
         expect(verify('--signed', 'firefox', 'a.xpi').output).toContain('1.2.3, signed');
         expect(verify('--signed', 'chrome', 'a.crx').output).toContain('1.2.3, signed');
+    });
+
+    test('a fingerprint is not a signature', () => {
+        write('a.crx', crx({ ...built, 'manifest.fingerprint': '1.f' }));
+        expect(verify('--signed', 'chrome', 'a.crx').output).toContain('not signed');
     });
 
     test('fails without a signature or with other permissions', () => {
