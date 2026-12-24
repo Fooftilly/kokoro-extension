@@ -333,6 +333,75 @@ describe('background.js logic', () => {
         });
     });
 
+    describe('saving a file for a player without a downloads API (#197)', () => {
+        const player = { url: 'moz-extension://uuid/overlay.html', tab: { id: 3, incognito: true } };
+        const file = { action: 'SAVE_FILE', id: 'a', blob: new Blob(['x']),
+            filename: 'Folder/one.mp3', saveAs: false };
+        const send = (message, from = player) =>
+            browser.runtime.onMessage.addListener.mock.calls[0][0](message, from);
+        const change = (id, current) => [...listeners].forEach(fn => fn({ id, state: { current } }));
+        const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+        let listeners;
+
+        beforeEach(() => {
+            listeners = new Set();
+            browser.downloads = {
+                download: jest.fn(async () => 5), cancel: jest.fn(async () => {}),
+                onChanged: { addListener: fn => listeners.add(fn),
+                    removeListener: fn => listeners.delete(fn) },
+            };
+            URL.createObjectURL = jest.fn(() => 'blob:file');
+            URL.revokeObjectURL = jest.fn();
+        });
+        afterEach(() => { delete browser.downloads; });
+
+        test('answers when the download has ended, and frees the file only then', async () => {
+            const answer = send(file);
+            await tick();
+            expect(browser.downloads.download).toHaveBeenCalledWith({ url: 'blob:file',
+                filename: 'Folder/one.mp3', saveAs: false, incognito: true });
+            change(6, 'complete'); // another download
+            change(5, 'in_progress');
+            await tick();
+            expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+            change(5, 'complete');
+            await expect(answer).resolves.toEqual({ state: 'complete' });
+            expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:file');
+            expect(listeners.size).toBe(0);
+        });
+
+        test('the end may be reported before the download has an id', async () => {
+            browser.downloads.download.mockImplementation(async () => { change(5, 'interrupted'); return 5; });
+            await expect(send(file)).resolves.toEqual({ state: 'interrupted' });
+        });
+
+        test('cancelling stops the download, also after a Save As window', async () => {
+            let choose;
+            browser.downloads.download.mockReturnValue(new Promise((resolve) => { choose = resolve; }));
+            const answer = send({ ...file, saveAs: true });
+            await send({ action: 'CANCEL_SAVE_FILE', id: 'a' });
+            expect(browser.downloads.cancel).not.toHaveBeenCalled();
+            choose(5);
+            await tick();
+            expect(browser.downloads.cancel).toHaveBeenCalledWith(5);
+            await send({ action: 'CANCEL_SAVE_FILE', id: 'a' });
+            expect(browser.downloads.cancel).toHaveBeenCalledTimes(2);
+            change(5, 'interrupted');
+            await expect(answer).resolves.toEqual({ state: 'interrupted' });
+        });
+
+        test('passes on why the browser refused, and serves only the player', async () => {
+            browser.downloads.download.mockRejectedValue(new Error('Download canceled by the user'));
+            await expect(send(file)).resolves.toEqual(
+                { state: 'interrupted', error: 'Download canceled by the user' });
+            expect(URL.revokeObjectURL).toHaveBeenCalled();
+            browser.downloads.download.mockClear();
+            await expect(send(file, { url: 'https://evil.example/', tab: { id: 3 } }))
+                .resolves.toBeUndefined();
+            expect(browser.downloads.download).not.toHaveBeenCalled();
+        });
+    });
+
     describe('moving a player to a window of its own (#207)', () => {
         const sender = { url: 'moz-extension://uuid/overlay.html', tab: { id: 3 } };
         const request = { action: 'MOVE_PLAYER_TO_WINDOW', session: { index: 4 } };

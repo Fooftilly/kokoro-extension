@@ -15,6 +15,7 @@ const {
     assertExportBounds,
     safeExportBasename,
     buildExportFilename,
+    buildExportFolderName,
     exportAudioFormat,
     exportPackaging,
     readWavPcm16Mono,
@@ -379,6 +380,11 @@ describe('audio-export scopes and bounds (#197)', () => {
             'My Article_ _Hello__World_',
         );
         expect(safeExportBasename('')).toBe('kokoro');
+        expect(safeExportBasename('Моја књига: море')).toBe('Моја књига_ море');
+        expect(safeExportBasename('C\u030carobna šuma')).toBe('Čarobna šuma');
+        const long = safeExportBasename('𠀀'.repeat(90));
+        expect(new Blob([long]).size).toBe(200);
+        expect(long.isWellFormed?.() ?? true).toBe(true);
         expect(safeExportBasename('a'.repeat(200)).length).toBeLessThanOrEqual(90);
     });
 
@@ -540,11 +546,11 @@ describe('runScopedAudioExport orchestration (#197)', () => {
                 contentType: 'audio/mpeg',
                 release: () => {},
             }),
-            downloadFile: async ({ bytes, filename, release }) => {
+            downloadFile: async ({ bytes, filename, folder, release }) => {
                 const view = bytes instanceof Uint8Array
                     ? bytes
                     : new Uint8Array(bytes);
-                downloads.push({ filename, length: view.length, byte4: view[4] });
+                downloads.push({ filename, folder, length: view.length, byte4: view[4] });
                 release();
             },
         });
@@ -553,8 +559,36 @@ describe('runScopedAudioExport orchestration (#197)', () => {
             'Remote-article-part-02-of-03.mp3',
             'Remote-article-part-03-of-03.mp3',
         ]);
+        expect(downloads[0].folder).toMatch(/^Remote-article-\d{4}-\d\d-\d\d-\d{6}$/);
+        expect(new Set(downloads.map(d => d.folder)).size).toBe(1);
         expect(downloads.every(d => d.length === 417)).toBe(true);
         expect(downloads.map(d => d.byte4)).toEqual([0x20, 0x21, 0x22]);
+    });
+
+    test('one MP3 file gets no folder, so the browser asks where to save it', async () => {
+        const folders = [];
+        await runScopedAudioExport({
+            scope: EXPORT_SCOPE.ARTICLE,
+            currentIndex: 0,
+            sentences: [{ text: 'Only one' }],
+            backend: 'fastapi',
+            title: 'Remote',
+            fetchAudioBytes: async () => ({
+                bytes: encodeValidMp3Frame(), contentType: 'audio/mpeg',
+            }),
+            downloadFile: async ({ folder, release }) => { folders.push(folder); release(); },
+        });
+        expect(folders).toEqual(['']);
+    });
+
+    test('the export folder name is safe, short and has the local time', () => {
+        const now = new Date(2026, 0, 5, 7, 8, 9);
+        expect(buildExportFolderName({ title: 'A/B: "c"', scope: 'document', now }))
+            .toBe('A_B_ _c_-document-2026-01-05-070809');
+        expect(buildExportFolderName({ title: 'x'.repeat(200), scope: 'document', now }))
+            .toHaveLength(40 + '-document-2026-01-05-070809'.length);
+        expect(buildExportFolderName({ title: '', scope: 'chapter', now }))
+            .toBe('kokoro-chapter-2026-01-05-070809');
     });
 
     test('FastAPI export rejects WAV Content-Type and non-MP3 bytes', async () => {

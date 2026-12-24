@@ -465,11 +465,20 @@ function requestBrowserDownloadCancel(downloadId) {
     }
 }
 
+/** Without a folder, the browser asks where to save the file. */
+function downloadRequest(filename, folder) {
+    return folder
+        ? { filename: folder + '/' + filename, saveAs: false }
+        : { filename, saveAs: true };
+}
+
 // Keep the download Blob URL leased until the browser reports a terminal
 // download state. downloads.download() resolves when the download starts, not
 // when the browser finishes reading the blob URL.
 /**
  * Start a browser download and release the lease on terminal state.
+ * With `folder`, the file goes into that folder of the browser's downloads
+ * without a Save As window; the browser gives no way to ask once for many files.
  * When `awaitTerminal` is true (export), the promise settles on
  * complete/interrupted — or immediately with AbortError if `signal` aborts.
  * Abort unblocks the export UI but keeps the Blob URL leased until the
@@ -479,7 +488,9 @@ function requestBrowserDownloadCancel(downloadId) {
 async function downloadPinnedSentence(url, filename, release, {
     awaitTerminal = false,
     signal = null,
+    folder = '',
 } = {}) {
+    const request = { url, ...downloadRequest(filename, folder) };
     const events = browser.downloads.onChanged;
     if (!events?.addListener || !events?.removeListener) {
         // Older/mocked browser API: release at the only available completion
@@ -488,7 +499,7 @@ async function downloadPinnedSentence(url, filename, release, {
             if (signal?.aborted) {
                 throw new DOMException('Audio export cancelled', 'AbortError');
             }
-            return await browser.downloads.download({ url, filename, saveAs: true });
+            return await browser.downloads.download(request);
         } finally {
             release();
         }
@@ -539,7 +550,7 @@ async function downloadPinnedSentence(url, filename, release, {
         }
         signal?.addEventListener('abort', onAbort, { once: true });
         events.addListener(onChanged);
-        void browser.downloads.download({ url, filename, saveAs: true }).then((id) => {
+        void browser.downloads.download(request).then((id) => {
             downloadId = id;
             if (exportAborted) {
                 requestBrowserDownloadCancel(downloadId);
@@ -563,6 +574,29 @@ async function downloadPinnedSentence(url, filename, release, {
             reject(error);
         });
     });
+}
+
+/**
+ * Firefox gives a player in a webpage no downloads API, so background.js saves
+ * the file for it. Same contract as downloadPinnedSentence with awaitTerminal.
+ */
+async function saveThroughBackground(blob, request, release, signal) {
+    const id = crypto.randomUUID();
+    const send = message => browser.runtime.sendMessage({ ...message, id });
+    const cancel = () => void send({ action: 'CANCEL_SAVE_FILE' }).catch(() => {});
+    const saved = send({ action: 'SAVE_FILE', blob, ...request })
+        .then((result) => {
+            if (result?.state !== 'complete') {
+                throw new Error(result?.error || 'Download interrupted');
+            }
+        })
+        .finally(release);
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+        await awaitAbortable(saved, signal);
+    } finally {
+        signal?.removeEventListener('abort', cancel);
+    }
 }
 
 function exportSourceKind() {
@@ -680,7 +714,7 @@ async function bytesFromAudioUrl(url) {
     return { bytes, contentType: contentType || 'application/octet-stream' };
 }
 
-async function downloadExportBlob(blob, filename, release, signal = null) {
+async function downloadExportBlob(blob, filename, release, { signal = null, folder = '' } = {}) {
     // Independent Blob owns the bytes — drop the synthesis pin immediately so
     // Cancel/restart cannot retain source cache URLs for stalled Save As.
     try {
@@ -710,10 +744,16 @@ async function downloadExportBlob(blob, filename, release, signal = null) {
         // or start the next part. Export AbortSignal unblocks immediately while
         // the download Blob URL stays leased until the browser's terminal
         // onChanged (bounded by MAX_OUTSTANDING_DOWNLOADS).
-        await downloadPinnedSentence(url, filename, releaseDownloadUrl, {
-            awaitTerminal: true,
-            signal,
-        });
+        if (browser.downloads) {
+            await downloadPinnedSentence(url, filename, releaseDownloadUrl, {
+                awaitTerminal: true,
+                signal,
+                folder,
+            });
+        } else {
+            await saveThroughBackground(blob, downloadRequest(filename, folder),
+                releaseDownloadUrl, signal);
+        }
     } catch (error) {
         // Abort: downloadPinnedSentence retains the Blob URL until terminal.
         if (error?.name !== 'AbortError') releaseDownloadUrl();
@@ -981,29 +1021,41 @@ function canStartSaveAudioExport() {
     return true;
 }
 
-function makeExportDownloadFile(controller, exportGeneration) {
-    return async ({ blob, filename, release }) => {
+function makeExportDownloadFile(controller, exportGeneration, saved) {
+    return async ({ blob, filename, folder, release }) => {
         if (controller.signal.aborted ||
             audioManager.generation !== exportGeneration) {
             release?.();
             throwIfExportCancelled();
         }
-        await downloadExportBlob(blob, filename, release, controller.signal);
+        await downloadExportBlob(blob, filename, release, {
+            signal: controller.signal, folder,
+        });
+        if (folder) {
+            saved.folder = folder;
+            saved.files++;
+        }
     };
 }
 
-function reportSaveAudioExportResult(error, controller, skippedCount) {
+/** Where the files of a many-file export are, also when it stopped early. */
+function savedFilesNotice({ files, folder }) {
+    return files > 0
+        ? `${files} ${files === 1 ? 'file is' : 'files are'} in your downloads, in the folder ${folder}`
+        : '';
+}
+
+function reportSaveAudioExportResult(error, controller, skippedCount, saved) {
+    const where = savedFilesNotice(saved);
+    let parts;
     if (!error) {
-        statusEl.textContent = ['Download started', skippedSentencesNotice(skippedCount)]
-            .filter(Boolean).join('. ');
-        return;
+        parts = [where || 'Download started', skippedSentencesNotice(skippedCount)];
+    } else if (error?.name === 'AbortError' || controller.signal.aborted) {
+        parts = ['Export cancelled', where];
+    } else {
+        parts = ['Could not save audio: ' + String(error.message || error), where];
     }
-    if (error?.name === 'AbortError' || controller.signal.aborted) {
-        statusEl.textContent = 'Export cancelled';
-        return;
-    }
-    statusEl.textContent = 'Could not save audio: ' +
-        String(error.message || error);
+    statusEl.textContent = parts.filter(Boolean).join('. ');
 }
 
 function clearSaveAudioExportSession(controller) {
@@ -1086,6 +1138,7 @@ async function executeScopedSaveAudioExport({
     scope,
     exportCurrentIndex,
     exportSentences,
+    saved,
 }) {
     if (audioManager.generation !== exportGeneration ||
         controller.signal.aborted) {
@@ -1205,7 +1258,7 @@ async function executeScopedSaveAudioExport({
                 controller, exportGeneration, settingsSnapshot),
         onProgress: updateExportProgress,
         fetchAudioBytes,
-        downloadFile: makeExportDownloadFile(controller, exportGeneration),
+        downloadFile: makeExportDownloadFile(controller, exportGeneration, saved),
     });
     // A cancel that raced the final download must not report success.
     if (controller.signal.aborted ||
@@ -1236,6 +1289,7 @@ async function handleSaveAudioExportClick() {
 
     let error = null;
     let skippedCount = 0;
+    const saved = { files: 0, folder: '' };
     try {
         skippedCount = await executeScopedSaveAudioExport({
             controller,
@@ -1243,11 +1297,12 @@ async function handleSaveAudioExportClick() {
             scope,
             exportCurrentIndex,
             exportSentences,
+            saved,
         });
     } catch (caught) {
         error = caught;
     }
-    reportSaveAudioExportResult(error, controller, skippedCount);
+    reportSaveAudioExportResult(error, controller, skippedCount, saved);
     clearSaveAudioExportSession(controller);
 }
 

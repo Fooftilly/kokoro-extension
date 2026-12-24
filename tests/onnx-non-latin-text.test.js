@@ -207,13 +207,16 @@ describe('text ONNX cannot read', () => {
         expect(status()).toMatch(/Could not save audio: .*zyxxy/i);
     });
 
-    test.each(['fastapi', 'mediapipe'])('%s still receives every sentence', async backend => {
+    test.each([
+        ['fastapi', /^2 files are in your downloads, in the folder Book-document-/],
+        ['mediapipe', /^Download started$/],
+    ])('%s still receives every sentence', async (backend, result) => {
         chapters = [{ text: RUSSIAN }];
         await open(backend, MIXED);
         expect(loaded()).toMatch(/русское/);
         expect(element('skipNotice').hidden).toBe(true);
         await save('document');
-        expect(status()).toBe('Download started');
+        expect(status()).toMatch(result);
         expect(spoken.join(' ')).toBe(RUSSIAN);
     });
 });

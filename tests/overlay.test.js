@@ -1634,9 +1634,99 @@ describe('overlay.js logic', () => {
         }
         await new Promise(resolve => setTimeout(resolve, 40));
         expect(document.getElementById('saveAudio').disabled).toBe(false);
+        // Many files go into one folder, without a Save As window for each.
+        const requests = browser.downloads.download.mock.calls.map(([r]) => r);
+        expect(requests.map(r => r.saveAs)).toEqual([false, false]);
+        const [folder, name] = requests[0].filename.split('/');
+        expect(name).toMatch(/-article-part-01-of-02\.mp3$/);
+        expect(requests[1].filename.startsWith(folder + '/')).toBe(true);
         expect(document.getElementById('status').textContent)
-            .toMatch(/Download started/i);
+            .toBe('2 files are in your downloads, in the folder ' + folder);
         delete browser.downloads.onChanged;
+    });
+
+    test('an export cancelled after the first file says where that file is', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const { AudioManager } = require('../audio-manager.js');
+        mockCachedGetAudio(AudioManager.mock.results[0].value);
+        const listeners = installDownloadChangeListeners();
+        let downloadId = 300;
+        browser.downloads.download.mockReset();
+        browser.downloads.download.mockImplementation(async () => ++downloadId);
+        document.getElementById('exportScope').value = 'article';
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1);
+        for (const fn of [...listeners]) fn({ id: 301, state: { current: 'complete' } });
+        await waitForDownloadCalls(2);
+        document.getElementById('cancelExport').click();
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(document.getElementById('status').textContent)
+            .toMatch(/^Export cancelled\. 1 file is in your downloads, in the folder .+-article-/);
+        for (const fn of [...listeners]) fn({ id: 302, state: { current: 'interrupted' } });
+        delete browser.downloads.onChanged;
+    });
+
+    describe('in a Firefox webpage, which has no downloads API', () => {
+        let downloads;
+        let sent;
+        let answer;
+        const status = () => document.getElementById('status').textContent;
+        const settle = () => new Promise(resolve => setTimeout(resolve, 40));
+        const save = async (scope) => {
+            document.getElementById('exportScope').value = scope;
+            document.getElementById('saveAudio').click();
+            await settle();
+        };
+
+        beforeEach(async () => {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            const { AudioManager } = require('../audio-manager.js');
+            mockCachedGetAudio(AudioManager.mock.results[0].value);
+            ({ downloads } = browser);
+            delete browser.downloads;
+            sent = [];
+            answer = async () => ({ state: 'complete' });
+            browser.runtime.sendMessage = jest.fn((message) => {
+                sent.push(message);
+                return message.action === 'SAVE_FILE' ? answer() : Promise.resolve();
+            });
+            Object.defineProperty(globalThis, 'crypto', {
+                value: require('node:crypto').webcrypto, configurable: true,
+            });
+        });
+        afterEach(() => { browser.downloads = downloads; });
+
+        test('the background script saves the files', async () => {
+            await save('article');
+            expect(sent.map(({ action, saveAs }) => [action, saveAs]))
+                .toEqual([['SAVE_FILE', false], ['SAVE_FILE', false]]);
+            expect(sent[0].blob).toBeInstanceOf(Blob);
+            expect(sent[0].filename).toMatch(/^Test Title-article-[\d-]+\/Test Title-article-part-01-of-02\.mp3$/);
+            expect(status()).toMatch(/^2 files are in your downloads/);
+        });
+
+        test('a refused file ends the export with the reason', async () => {
+            answer = async () => ({ state: 'interrupted', error: 'Disk full' });
+            await save('article');
+            expect(sent).toHaveLength(1);
+            expect(status()).toBe('Could not save audio: Disk full');
+        });
+
+        test('cancelling reaches the background script', async () => {
+            let end;
+            answer = () => new Promise((resolve) => { end = resolve; });
+            await save('sentence');
+            expect(sent[0].saveAs).toBe(true);
+            document.getElementById('cancelExport').click();
+            await settle();
+            expect(sent[1]).toEqual({ action: 'CANCEL_SAVE_FILE', id: sent[0].id });
+            expect(status()).toBe('Export cancelled');
+            // No second export while the browser may still read the first file.
+            expect(document.getElementById('saveAudio').disabled).toBe(true);
+            end({ state: 'interrupted' });
+            await settle();
+            expect(document.getElementById('saveAudio').disabled).toBe(false);
+        });
     });
 
     test('cancel completes while synthesis promise stays unresolved', async () => {
