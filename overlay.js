@@ -1928,7 +1928,8 @@ function resume() {
         }
     }).catch(e => {
         if (requestId !== navigationRequestId || isPaused) return;
-        if (clip && e.name === 'NotSupportedError') return; // see startLoadedClip()
+        // The complete clip takes over from this one: see playCompleteClip().
+        if (clip && ['NotSupportedError', 'AbortError'].includes(e.name)) return;
         if (e.name === 'NotAllowedError') {
             showBlockedPlayback();
             clearOriginPageHighlight();
@@ -2098,13 +2099,13 @@ function startLoadedClip(requestId) {
 /** Go on with the complete clip when one cannot be played while it arrives (#209). */
 async function playCompleteClip(clip, requestId) {
     if (requestId !== navigationRequestId) return;
-    const position = audioEl.currentTime;
     spinnerEl.style.display = 'block';
     try {
         const url = await clip.complete;
         if (requestId !== navigationRequestId) return;
         spinnerEl.style.display = 'none';
         arrivingClip = null;
+        const position = audioEl.currentTime; // what had arrived may have played on until now
         audioEl.src = url;
         audioEl.currentTime = position;
         audioEl.playbackRate = parseFloat(speedSelect.value);

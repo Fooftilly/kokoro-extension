@@ -27,7 +27,8 @@ class FakeMediaSource extends EventTarget {
         super();
         FakeMediaSource.last = this;
     }
-    addSourceBuffer() {
+    addSourceBuffer(type) {
+        this.type = type;
         this.buffer = new FakeBuffer();
         return this.buffer;
     }
@@ -53,7 +54,7 @@ afterEach(() => {
 describe('canPlayWhileArriving', () => {
     test('needs MediaSource, MP3 support in it, and ports', () => {
         expect(canPlayWhileArriving()).toBe(true);
-        FakeMediaSource.isTypeSupported.mockReturnValue(false); // Firefox
+        FakeMediaSource.isTypeSupported.mockReturnValue(false);
         expect(canPlayWhileArriving()).toBe(false);
         FakeMediaSource.isTypeSupported.mockReturnValue(true);
         delete browser.runtime.connect;
@@ -123,6 +124,49 @@ describe('playWhileArriving', () => {
         await flush();
         expect(source.endOfStream).toHaveBeenCalledTimes(1);
         expect(clip.times.appended).toBeGreaterThanOrEqual(clip.times.received);
+    });
+
+    test('puts the MP3 frames in an MP4 where only that can be played (Firefox)', async () => {
+        FakeMediaSource.isTypeSupported.mockImplementation((type) => type.startsWith('audio/mp4'));
+        const clip = new ServerClip();
+        playWhileArriving(clip);
+        const source = FakeMediaSource.last;
+        const frame = new Uint8Array(192);
+        frame.set([0xff, 0xf3, 0x84, 0xc4]);
+        clip.add(frame.slice(0, 100)); // not one whole frame: nothing to append
+        clip.add(frame.slice(100));
+        await source.open();
+        expect(source.type).toBe('audio/mp4; codecs="mp3"');
+        expect(source.buffer.appended).toHaveLength(1);
+        expect(String.fromCharCode(...source.buffer.appended[0].slice(4, 8))).toBe('ftyp');
+        expect(clip.toBlob()).toMatchObject({ size: 192, type: 'audio/mpeg' });
+    });
+
+    test('reports a response without any audio frame', async () => {
+        FakeMediaSource.isTypeSupported.mockImplementation((type) => type.startsWith('audio/mp4'));
+        const clip = new ServerClip();
+        const playing = playWhileArriving(clip);
+        clip.add(Uint8Array.of(0x54, 0x41, 0x47));
+        clip.complete();
+        await FakeMediaSource.last.open();
+        expect(await Promise.race([playing.failed, flush()])).toBeInstanceOf(Error);
+        expect(FakeMediaSource.last.endOfStream).not.toHaveBeenCalled();
+    });
+
+    test('running out while it waits for a piece also holds back that piece', async () => {
+        const clip = new ServerClip();
+        const playing = playWhileArriving(clip);
+        const source = FakeMediaSource.last;
+        clip.add(Uint8Array.of(1));
+        await source.open();
+        await source.buffer.finish(); // now it waits for the second piece
+        playing.waitForRest();
+        clip.add(Uint8Array.of(2));
+        await flush();
+        expect(source.buffer.appended).toEqual([[1]]);
+        clip.complete();
+        await flush();
+        expect(source.buffer.appended).toEqual([[1], [2]]);
     });
 
     test('after running out it waits for everything before it goes on', async () => {
