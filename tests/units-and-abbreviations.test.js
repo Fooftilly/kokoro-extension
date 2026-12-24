@@ -33,6 +33,11 @@ describe('units, amounts and abbreviations', () => {
         ['In 2020 500 € was a lot.', 'In 2020 €500 was a lot.'],
         ['It cost €5m, £3 and $1,234.50.', 'It cost €5 million, £3 and $1,234.50.'],
         ['It is a 5 m wide road.', 'It is a 5 meters wide road.'],
+        ['It cost 5k €, 2 k € or 3 bn €.', 'It cost €5 thousand, €2 thousand or €3 billion.'],
+    ]);
+
+    table('a comparison without spaces', [
+        ['We found p<0.05 and p < 0.1.', 'We found p less than 0.05 and p less than 0.1.'],
     ]);
 
     table('VS in capitals (#342)', [

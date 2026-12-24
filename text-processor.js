@@ -138,7 +138,7 @@ function moveSignToFront(text) {
     return text.replace(AMOUNT_BEFORE_SIGN, (_match, from, amount, scale, sign) => {
         const start = from ? plainAmount(from.replace(/\s?[-–]\s?$/, '')) + '-' : '';
         const letters = (scale || '').toLowerCase().replace(/^mio\.?$/, 'million').replace(/^mrd\.?$/, 'billion');
-        return sign + start + plainAmount(amount) + (letters && ' ') + letters;
+        return sign + start + plainAmount(amount) + (letters.length > 2 ? ' ' : '') + letters;
     });
 }
 
@@ -394,7 +394,7 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(/—/g, ', ');
 
                 spokenText = spokenText.replace(/>\s*(\d)/g, 'greater than $1');
-                spokenText = spokenText.replace(/<\s*(\d)/g, 'less than $1');
+                spokenText = spokenText.replace(/(?<=\S)(?=<\s*\d)/g, ' ').replace(/<\s*(\d)/g, 'less than $1');
 
                 // --- Ordinal Normalization ---
                 const ordinalMap = {
