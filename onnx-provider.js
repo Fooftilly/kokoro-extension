@@ -23,6 +23,11 @@ function resolveVoiceCatalogEntry(voiceAssetPath) {
     return entry;
 }
 
+/** The text is the problem and not the model, so other sentences can still be read. */
+export class UnreadableTextError extends RangeError {
+    name = 'UnreadableTextError';
+}
+
 export class OnnxKokoroProvider {
     constructor({ variant = 'q8', voiceAssetPath = DEFAULT_ONNX_VOICE_ASSET,
         browserApi = globalThis.browser,
@@ -188,6 +193,14 @@ export class OnnxKokoroProvider {
         }
     }
 
+    phonemizeText(text, dictionary, maxPhonemes, options) {
+        try {
+            return phonemizeEnglishChunks(text, dictionary, maxPhonemes, options);
+        } catch (error) {
+            throw new UnreadableTextError(error.message, { cause: error });
+        }
+    }
+
     // Experimental US English dictionary mode. No invented OOV pronunciations
     // (spellUnknownWords reads the letters of such a word), server fallback, or claim of coverage/quality parity with Kokoro's G2P.
     async synthesize(text, { speed = 1, spellUnknownWords = false } = {}) {
@@ -206,7 +219,7 @@ export class OnnxKokoroProvider {
         if (maxPhonemes < 1) {
             throw new RangeError('ONNX voice asset has no usable style vectors');
         }
-        const chunks = phonemizeEnglishChunks(text, dictionary, maxPhonemes, { spellUnknownWords });
+        const chunks = this.phonemizeText(text, dictionary, maxPhonemes, { spellUnknownWords });
         const audio = [];
         let sampleCount = 0;
         for (const chunk of chunks) {

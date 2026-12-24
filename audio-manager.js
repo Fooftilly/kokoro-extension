@@ -687,7 +687,7 @@ export class AudioManager {
                 }
                 return audio;
             } catch (error) {
-                if (error.name === 'AbortError') throw error;
+                if (error.name === 'AbortError' || error.name === 'UnreadableTextError') throw error;
                 let message = error.message;
                 if (message === 'Failed to fetch') {
                     message = `Connection failed. Is Kokoro-FastAPI running on ${data.pendingApiUrl || 'unknown URL'}?`;

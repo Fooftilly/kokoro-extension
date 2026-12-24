@@ -251,8 +251,12 @@ function syncBackendBadge(backend) {
     backendBadgeEl.textContent = label;
 }
 
-function playbackErrorStatus() {
+function playbackErrorStatus(error) {
     const label = backendDisplayName(activeTtsBackend);
+    if (isUnreadableText(error)) return ONNX_NOTHING_TO_READ;
+    if (/not installed/.test(error.message) && browser.extension?.inIncognitoContext) {
+        return PRIVATE_WINDOW_WITHOUT_MODEL;
+    }
     if (label === 'MediaPipe' || label === 'ONNX') {
         return 'Error playing audio (' + label + '). Retry, or open Test TTS backends from the popup if the model is missing.';
     }
@@ -913,6 +917,11 @@ function resolveExportBackend(settingsSnapshot) {
         : 'fastapi';
 }
 
+/** A private window has its own storage, but shares the settings. */
+const PRIVATE_WINDOW_WITHOUT_MODEL =
+    "Voices on this device don't work here: a private window can't use the downloaded model. " +
+    'Read this in a normal window, or choose the server in the popup.';
+
 const ONNX_NOTHING_TO_READ =
     "The ONNX backend reads only English and can't read this text. " +
     'Choose another backend in the popup.';
@@ -971,7 +980,22 @@ function skippedSentencesNotice(count) {
         : '';
 }
 
+/** One sentence the voice cannot read. A missing model would stop all of them. */
+function isUnreadableText(error) {
+    return error?.name === 'UnreadableTextError';
+}
+
+/** Left out before the start, and sentences that turned out to be unreadable. */
+let skippedOnLoad = 0;
+const unreadableSentences = new Set();
+
 function showSkipNotice(count) {
+    skippedOnLoad = count;
+    unreadableSentences.clear();
+    updateSkipNotice(count);
+}
+
+function updateSkipNotice(count) {
     if (!skipNoticeEl) return;
     skipNoticeEl.textContent = skippedSentencesNotice(count);
     skipNoticeEl.hidden = count === 0;
@@ -1157,7 +1181,7 @@ async function executeScopedSaveAudioExport({
     let sentencesForExport = exportSentences;
     let indexForExport = exportCurrentIndex;
     let titleForExport = titleEl?.textContent || 'kokoro';
-    let skippedInDocument = 0;
+    let skippedCount = 0;
 
     if (scope === EXPORT_SCOPE.DOCUMENT) {
         // Keep the playback sentence list / index cache intact. Document
@@ -1175,10 +1199,9 @@ async function executeScopedSaveAudioExport({
             controller.signal.aborted) {
             throwIfExportCancelled();
         }
-        const { exported, skippedCount } = documentExportSentences(
-            documentParts.chapters, settingsSnapshot);
-        sentencesForExport = exported;
-        skippedInDocument = skippedCount;
+        const wholeText = documentExportSentences(documentParts.chapters, settingsSnapshot);
+        sentencesForExport = wholeText.exported;
+        skippedCount = wholeText.skippedCount;
         assertExportBounds({
             indices: sentencesForExport.map((_, i) => i),
             sentences: sentencesForExport,
@@ -1260,7 +1283,15 @@ async function executeScopedSaveAudioExport({
             isExportSessionLive(
                 controller, exportGeneration, settingsSnapshot),
         onProgress: updateExportProgress,
-        fetchAudioBytes,
+        fetchAudioBytes: async (index) => {
+            try {
+                return await fetchAudioBytes(index);
+            } catch (error) {
+                if (!isUnreadableText(error)) throw error;
+                skippedCount++;
+                return null;
+            }
+        },
         downloadFile: makeExportDownloadFile(controller, exportGeneration, saved),
     });
     // A cancel that raced the final download must not report success.
@@ -1268,7 +1299,7 @@ async function executeScopedSaveAudioExport({
         audioManager.generation !== exportGeneration) {
         throwIfExportCancelled();
     }
-    return skippedInDocument;
+    return skippedCount;
 }
 
 /** Run one Save Audio click: fence generation, synthesize, download. */
@@ -1478,21 +1509,26 @@ audioEl.addEventListener('error', () => {
     arrivingClip?.fail(audioEl.error);
 });
 
+function reportSentenceEnd() {
+    const chapter = currentChapterRange({ sentences, currentIndex, chapterStarts });
+    sleepTimer.sentenceEnded({ chapterEnded: currentIndex === chapter.end - 1 });
+}
+
+/** Whether reading goes on in the next chapter after the current sentence. */
+function goesOnWithNextChapter() {
+    return continuousReaderEnabled && !isLastChapter && !readerPauseRequested && !isPaused &&
+        currentIndex === sentences.length - 1 && Number.isSafeInteger(activeReaderRevision);
+}
+
 audioEl.addEventListener('ended', () => {
     // A manual skip during the gap must cancel this obsolete automatic step.
     const endedRequestId = navigationRequestId;
     // Before the step below, which keeps a pause and so starts nothing.
-    const chapter = currentChapterRange({ sentences, currentIndex, chapterStarts });
-    sleepTimer.sentenceEnded({ chapterEnded: currentIndex === chapter.end - 1 });
+    reportSentenceEnd();
     setTimeout(() => {
         if (endedRequestId !== navigationRequestId) return;
-        if (continuousReaderEnabled && !isLastChapter && !readerPauseRequested && !isPaused &&
-            currentIndex === sentences.length - 1 &&
-            Number.isSafeInteger(activeReaderRevision)) {
-            requestNextChapter();
-        } else {
-            navigate(currentIndex + 1);
-        }
+        if (goesOnWithNextChapter()) requestNextChapter();
+        else navigate(currentIndex + 1);
     }, 50);
 });
 
@@ -2192,6 +2228,8 @@ async function navigate(index, forcePlay = null, position = 0) {
     playPauseBtn.textContent = isPaused ? "Play" : "Pause";
     syncPlayPauseLabel();
 
+    const step = index === currentIndex - 1 ? -1 : 1;
+
     // Update highlight
     if (sentences[currentIndex] && sentences[currentIndex].element) {
         sentences[currentIndex].element.classList.remove('highlight');
@@ -2297,7 +2335,30 @@ async function navigate(index, forcePlay = null, position = 0) {
         audioManager.prefetch(currentIndex + 2);
 
     } catch (e) {
-        showPlaybackError(e, requestId);
+        if (isUnreadableText(e)) leaveOutSentence(e, requestId, step);
+        else showPlaybackError(e, requestId);
+    }
+}
+
+/** Go on past a sentence the voice cannot read, and say so (#334). */
+function leaveOutSentence(error, requestId, step) {
+    if (requestId !== navigationRequestId) return;
+    unreadableSentences.add(currentIndex);
+    updateSkipNotice(skippedOnLoad + unreadableSentences.size);
+    if (step < 0 && currentIndex > 0) {
+        void navigate(currentIndex - 1);
+        return;
+    }
+    if (step > 0) reportSentenceEnd();
+    if (currentIndex < sentences.length - 1) {
+        void navigate(currentIndex + 1);
+    } else if (loadedIndex === null) {
+        showPlaybackError(error, requestId); // no sentence could be read
+    } else if (goesOnWithNextChapter()) {
+        requestNextChapter();
+    } else {
+        spinnerEl.style.display = 'none';
+        showPlaybackEnd();
     }
 }
 
@@ -2351,7 +2412,7 @@ function showPlaybackError(e, requestId) {
     audioEl.load();
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
-    statusEl.textContent = playbackErrorStatus();
+    statusEl.textContent = playbackErrorStatus(e);
     retryBtn.style.display = 'inline-flex';
     clearOriginPageHighlight();
     if (wasPlaying) reportPlaybackFailure();
