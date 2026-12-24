@@ -4,6 +4,7 @@
 import { tokenizePhonemes, MAX_PHONEMES } from './phoneme-tokenizer.js';
 import { dictionaryManifest } from './model-catalog.js';
 import { ModelDataStore } from './model-data-store.js';
+import { pronounceWordForm, withSuffixS } from './english-word-forms.js';
 
 const PHONES = Object.freeze({
     AA: 'ɑ', AE: 'æ', AH: 'ʌ', AO: 'ɔ', AW: 'aʊ', AY: 'aɪ',
@@ -28,13 +29,6 @@ const LETTER_NAMES = Object.freeze({
     S: 'EH1 S', T: 'T IY1', U: 'Y UW1', V: 'V IY1',
     W: 'D AH1 B AH0 L Y UW0', X: 'EH1 K S', Y: 'W AY1', Z: 'Z IY1',
 });
-
-/** Regular English plural/possessive ending for a CMU pronunciation. */
-function withSuffixS(phones) {
-    const last = phones.split(/\s+/).pop();
-    if (/^(?:S|Z|SH|ZH|CH|JH)$/.test(last)) return phones + ' IH0 Z';
-    return phones + (/^(?:P|T|K|F|TH)$/.test(last) ? ' S' : ' Z');
-}
 
 export function parseEnglishLexicon(data) {
     if (typeof data !== 'string' || !data) throw new TypeError('Pronunciation data required');
@@ -152,6 +146,17 @@ function readElidedWord(scan, dictionary) {
     return true;
 }
 
+/** Pronunciations of the parts of "ready-made" or "X-ray", or null if one is unknown. */
+function hyphenParts(word, dictionary) {
+    const parts = word.split('-').map((part, index) => {
+        const name = index === 0 && part.length === 1 && LETTER_NAMES[part.toUpperCase()];
+        const key = part.toLowerCase();
+        return { type: 'word', text: part,
+            phones: name || dictionary.get(key) || pronounceWordForm(key, dictionary) };
+    });
+    return parts.length > 1 && parts.every(({ phones }) => phones) ? parts : null;
+}
+
 function readWord(scan, dictionary) {
     WORD.lastIndex = scan.offset;
     const word = WORD.exec(scan.input)?.[0];
@@ -165,7 +170,12 @@ function readWord(scan, dictionary) {
         phones = dictionary.get(key + "'");
         scan.offset++;
     }
-    scan.tokens.push({ type: 'word', text: word, phones });
+    const parts = phones ? null : hyphenParts(word, dictionary);
+    if (parts) scan.tokens.push(...parts);
+    else {
+        phones ||= pronounceWordForm(key, dictionary);
+        scan.tokens.push({ type: 'word', text: word, phones });
+    }
     return true;
 }
 
@@ -205,8 +215,8 @@ function readMark(scan) {
 }
 
 /**
- * Split English text into pronounced words and punctuation. Words missing from
- * the dictionary have no `phones`; unsupported characters are reported as such,
+ * Split English text into pronounced words and punctuation. Words that are neither in
+ * the dictionary nor a regular form of its words have no `phones`; unsupported characters are reported as such,
  * so callers decide whether to fail or to continue.
  */
 function tokenizeEnglish(text, dictionary) {
