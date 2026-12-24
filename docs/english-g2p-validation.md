@@ -2,7 +2,7 @@
 
 CMUdict is licensed by Carnegie Mellon University (license in `data/CMUDICT_LICENSE`) and downloaded **only after a user clicks Download** in the TTS model manager. The exact revision is pinned, downloaded bytes are checked against an embedded SHA-256 digest and size, and the dictionary is saved in extension Cache Storage for offline inference. The large upstream dictionary is not bundled or committed to the PR. The source is `cmusphinx/cmudict` commit `74790861f652b15e4ac49015a90074ad62a27690` with blob `2c0411740cce3e2026a80b90b650d5f6a7258164`. All ARPABET→IPA logic is original extension code; no unlicensed phonemizer or external executable WASM is bundled.
 
-Pronunciations are US English dictionary words and their regular forms (see below). Other unknown words, numbers and glyphs fail closed without remote speech fallback. Supported long sentences are split at normalized word boundaries into at most 510 phonemes per graph, with attached punctuation retained. The full request is validated before inference, and combined output retains the ten-minute PCM bound; requests remain limited to 20,000 text characters. Cancellation discards the active run's result and skips remaining chunks. Stress placement and prosody across chunk boundaries are not validated against Kokoro's training frontend. No claim of full English or multilingual coverage, perceptual quality, arbitrary long-form reading or POS-sensitive heteronyms is made.
+Pronunciations are US English dictionary words and their regular forms (see below). Numbers are read as words (see below). Other unknown words and glyphs fail closed without remote speech fallback. Supported long sentences are split at normalized word boundaries into at most 510 phonemes per graph, with attached punctuation retained. The full request is validated before inference, and combined output retains the ten-minute PCM bound; requests remain limited to 20,000 text characters. Cancellation discards the active run's result and skips remaining chunks. Stress placement and prosody across chunk boundaries are not validated against Kokoro's training frontend. No claim of full English or multilingual coverage, perceptual quality, arbitrary long-form reading or POS-sensitive heteronyms is made.
 
 ## Regular forms of dictionary words
 
@@ -27,5 +27,21 @@ Many of the misses are variants inside CMUdict and not wrong speech ("actually",
 Of the 48,412 words in the list, 8,681 are not in CMUdict. The rules add 780 of them. Most of the rest are names and foreign words, or have hyphens.
 
 Reading by parts covers 1,309 words with hyphens. The player gains nothing from that, because `text-processor.js` already puts a space in place of a hyphen between letters. It matters where text goes to the voice without that step, such as on the page Test TTS backends or in a replacement from the user's pronunciation dictionary.
+
+## Numbers and symbols
+
+`english-numbers.js` spells numbers as words of the dictionary, by fixed rules in original code:
+
+| Written | Spoken |
+| --- | --- |
+| 1,234 | one thousand two hundred thirty four |
+| 1984, 2005, 2026 | nineteen eighty four, two thousand five, twenty twenty six |
+| 3.14, 2.0.1 | three point one four, two point zero point one |
+| 007, or more than 15 digits | digit by digit |
+| $5.50, £3 million, 30% | five dollars and fifty cents, three million pounds, thirty percent |
+| 10:30, 9:00, 5 p.m. | ten thirty, nine o'clock, five P M |
+| 22nd, 1990s, -5, 12-15 | twenty second, nineteen nineties, minus five, twelve to fifteen |
+
+Every number with four digits from 1100 to 1999 and from 2010 to 2099 is read like a year, because the text does not say if it is one. Capitals before a digit are read as letters ("MP3"), at most three of them. "&", "+", "=", "%" and "/" are read as words. Square brackets, a dash between spaces, "–" and "•" are read like the nearest mark that Kokoro knows. Emoji and all other symbols still fail closed.
 
 To measure again: `node scripts/measure-english-word-forms.mjs cmudict.dict words.txt`.
