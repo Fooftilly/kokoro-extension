@@ -154,12 +154,14 @@
         if (!validated.ok) return { ok: false, error: validated.error, rules: list };
 
         const next = validated.rule;
-        const key = duplicateKey(next.match, next.caseSensitive);
+        const key = sameTextKey(next);
         const existingIdx = list.findIndex((r) => r.id === next.id);
+        const previousKey = existingIdx >= 0 ? sameTextKey(list[existingIdx]) : null;
 
         for (let i = 0; i < list.length; i++) {
-            if (existingIdx === i) continue;
-            if (duplicateKey(list[i].match, list[i].caseSensitive) === key) {
+            // Two saved rules can be alike from before; both can still be changed.
+            if (existingIdx === i || key === previousKey) continue;
+            if (sameTextKey(list[i]) === key) {
                 return {
                     ok: false,
                     error: `Duplicate match for "${next.match}".`,
@@ -191,10 +193,37 @@
         return typeof ch === 'string' && WORD_CHAR_RE.test(ch) && !UNSPACED_SCRIPT_RE.test(ch);
     }
 
-    function matchesAt(text, index, match, caseSensitive) {
-        const slice = text.slice(index, index + match.length);
-        if (caseSensitive) return slice === match;
-        return slice.toLowerCase() === match.toLowerCase();
+    /** Characters that people and typesetting programs write in more than one way. */
+    const VARIANT_CLASSES = ["['\\u2018\\u2019\\u02BC]", '["\\u201C\\u201D]', '[-\\u2010\\u2011]'];
+    const VARIANTS = VARIANT_CLASSES.map((source) => new RegExp(source));
+
+    function charPattern(char) {
+        const variant = VARIANTS.findIndex((re) => re.test(char));
+        if (variant !== -1) return VARIANT_CLASSES[variant];
+        // Accents can be stored as characters of their own ("e" + U+0301).
+        const decomposed = char.normalize('NFD');
+        if (decomposed !== char) return `(?:${char}|${decomposed})`;
+        return char.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+    }
+
+    /** The same for two rules that match the same text, however it is typed. */
+    function sameTextKey({ match, caseSensitive }) {
+        const text = Array.from(match.normalize('NFC').replace(/\s+/g, ' '), (char) => {
+            const variant = VARIANTS.findIndex((re) => re.test(char));
+            return variant === -1 ? char : '\'"-'[variant];
+        }).join('');
+        return duplicateKey(text, caseSensitive);
+    }
+
+    /**
+     * A pattern for the literal text of a rule, to be tried at one position.
+     * A space stands for any white space, because pages also use no-break
+     * spaces and line breaks between words.
+     */
+    function matchPattern({ match, caseSensitive }) {
+        const source = match.normalize('NFC').split(/\s+/)
+            .map((part) => Array.from(part, charPattern).join('')).join('\\s+');
+        return new RegExp(source, caseSensitive ? 'uy' : 'iuy');
     }
 
     function respectsBoundary(text, index, length, wordBoundary) {
@@ -252,23 +281,23 @@
 
         if (enabled.length === 0) return text;
 
+        const patterns = enabled.map(matchPattern);
         let out = '';
         let i = 0;
         while (i < text.length) {
-            let hit = null;
-            for (const rule of enabled) {
-                if (i + rule.match.length > text.length) continue;
-                if (!matchesAt(text, i, rule.match, rule.caseSensitive)) continue;
-                if (!respectsBoundary(text, i, rule.match.length, rule.wordBoundary !== false)) continue;
-                hit = rule;
-                break; // already longest-first
-            }
+            let length = 0;
+            const hit = enabled.find((rule, index) => { // already longest-first
+                patterns[index].lastIndex = i;
+                length = patterns[index].exec(text)?.[0].length || 0;
+                return length > 0 && respectsBoundary(text, i, length, rule.wordBoundary !== false);
+            });
             if (hit) {
                 out += replacementFor(hit);
-                i += hit.match.length;
+                i += length;
             } else {
-                out += text[i];
-                i += 1;
+                const char = String.fromCodePoint(text.codePointAt(i));
+                out += char;
+                i += char.length;
             }
         }
         return out;
@@ -332,7 +361,7 @@
             if (!result.ok) {
                 return { ok: false, error: result.error };
             }
-            const key = duplicateKey(result.rule.match, result.rule.caseSensitive);
+            const key = sameTextKey(result.rule);
             if (seen.has(key)) {
                 return {
                     ok: false,

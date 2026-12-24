@@ -100,6 +100,38 @@ describe('pronunciation-dictionary (#200)', () => {
         expect(Dict.applyRules('us and US', rules)).toBe('us and United States');
     });
 
+    test.each([
+        ['a curly apostrophe', "don't", 'I don\u2019t know.', 'I X know.'],
+        ['a straight apostrophe', 'O\u2019Brien', "Say O'Brien.", 'Say X.'],
+        ['curly quotes', '"big" cat', 'A \u201Cbig\u201D cat.', 'A X.'],
+        ['a no-break space', 'Nguyen Van', 'See Nguyen\u00A0Van.', 'See X.'],
+        ['a line break with indentation', 'Nguyen Van', 'See Nguyen\n    Van.', 'See X.'],
+        ['a no-break hyphen', 'e-mail', 'An e\u2011mail.', 'An X.'],
+        ['an accent stored as its own character', 'Caf\u00E9', 'The Cafe\u0301 is open.', 'The X is open.'],
+        ['an accent typed as its own character', 'Cafe\u0301', 'The Caf\u00E9 is open.', 'The X is open.'],
+    ])('a rule matches text written with %s', (_name, match, text, expected) => {
+        for (const caseSensitive of [true, false]) {
+            const { rule } = Dict.validateRule({ match, replacement: 'X', caseSensitive });
+            expect(Dict.applyRules(text, [rule])).toBe(expected);
+        }
+    });
+
+    test('a rule still tells different characters apart', () => {
+        const rule = (match, options) =>
+            Dict.validateRule({ match, replacement: 'X', ...options }).rule;
+        expect(Dict.applyRules('Cafe, a\u2013b, ab', [rule('Caf\u00E9'), rule('a-b')]))
+            .toBe('Cafe, a\u2013b, ab');
+        // Signs with a meaning in patterns are plain text in a rule.
+        expect(Dict.applyRules('C++ (a.b) axb [c]', [rule('C++'), rule('a.b'), rule('[c]')]))
+            .toBe('X (X) axb X');
+    });
+
+    test('rules work next to letters that take two code units', () => {
+        const { rule } = Dict.validateRule({ match: 'cat', replacement: 'X' });
+        expect(Dict.applyRules('\u{1F600}cat \u{1D400}cat cat\u{1F600}', [rule]))
+            .toBe('\u{1F600}X \u{1D400}cat X\u{1F600}');
+    });
+
     test('exportJson / importJson round-trip with size and conflict checks', () => {
         const { rules } = Dict.normalizeStored({ Hegel: 'hay gel' });
         const json = Dict.exportJson(rules);
@@ -122,6 +154,25 @@ describe('pronunciation-dictionary (#200)', () => {
         ] }));
         expect(result.ok).toBe(true);
         expect(Dict.removeRule(result.rules, 'same').map((r) => r.match)).toEqual(['GIF']);
+    });
+
+    test.each([
+        ['apostrophes', "don't", 'Don\u2019t'],
+        ['spaces', 'New York', 'New\u00a0York'],
+        ['accents', 'Caf\u00e9', 'Cafe\u0301'],
+        ['hyphens', 'e-mail', 'e\u2011mail'],
+        ['quotation marks', '"Q"', '\u201cQ\u201d'],
+    ])('a rule that matches the same text with other %s is a duplicate', (_name, one, other) => {
+        const rule = (match) => ({ id: match, match, replacement: 'x' });
+        const { rules } = Dict.upsertRule([], rule(one));
+        expect(Dict.upsertRule(rules, rule(other))).toMatchObject({ ok: false, rules });
+        expect(Dict.importJson(JSON.stringify({ rules: [rule(one), rule(other)] })).ok).toBe(false);
+        // Rules saved before this check stay, and can be switched off.
+        const saved = Dict.normalizeStored({ rules: [rule(one), rule(other)] }).rules;
+        expect(saved).toHaveLength(2);
+        const off = Dict.upsertRule(saved, { ...saved[1], enabled: false });
+        expect(off.ok).toBe(true);
+        expect(off.rules[1].enabled).toBe(false);
     });
 
     test('importJson reports duplicate conflicts inside the payload', () => {
