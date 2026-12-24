@@ -35,12 +35,30 @@ async function end() {
     await flush();
 }
 
+const story = sentences => ({
+    pendingTitle: 'Story', pendingText: sentences.join(' '),
+    pendingContent: sentences.map(content => ({ type: 'text', content })),
+    pendingTtsBackend: 'onnx',
+});
+
 async function open(sentences, data = {}) {
-    const local = {
-        pendingTitle: 'Story', pendingText: sentences.join(' '),
-        pendingContent: sentences.map(content => ({ type: 'text', content })),
-        pendingTtsBackend: 'onnx', ...data,
-    };
+    await start({ ...story(sentences), ...data });
+}
+
+/** Only the reader has chapters. */
+async function openInReader(sentences) {
+    window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
+    await start({});
+    window.dispatchEvent(new MessageEvent('message', {
+        source: window.parent, origin: window.location.origin,
+        data: { type: 'KOKORO_READER_RELOAD', snapshot: {
+            ...story(sentences), pendingReaderReloadRevision: 1, pendingReaderSessionId: 'tab',
+        } },
+    }));
+    await flush();
+}
+
+async function start(local) {
     browser.storage.local.get.mockImplementation(async keys => Object.fromEntries(
         keys.filter(key => key in local).map(key => [key, local[key]])));
     const add = window.addEventListener;
@@ -122,7 +140,6 @@ beforeEach(() => {
 afterEach(() => {
     for (const args of listeners) window.removeEventListener(...args);
     window.history.replaceState({}, '', window.location.pathname);
-    delete window.hasReceivedData;
     jest.restoreAllMocks();
 });
 
@@ -169,10 +186,7 @@ describe('sentences that the ONNX voice cannot read (#334)', () => {
     });
 
     test('the sleep timer stops at the end of a chapter that ends with one', async () => {
-        // Only the reader has chapters.
-        window.history.replaceState({}, '', '?waitForData=true');
-        window.hasReceivedData = true;
-        await open(['It is good.', FOREIGN]);
+        await openInReader(['It is good.', FOREIGN]);
         element('sleepTimer').value = 'chapter';
         element('sleepTimer').dispatchEvent(new Event('change'));
         await end();
