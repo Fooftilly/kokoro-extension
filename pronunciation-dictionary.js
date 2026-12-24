@@ -201,7 +201,7 @@
         // Accents can be stored as characters of their own ("e" + U+0301).
         const decomposed = char.normalize('NFD');
         if (decomposed !== char) return `(?:${char}|${decomposed})`;
-        return char.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&');
+        return char.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
     }
 
     /**
