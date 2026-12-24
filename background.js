@@ -765,6 +765,11 @@ async function fetchTtsAudio(request) {
     }
 }
 
+async function saveArticleOfActiveTab(state) {
+    const tab = await activeTab();
+    return tab ? saveArticle(tab, state) : { success: false, error: 'No page is open.' };
+}
+
 const WINDOW_TAKEOVER_TIMEOUT_MS = 10_000;
 
 function openPlayerWindow(id) {
@@ -830,9 +835,7 @@ browser.runtime.onMessage.addListener(async (request, sender) => {
         }
     }
     if (request.action === "SAVE_ARTICLE" && !sender?.tab) {
-        const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-        return tab ? saveArticle(tab, request.queue === true ? 'queued' : 'saved')
-            : { success: false, error: 'No page is open.' };
+        return saveArticleOfActiveTab(request.queue === true ? 'queued' : 'saved');
     }
     if (request.action === "MOVE_PLAYER_TO_WINDOW") {
         return movePlayerToWindow(request.session, sender);

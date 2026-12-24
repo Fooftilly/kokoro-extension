@@ -1592,7 +1592,7 @@ async function initialize({ retry = false } = {}) {
 
     if (windowSession) {
         speedSelect.value = windowSession.speed;
-        audioEl.playbackRate = parseFloat(windowSession.speed);
+        audioEl.playbackRate = Number.parseFloat(windowSession.speed);
         audioEl.volume = windowSession.volume;
         if (volumeSlider) volumeSlider.value = windowSession.volume;
         sleepTimer.set(...windowSession.sleep);
@@ -1628,7 +1628,7 @@ async function initialize({ retry = false } = {}) {
     if (windowSession) {
         const { index, position, isPlaying } = windowSession;
         windowSession = null;
-        navigate(index, isPlaying, position);
+        void navigate(index, isPlaying, position);
         return;
     }
     // Reader owns previous-book archive URLs. Acknowledge the chapter revision
