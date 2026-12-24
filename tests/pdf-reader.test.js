@@ -168,9 +168,8 @@ describe('text item ordering and paragraph grouping', () => {
         const path = require('path');
         const source = fs.readFileSync(path.join(__dirname, '..', 'pdf-reader.js'), 'utf8');
         const fn = source.slice(
-            source.indexOf('function isAlignedLabelValueTable'),
-            source.indexOf('function tryColumnPartition'));
-        expect(fn).toMatch(/rightSorted/);
+            source.indexOf('function hasRows'),
+            source.indexOf('function orderPdfTextItems'));
         expect(fn).toMatch(/j \+= 1/);
         expect(fn).not.toMatch(/findIndex/);
     });
@@ -212,6 +211,113 @@ describe('text item ordering and paragraph grouping', () => {
             'Left wide one', 'Left wide two', 'Left wide three',
             'Right one', 'Right two', 'Right three',
         ]);
+    });
+
+    describe('pages as real programs write them (#198)', () => {
+        /** One item for each word, 10pt high; word spaces vary, as in justified text. */
+        const words = (text, x, y, right = null) => {
+            const list = text.split(' ');
+            const free = list.reduce((sum, word) => sum - word.length * 5, right ? right - x : 0);
+            const space = right ? free / (list.length - 1) : 3;
+            let at = x;
+            return list.map((str) => {
+                const item = { str, transform: [10, 0, 0, 10, at, y], width: str.length * 5 };
+                at += item.width + space;
+                return item;
+            });
+        };
+        const FILLER = 'some words of this line go on to the edge as text in a paper does'.split(' ');
+        /** Full lines of a column; the last word of a line tells which one it is. */
+        const column = (name, x, right, top, count, pitch = 12) =>
+            Array.from({ length: count }, (_, i) => {
+                const list = [name + i];
+                const width = () => list.join('').length * 5 + list.length * 3;
+                for (let k = i * 5; width() < right - x - 20; k++) list.unshift(FILLER[k % FILLER.length]);
+                return words(list.join(' '), x, top - i * pitch, right);
+            }).flat();
+        const order = (items) => blocksFromPdfTextContent({ items })
+            .map((block) => block.content).join(' ').match(/\b[A-Z][a-z]*\d*\b/g);
+        const names = (name, count) => Array.from({ length: count }, (_, i) => name + i);
+
+        test.each([['on the same baselines', 0], ['on other baselines', 5]])(
+            'justified columns are read one after the other, %s', (_name, offset) => {
+                expect(order([
+                    ...column('L', 50, 290, 700, 12), ...column('R', 306, 546, 700 - offset, 12),
+                ])).toEqual([...names('L', 12), ...names('R', 12)]);
+            });
+
+        test('three columns', () => {
+            expect(order([
+                ...column('A', 50, 200, 700, 8), ...column('B', 215, 365, 700, 8),
+                ...column('C', 380, 530, 700, 8),
+            ])).toEqual([...names('A', 8), ...names('B', 8), ...names('C', 8)]);
+        });
+
+        test('a title and a wide caption go across the columns', () => {
+            expect(order([
+                ...words('Title of a paper that is wide enough to go across', 170, 740),
+                ...column('L', 50, 290, 700, 6), ...column('R', 306, 546, 700, 6),
+                ...words('Caption under a figure that takes the whole width of the page here', 100, 600),
+                ...column('M', 50, 290, 570, 6), ...column('S', 306, 546, 570, 6),
+            ])).toEqual(['Title', ...names('L', 6), ...names('R', 6),
+                'Caption', ...names('M', 6), ...names('S', 6)]);
+        });
+
+        test('one long line that reaches into the gutter does not mix the columns', () => {
+            const left = column('L', 50, 290, 700, 12);
+            left.filter((item) => item.str === 'L5')[0].width += 6;
+            expect(order([...left, ...column('R', 306, 546, 700, 12)]))
+                .toEqual([...names('L', 12), ...names('R', 12)]);
+        });
+
+        test('a running title above the columns is read first', () => {
+            expect(order([
+                ...words('Journal', 50, 760), ...words('Page7', 520, 760),
+                ...column('L', 50, 290, 700, 8), ...column('R', 306, 546, 700, 8),
+            ])).toEqual(['Journal', 'Page7', ...names('L', 8), ...names('R', 8)]);
+        });
+
+        test('a sentence goes on in the next column', () => {
+            const text = (last, first) => blocksFromPdfTextContent({ items: [
+                ...column('L', 50, 290, 700, 5), ...words(last, 50, 640, 290),
+                ...words(first, 306, 700, 546), ...column('R', 306, 546, 688, 5),
+            ] }).map((block) => block.content);
+            const [joined, ...rest] = text('the end of this column breaks a sen\u2010',
+                'tence that ends in the other column.');
+            expect(joined).toContain('breaks a sentence that ends');
+            expect(rest).toEqual([]);
+            expect(text('the end of this column ends a sentence.',
+                'then a new one starts in lowercase here')).toHaveLength(2);
+        });
+
+        test.each([
+            ['a table of contents', [
+                ['Introduction to this book', '3'], ['Methods that we used here', '17'],
+                ['Results of all experiments', '45'], ['Discussion and an outlook', '81'],
+            ]],
+            ['a numbered list', [
+                ['1.', 'Bring all the water to the boil first'], ['2.', 'Then add the salt and stir it well'],
+                ['3.', 'Put the pasta in and wait ten minutes'], ['4.', 'Pour the water off and serve it warm'],
+            ]],
+            ['a table', [
+                ['Paris', 'The capital of France and its largest city'], ['Rome', 'The capital of Italy, on the Tiber'],
+                ['Vienna', 'The capital of Austria, on the Danube'], ['Prague', 'The capital of the Czech Republic'],
+            ]],
+        ])('%s is read row by row', (_name, rows) => {
+            const items = rows.flatMap(([left, right], i) => [
+                ...words(left, 50, 700 - i * 20), ...words(right, 260, 700 - i * 20)]);
+            expect(blocksFromPdfTextContent({ items }).map((block) => block.content).join(' '))
+                .toBe(rows.flat().join(' '));
+        });
+
+        test('a turned page is read upright, and a stamp in the margin comes last', () => {
+            const turned = (items) => items.map(({ transform: [, , , size, x, y], ...item }) => (
+                { ...item, transform: [0, size, -size, 0, 800 - y, x] }));
+            const page = [...column('L', 50, 290, 700, 8), ...column('R', 306, 546, 700, 8)];
+            expect(order(turned(page))).toEqual([...names('L', 8), ...names('R', 8)]);
+            expect(order([...turned(words('Stamp of the archive', 300, 780)), ...page]))
+                .toEqual([...names('L', 8), ...names('R', 8), 'Stamp']);
+        });
     });
 
     test('joins contiguous same-line fragments without inventing spaces', () => {
@@ -266,8 +372,8 @@ describe('text item ordering and paragraph grouping', () => {
         const path = require('path');
         const source = fs.readFileSync(path.join(__dirname, '..', 'pdf-reader.js'), 'utf8');
         const fn = source.slice(
-            source.indexOf('function sortPdfReadingOrder'),
-            source.indexOf('function classifyPdfColumnRow'));
+            source.indexOf('function baselineLines'),
+            source.indexOf('const rightEdge'));
         expect(fn).toMatch(/while \(i < ordered\.length/);
         expect(fn).not.toMatch(/used\.has/);
     });
