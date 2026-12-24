@@ -136,6 +136,8 @@ export function playWhileArriving(clip) {
                 await append(buffer, packed);
                 clip.times.appended ??= performance.now();
             }
+            // Firefox reports nothing when a source ends empty, and the player would wait on.
+            if (clip.times.appended === undefined) throw new Error('No audio to play in pieces');
             if (!isReleased && source.readyState === 'open') source.endOfStream();
         } catch (error) {
             if (!isReleased) fail(error);

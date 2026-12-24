@@ -799,6 +799,16 @@ describe('overlay.js logic', () => {
             expect(spinner()).toBe('none');
         });
 
+        test('does not repeat what was heard while it waited for the complete clip', async () => {
+            audio().currentTime = 2;
+            clip.fail(new Error('damaged'));
+            await flush();
+            audio().currentTime = 2.7; // what had already arrived played on
+            clip.finish('blob:complete');
+            await flush();
+            expect(audio().currentTime).toBe(2.7);
+        });
+
         test.each([
             ['the refused play() is reported late', false, 'NotSupportedError'],
             ['loading it aborts the earlier play() (Firefox)', false, 'AbortError'],

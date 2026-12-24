@@ -59,6 +59,8 @@ const server = http.createServer(async (request, response) => {
     let audio = mp3;
     if (input.includes('garbage')) audio = Buffer.alloc(mp3.length, 65);
     if (input.includes('mislabeled')) audio = wav;
+    if (input.includes('empty')) audio = Buffer.from('TAG'.padEnd(128));
+    if (input.includes('damaged')) audio = Buffer.concat([mp3.subarray(0, 417 * 60), Buffer.alloc(900, 65), mp3]);
     const size = Math.ceil(audio.length / PIECES);
     for (let i = 0; i < PIECES && !response.destroyed; i++) {
         if (input.includes('broken') && i === 5) {
@@ -95,6 +97,8 @@ const state = (page) => page.evaluate(() => {
         times: window.__kokoroClipTimes,
         status: document.getElementById('status').textContent,
         time: audio.currentTime,
+        isWaiting: getComputedStyle(document.getElementById('loadingSpinner')).display !== 'none' ||
+            document.getElementById('playPause').textContent !== 'Play',
         canRetry: getComputedStyle(document.getElementById('retry')).display !== 'none',
     };
 });
@@ -154,6 +158,20 @@ try {
         }
         await page.close();
     }
+
+    page = await play(['An empty sentence.']);
+    await until(page, 'Giving up on a response without audio', ({ isWaiting }) =>
+        requests[0]?.state === 'done' && !isWaiting);
+    await page.close();
+
+    page = await play(['A damaged sentence.']);
+    let heard = 0;
+    await until(page, 'Playback past the damage', ({ time, status }) => {
+        assert.ok(time > heard - 0.1, `playback went back from ${heard} to ${time}`);
+        heard = time;
+        return status === 'Done';
+    });
+    await page.close();
 
     // MediaSource refuses these, so the complete clip has to take over.
     for (const autoplay of [true, false]) {

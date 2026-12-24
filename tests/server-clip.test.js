@@ -142,6 +142,17 @@ describe('playWhileArriving', () => {
         expect(clip.toBlob()).toMatchObject({ size: 192, type: 'audio/mpeg' });
     });
 
+    test('reports a response without any audio frame', async () => {
+        FakeMediaSource.isTypeSupported.mockImplementation((type) => type.startsWith('audio/mp4'));
+        const clip = new ServerClip();
+        const playing = playWhileArriving(clip);
+        clip.add(Uint8Array.of(0x54, 0x41, 0x47));
+        clip.complete();
+        await FakeMediaSource.last.open();
+        expect(await Promise.race([playing.failed, flush()])).toBeInstanceOf(Error);
+        expect(FakeMediaSource.last.endOfStream).not.toHaveBeenCalled();
+    });
+
     test('running out while it waits for a piece also holds back that piece', async () => {
         const clip = new ServerClip();
         const playing = playWhileArriving(clip);
