@@ -25,10 +25,12 @@ global.browser = {
         local: {
             set: jest.fn(() => Promise.resolve()),
             get: jest.fn(async (defaults = {}) => ({ ...defaults })),
+            remove: jest.fn(() => Promise.resolve()),
         }
     },
     tabs: {
         onReplaced: { addListener: jest.fn() },
+        onRemoved: { addListener: jest.fn() },
         sendMessage: jest.fn(),
         query: jest.fn(),
         executeScript: jest.fn()
@@ -103,10 +105,26 @@ global.FileReader = class {
     get result() { return 'data:audio/mpeg;base64,...'; }
 };
 
+/** What waits in memory for the players that the script has opened. */
+let session;
+const readings = () => Object.entries(session).filter(([key]) => key.startsWith('playerReading:'));
+const reading = () => readings().at(-1)?.[1];
+
 describe('background.js logic', () => {
     beforeEach(() => {
         jest.resetModules();
         jest.clearAllMocks();
+        Object.defineProperty(globalThis, 'crypto', {
+            value: require('node:crypto').webcrypto, configurable: true,
+        });
+        session = {};
+        browser.storage.session = {
+            get: jest.fn(async key => (key === null ? { ...session } : { [key]: session[key] })),
+            set: jest.fn(async items => { Object.assign(session, items); }),
+            remove: jest.fn(async keys => {
+                for (const key of [keys].flat()) delete session[key];
+            }),
+        };
         // Set default mocks for sync get since it's used in every handleTtsAction
         browser.storage.sync.get.mockResolvedValue({
             apiUrl: 'http://localhost:8880/v1/',
@@ -161,9 +179,7 @@ describe('background.js logic', () => {
 
         await onClickedListener(mockInfo, mockTab);
 
-        console.log('Local storage set calls:', JSON.stringify(browser.storage.local.set.mock.calls, null, 2));
-
-        expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+        expect(reading()).toEqual(expect.objectContaining({
             pendingText: 'Hello world'
         }));
     });
@@ -214,7 +230,7 @@ describe('background.js logic', () => {
                 { menuItemId: 'send-to-kokoro', selectionText: 'Private selection' },
                 { id: 7, title: 'Private page' }
             );
-            expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+            expect(reading()).toEqual(expect.objectContaining({
                 pendingTtsBackend: 'onnx', pendingText: 'Private selection',
                 pendingApiUrl: null,
             }));
@@ -227,7 +243,7 @@ describe('background.js logic', () => {
 
     test('SHOW_PLAYER_IN_TAB injects a missing content script, for extension pages only', async () => {
         const onMessage = browser.runtime.onMessage.addListener.mock.calls[0][0];
-        const request = { action: 'SHOW_PLAYER_IN_TAB', tabId: 9 };
+        const request = { action: 'SHOW_PLAYER_IN_TAB', tabId: 9, reading: { pendingText: 'Hi' } };
         browser.tabs.sendMessage.mockReset();
         browser.scripting.executeScript.mockClear();
         await onMessage(request, { tab: { id: 3 } });
@@ -240,7 +256,66 @@ describe('background.js logic', () => {
         expect(await onMessage(request, {})).toEqual({ success: true });
         expect(browser.scripting.executeScript).toHaveBeenCalledTimes(1);
         expect(browser.tabs.sendMessage).toHaveBeenLastCalledWith(
-            9, { action: 'SHOW_PLAYER', mode: 'popup' });
+            9, { action: 'SHOW_PLAYER', mode: 'popup', readingId: expect.any(String) });
+        expect(reading()).toEqual({ pendingText: 'Hi' });
+    });
+
+    describe('the text for a player', () => {
+        const send = (request, sender) =>
+            browser.runtime.onMessage.addListener.mock.calls[0][0](request, sender);
+        const player = { url: 'moz-extension://uuid/overlay.html?reading=x', tab: { id: 7 } };
+        const read = async (id = 7) => {
+            await browser.contextMenus.onClicked.addListener.mock.calls[0][0](
+                { menuItemId: 'send-to-kokoro', selectionText: 'Private text' }, { id, title: 'Page' });
+            return browser.tabs.sendMessage.mock.calls.at(-1)[1].readingId;
+        };
+
+        beforeEach(() => browser.tabs.sendMessage.mockReset());
+
+        test('goes once to the player in that tab, and never to local storage', async () => {
+            const id = await read();
+            expect(browser.storage.local.set).not.toHaveBeenCalled();
+            expect(await send({ action: 'TAKE_READING', id }, player))
+                .toMatchObject({ pendingText: 'Private text' });
+            expect(await send({ action: 'TAKE_READING', id }, player)).toBeNull();
+            expect(readings()).toEqual([]);
+        });
+
+        test.each([
+            ['another tab', { ...player, tab: { id: 8 } }],
+            ['a player outside of a tab', { url: player.url }],
+            ['the script in a webpage', { url: 'https://example.com/', tab: { id: 7 } }],
+        ])('does not go to %s', async (_name, sender) => {
+            const id = await read();
+            expect(await send({ action: 'TAKE_READING', id }, sender)).toBeNull();
+            expect(readings()).toHaveLength(1);
+        });
+
+        test('does not go to a player that does not know the id', async () => {
+            await read();
+            for (const id of [undefined, '', 'guess']) {
+                expect(await send({ action: 'TAKE_READING', id }, player)).toBeNull();
+            }
+        });
+
+        test('is forgotten with its tab, or when the player cannot open', async () => {
+            await read(7);
+            await read(8);
+            await browser.tabs.onRemoved.addListener.mock.calls[0][0](7);
+            expect(readings().map(([key]) => key.split(':')[1])).toEqual(['8']);
+            jest.spyOn(console, 'error').mockImplementation(() => {});
+            browser.tabs.sendMessage.mockRejectedValue(new Error('no receiver'));
+            browser.scripting.executeScript.mockRejectedValueOnce(new Error('not allowed'));
+            await read(9);
+            console.error.mockRestore();
+            expect(readings()).toHaveLength(1);
+        });
+
+        test('that an earlier version left in local storage is removed', () => {
+            browser.runtime.onInstalled.addListener.mock.calls[0][0]();
+            expect(browser.storage.local.remove).toHaveBeenCalledWith(
+                ['pendingText', 'pendingContent', 'pendingTitle']);
+        });
     });
 
     describe('the active player (#207)', () => {
@@ -706,12 +781,12 @@ describe('background.js logic', () => {
         const listener = browser.contextMenus.onClicked.addListener.mock.calls[0][0];
         await listener({ menuItemId: 'read-article-kokoro' },
             { id: 19, title: 'Article' });
-        expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+        expect(reading()).toEqual(expect.objectContaining({
             pendingTtsBackend: 'onnx', pendingText: 'Hello world.',
             pendingApiUrl: null,
         }));
         expect(browser.tabs.sendMessage).toHaveBeenCalledWith(
-            19, { action: 'SHOW_PLAYER', mode: 'full' }
+            19, { action: 'SHOW_PLAYER', mode: 'full', readingId: expect.any(String) }
         );
         expect(fetch.mock.calls.some(([url]) => String(url).includes('/audio/speech'))).toBe(false);
     });
@@ -732,7 +807,7 @@ describe('background.js logic', () => {
             { menuItemId: 'send-to-kokoro', selectionText: 'Legacy voice upgrade' },
             { id: 27, title: 'Upgrade page' }
         );
-        expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+        expect(reading()).toEqual(expect.objectContaining({
             pendingTtsBackend: 'mediapipe',
             pendingLocalVoice: 'af_bella',
         }));
@@ -798,12 +873,10 @@ describe('background.js logic', () => {
                     skipRules: { links: true }, ttsBackend: 'fastapi', apiUrl: 'https://evil.test/',
                 } } },
             }));
-            browser.storage.local.set.mockClear();
             const listener = browser.contextMenus.onClicked.addListener.mock.calls[0][0];
             await listener({ menuItemId: 'send-to-kokoro', selectionText: 'Some text.' },
                 { id: 31, title: 'Page', url });
-            return browser.storage.local.set.mock.calls.map(([data]) => data)
-                .find((data) => data.pendingText);
+            return reading();
         };
 
         test('a page gets its own settings, and never another backend or server', async () => {
@@ -842,7 +915,7 @@ describe('background.js logic', () => {
             { menuItemId: 'send-to-kokoro', selectionText: 'Chosen voice' },
             { id: 28, title: 'Page' }
         );
-        expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+        expect(reading()).toEqual(expect.objectContaining({
             pendingLocalVoice: 'bf_emma',
         }));
     });
@@ -859,7 +932,7 @@ describe('background.js logic', () => {
                 { menuItemId: 'send-to-kokoro', selectionText: 'Private offline sentence' },
                 { id: 17, title: 'Private page' }
             );
-            expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+            expect(reading()).toEqual(expect.objectContaining({
                 pendingTtsBackend: 'mediapipe',
                 pendingText: 'Private offline sentence',
                 pendingApiUrl: null,
@@ -884,7 +957,7 @@ describe('background.js logic', () => {
         fetch.mockClear();
         await listener({ menuItemId: 'send-to-kokoro', selectionText: 'Local text' },
             { id: 18, title: 'Local selection' });
-        expect(browser.storage.local.set).toHaveBeenCalledWith(expect.objectContaining({
+        expect(reading()).toEqual(expect.objectContaining({
             pendingTtsBackend: 'mediapipe', pendingApiUrl: null,
             pendingText: 'Local text',
         }));

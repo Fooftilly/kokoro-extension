@@ -18,7 +18,18 @@ function requireEnvironment(name) {
     return process.env[name];
 }
 
-/** `openPlayer(storage)` gives a page with evaluate(function, argument), click(id) and close(). */
+/**
+ * Runs in a player that is open in a tab of its own: keeps a text for it, as the background
+ * script does, and gives the address at which the player finds it.
+ */
+export async function keepReading(reading) {
+    const api = globalThis.browser ?? globalThis.chrome;
+    const { id } = await api.tabs.getCurrent();
+    await api.storage.session.set({ [`playerReading:${id}:test`]: reading });
+    return `${location.origin}/overlay.html?reading=test`;
+}
+
+/** `openPlayer(reading)` gives a page with evaluate(function, argument), click(id) and close(). */
 export async function startChromium() {
     const { chromium } = await import(pathToFileURL(requireEnvironment('PLAYWRIGHT_MODULE_PATH')).href);
     const extension = path.resolve('dist/chrome');
@@ -33,11 +44,11 @@ export async function startChromium() {
         ],
     });
     return {
-        async openPlayer(storage) {
+        async openPlayer(reading) {
             const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-            await worker.evaluate((values) => chrome.storage.local.set(values), storage);
             const page = await context.newPage();
             await page.goto(`chrome-extension://${new URL(worker.url()).host}/overlay.html`);
+            await page.goto(await page.evaluate(keepReading, reading));
             return {
                 evaluate: (run, argument) => page.evaluate(run, argument),
                 click: (id) => page.click(`#${id}`),
@@ -121,10 +132,9 @@ export async function startFirefox() {
     const page = (name) => `moz-extension://${FIREFOX_UUID}/${name}`;
 
     return {
-        async openPlayer(storage) {
-            await open(page('popup.html'));
-            await evaluate((values) => browser.storage.local.set(values), storage);
+        async openPlayer(reading) {
             await open(page('overlay.html'));
+            await open(await evaluate(keepReading, reading));
             return {
                 evaluate,
                 click: (id) => evaluate((element) => document.getElementById(element).click(), id),

@@ -86,10 +86,11 @@ describe('popup pronunciation dictionary (#200)', () => {
         document.getElementById('pronunciationPreviewInput').value = 'Hegel argued that.';
         const ok = await popup.testPronunciationWithActiveBackend();
         expect(ok).toBe(true);
-        expect(browser.storage.local.set).toHaveBeenCalled();
-        const pending = browser.storage.local.set.mock.calls
-            .map((args) => args[0])
-            .find((obj) => obj && obj.pendingText);
+        const { reading: pending } = browser.runtime.sendMessage.mock.calls
+            .map(([message]) => message)
+            .find(({ action }) => action === 'SHOW_PLAYER_IN_TAB');
+        expect(browser.storage.local.set).not.toHaveBeenCalledWith(
+            expect.objectContaining({ pendingText: expect.anything() }));
         // The player applies the dictionary itself; rewriting here would apply it twice.
         expect(pending.pendingText).toBe('Hegel argued that.');
         expect(pending.pendingContent).toEqual([{ type: 'text', content: 'Hegel argued that.' }]);
@@ -97,7 +98,7 @@ describe('popup pronunciation dictionary (#200)', () => {
         expect(pending.pendingTtsBackend).toBe('fastapi');
         expect(pending.pendingTitle).toMatch(/Pronunciation test/i);
         expect(browser.runtime.sendMessage).toHaveBeenCalledWith(
-            { action: 'SHOW_PLAYER_IN_TAB', tabId: 1 });
+            { action: 'SHOW_PLAYER_IN_TAB', tabId: 1, reading: pending });
         expect(document.getElementById('pronunciationTestStatus').textContent)
             .toMatch(/Player opened|ONNX|FastAPI|MediaPipe/i);
     });

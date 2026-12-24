@@ -1,14 +1,15 @@
+/** What the background script keeps for the player: data, or a function that gives them. */
+let waitingReading = null;
+const readingFor = async ({ action }) => {
+    if (action !== 'TAKE_READING') return undefined;
+    return typeof waitingReading === 'function' ? waitingReading() : waitingReading;
+};
+
 // Setup global mocks
 global.browser = {
     storage: {
         local: {
-            get: jest.fn(() => Promise.resolve({
-                pendingText: 'Hello world',
-                pendingContent: [{ type: 'text', content: 'Hello world' }],
-                pendingVoice: 'af_sarah',
-                pendingApiUrl: 'http://localhost:8880/v1/',
-                pendingTitle: 'Test Title'
-            })),
+            get: jest.fn(() => Promise.resolve({})),
             set: jest.fn(() => Promise.resolve()),
             remove: jest.fn(() => Promise.resolve()),
         },
@@ -27,7 +28,7 @@ global.browser = {
         cancel: jest.fn(() => Promise.resolve()),
     },
     runtime: {
-        sendMessage: jest.fn(),
+        sendMessage: jest.fn(message => readingFor(message)),
         onMessage: { addListener: jest.fn() }
     }
 };
@@ -166,6 +167,25 @@ function postReaderSnapshot(snapshot, origin = window.location.origin) {
     }));
 }
 
+let revision = 1000;
+
+/** Give the player another text, as the reader or the page around it does. */
+function reload(data = waitingReading) {
+    const parameters = new URLSearchParams(window.location.search);
+    if (parameters.has('waitForData')) {
+        postReaderSnapshot({
+            pendingReaderReloadRevision: ++revision,
+            pendingReaderSessionId: parameters.get('readerSessionId'),
+            ...data,
+        });
+        return;
+    }
+    waitingReading = data;
+    window.dispatchEvent(new MessageEvent('message', {
+        data: { action: 'RELOAD_DATA', readingId: 'next' },
+    }));
+}
+
 /** Load overlay as a document-reader iframe with a chapter pending* snapshot. */
 async function withDocumentReaderOverlay(revision, run, extras = {}) {
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -245,15 +265,8 @@ describe('overlay.js logic', () => {
     let overlayWindowListeners = [];
 
     beforeEach(() => {
-        // jest.resetModules() does not detach event handlers installed by an
-        // earlier overlay.js instance. Preserve only this test's listeners so
-        // RELOAD_DATA is delivered once, as it is in a real extension iframe.
-        for (const { type, listener, options } of overlayWindowListeners) {
-            window.removeEventListener(type, listener, options);
-        }
-        overlayWindowListeners = [];
-        jest.resetModules();
         jest.clearAllMocks();
+        browser.runtime.sendMessage = jest.fn(readingFor);
         // Prior tests may `delete browser.downloads.onChanged`; restore a
         // baseline so downloadPinnedSentence's feature-detect stays stable.
         browser.downloads.onChanged = { addListener: jest.fn() };
@@ -262,16 +275,30 @@ describe('overlay.js logic', () => {
         // Reset storage so a prior ONNX/MediaPipe mockResolvedValueOnce cannot
         // flip sessionAudioSettings and route article export through WAV merge.
         browser.storage.local.get.mockReset();
-        browser.storage.local.get.mockImplementation(() => Promise.resolve({
+        browser.storage.local.get.mockImplementation(() => Promise.resolve({}));
+        waitingReading = {
             pendingText: 'Hello world',
             pendingContent: [{ type: 'text', content: 'Hello world' }],
             pendingVoice: 'af_sarah',
             pendingApiUrl: 'http://localhost:8880/v1/',
             pendingTitle: 'Test Title',
             pendingTtsBackend: 'fastapi',
-        }));
+        };
+        window.history.replaceState({}, '', '/overlay.html?reading=first');
         setupDOM();
         installExportAudioFetchMock();
+        loadOverlay();
+    });
+
+    function loadOverlay() {
+        // jest.resetModules() does not detach event handlers installed by an
+        // earlier overlay.js instance. Preserve only this one's listeners so
+        // RELOAD_DATA is delivered once, as it is in a real extension iframe.
+        for (const { type, listener, options } of overlayWindowListeners) {
+            window.removeEventListener(type, listener, options);
+        }
+        overlayWindowListeners = [];
+        jest.resetModules();
         const addListener = window.addEventListener;
         window.addEventListener = function (type, listener, options) {
             overlayWindowListeners.push({ type, listener, options });
@@ -282,7 +309,7 @@ describe('overlay.js logic', () => {
         } finally {
             window.addEventListener = addListener;
         }
-    });
+    }
 
     afterAll(() => {
         for (const { type, listener, options } of overlayWindowListeners) {
@@ -297,13 +324,49 @@ describe('overlay.js logic', () => {
         expect(textDisplay.textContent).toContain('Hello');
     });
 
+    test.each(['', '?reading=guess', '?returnedSession=guess', '?waitForData=true'])(
+        'a player without a reading stays empty: %s', async (query) => {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            window.history.replaceState({}, '', '/overlay.html' + query);
+            setupDOM();
+            const secret = waitingReading;
+            waitingReading = null; // the background script knows no such id
+            // What the reader or an earlier version may have left.
+            browser.storage.local.get.mockImplementation(async (keys) => Object.fromEntries(
+                Object.entries({ ...secret, autoScroll: true, highlightOnPage: true })
+                    .filter(([key]) => keys.includes(key))));
+            window.parent.postMessage.mockClear();
+            loadOverlay();
+            for (const data of ['RELOAD_DATA', { action: 'RELOAD_DATA' },
+                { action: 'RELOAD_DATA', readingId: 'guess' }, 'NAV_NEXT', 'NAV_PREV']) {
+                window.dispatchEvent(new MessageEvent('message', { data }));
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            document.getElementById('playPause').click();
+            document.getElementById('retry').click();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(document.getElementById('text-display').textContent).toBe('');
+            expect(document.getElementById('pageTitle').textContent).toBe('Kokoro TTS');
+            expect(window.parent.postMessage.mock.calls.filter(([message]) =>
+                /SCROLL_TO_BLOCK|HIGHLIGHT_ON_PAGE|PROGRESS/.test(JSON.stringify(message))))
+                .toEqual([]);
+        });
+
+    test('a reload with a wrong id leaves the text that the player has', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        reload(null);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(document.getElementById('pageTitle').textContent).toBe('Test Title');
+        expect(document.getElementById('text-display').textContent).toContain('Hello');
+    });
+
     test('EPUB iframe acknowledges chapter revision only after its content is rendered', async () => {
         await new Promise(resolve => setTimeout(resolve, 100));
         const previousUrl = window.location.pathname + window.location.search;
         try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true&readerSessionId=test');
             window.parent.postMessage.mockClear();
-            browser.storage.local.get.mockResolvedValueOnce({
+            reload({
                 pendingText: 'Fresh EPUB chapter',
                 pendingContent: [{ type: 'text', content: 'Fresh EPUB chapter' }],
                 pendingTitle: 'Book B',
@@ -311,7 +374,6 @@ describe('overlay.js logic', () => {
                 pendingStartIndex: 1,
                 pendingReaderReloadRevision: 42,
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             expect(document.getElementById('pageTitle').textContent).toBe('Book B');
             expect(document.getElementById('text-display').textContent).toContain('Hello');
@@ -337,14 +399,13 @@ describe('overlay.js logic', () => {
 
             // Invalid revisions are never acknowledged as a successful read.
             window.parent.postMessage.mockClear();
-            browser.storage.local.get.mockResolvedValueOnce({
+            reload({
                 pendingText: 'Another EPUB chapter',
                 pendingContent: [{ type: 'text', content: 'Another EPUB chapter' }],
                 pendingTitle: 'Book C',
                 pendingAutoplay: false,
                 pendingReaderReloadRevision: '42',
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             expect(window.parent.postMessage.mock.calls.some(([message]) =>
                 message?.type === 'KOKORO_READER_RELOAD_READY')).toBe(false);
@@ -372,13 +433,12 @@ describe('overlay.js logic', () => {
     test('native play/pause events keep playPause aria-label in sync', async () => {
         await new Promise(r => setTimeout(r, 50));
         // Start paused so navigate()/autoplay cannot pre-set Pause and mask the handler.
-        browser.storage.local.get.mockResolvedValueOnce({
+        reload({
             pendingText: 'Hello world',
             pendingContent: [{ type: 'text', content: 'Hello world' }],
             pendingTitle: 'Test Title',
             pendingAutoplay: false,
         });
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
         await new Promise(r => setTimeout(r, 0));
 
         const audio = document.getElementById('audio');
@@ -403,18 +463,17 @@ describe('overlay.js logic', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true&readerSessionId=test');
             const audio = document.getElementById('audio');
             const denied = Object.assign(new Error('Autoplay denied'), { name: 'NotAllowedError' });
             audio.play = jest.fn().mockRejectedValueOnce(denied).mockResolvedValue();
-            browser.storage.local.get.mockResolvedValueOnce({
+            reload({
                 pendingText: 'Opening chapter',
                 pendingContent: [{ type: 'text', content: 'Opening chapter' }],
                 pendingTitle: 'EPUB chapter',
                 pendingAutoplay: true,
                 pendingReaderReloadRevision: 301,
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             expect(audio.play).toHaveBeenCalledTimes(1);
             expect(document.getElementById('playPause').textContent).toBe('Play');
@@ -436,16 +495,15 @@ describe('overlay.js logic', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true&readerSessionId=test');
             const audio = document.getElementById('audio');
             audio.play = jest.fn().mockResolvedValue();
-            browser.storage.local.get.mockResolvedValueOnce({
+            reload({
                 pendingText: 'Paused chapter',
                 pendingContent: [{ type: 'text', content: 'Paused chapter' }],
                 pendingAutoplay: false,
                 pendingReaderReloadRevision: 302,
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             expect(audio.play).not.toHaveBeenCalled();
             expect(document.getElementById('playPause').textContent).toBe('Play');
@@ -585,22 +643,21 @@ describe('overlay.js logic', () => {
     });
 
     test('a late chapter reload cannot revert a newer live Auto-scroll toggle', async () => {
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => setTimeout(resolve, 20));
         let resolveStorage;
         browser.storage.local.get.mockImplementationOnce(() => new Promise(resolve => {
             resolveStorage = resolve;
         }));
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-        await Promise.resolve();
+        reload({
+            pendingText: 'Delayed original article',
+            pendingContent: [{ type: 'text', content: 'Delayed original article' }],
+        });
+        await new Promise(resolve => setTimeout(resolve, 0));
         expect(typeof resolveStorage).toBe('function');
 
         const listener = browser.storage.onChanged.addListener.mock.calls.at(-1)[0];
         listener({ autoScroll: { oldValue: false, newValue: true } }, 'local');
-        resolveStorage({
-            pendingText: 'Delayed original article',
-            pendingContent: [{ type: 'text', content: 'Delayed original article' }],
-            autoScroll: false,
-        });
+        resolveStorage({ autoScroll: false });
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(window.kokoroAutoScroll).toBe(true);
         window.parent.postMessage.mockClear();
@@ -613,7 +670,7 @@ describe('overlay.js logic', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const url = window.location.pathname + window.location.search;
         try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true&readerSessionId=test');
             const listener = browser.storage.onChanged.addListener.mock.calls.at(-1)[0];
             listener({ autoScroll: { newValue: true } }, 'local');
             window.parent.postMessage.mockClear();
@@ -631,27 +688,26 @@ describe('overlay.js logic', () => {
         const manager = AudioManager.mock.results[0].value;
         let resolveOld;
         browser.storage.local.get.mockImplementationOnce(() =>
-            new Promise(resolve => { resolveOld = resolve; }))
-            .mockResolvedValueOnce({
-                pendingText: 'Fresh chapter',
-                pendingContent: [{ type: 'text', content: 'Fresh chapter' }],
-                pendingTitle: 'Chapter B',
-                pendingAutoplay: false,
-            });
+            new Promise(resolve => { resolveOld = resolve; }));
 
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-        await Promise.resolve();
-        expect(typeof resolveOld).toBe('function');
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        expect(document.getElementById('pageTitle').textContent).toBe('Chapter B');
-        const synthesisCount = manager.getAudio.mock.calls.length;
-        resolveOld({
+        reload({
             pendingText: 'Stale chapter',
             pendingContent: [{ type: 'text', content: 'Stale chapter' }],
             pendingTitle: 'Chapter A',
         });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(typeof resolveOld).toBe('function');
+        reload({
+            pendingText: 'Fresh chapter',
+            pendingContent: [{ type: 'text', content: 'Fresh chapter' }],
+            pendingTitle: 'Chapter B',
+            pendingAutoplay: false,
+        });
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(document.getElementById('pageTitle').textContent).toBe('Chapter B');
+        const synthesisCount = manager.getAudio.mock.calls.length;
+        resolveOld({});
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(document.getElementById('pageTitle').textContent).toBe('Chapter B');
         expect(manager.getAudio).toHaveBeenCalledTimes(synthesisCount);
@@ -956,13 +1012,12 @@ describe('overlay.js logic', () => {
         const manager = AudioManager.mock.results[0].value;
         mockCachedGetAudio(manager, 'blob:local-wav');
         // Document-load snapshot (not Save-time storage) selects the backend.
-        browser.storage.local.get.mockResolvedValue({
+        reload({
             pendingText: 'Hello world',
             pendingContent: [{ type: 'text', content: 'Hello world' }],
             pendingTitle: 'Test Title',
             pendingTtsBackend: 'onnx',
         });
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
         await new Promise(resolve => setTimeout(resolve, 50));
         expect(manager.setDefaultSettings).toHaveBeenCalledWith(
             expect.objectContaining({ pendingTtsBackend: 'onnx' }));
@@ -987,7 +1042,7 @@ describe('overlay.js logic', () => {
         await Promise.resolve();
         // Simulate RELOAD_DATA → initialize → clear() bumping generation.
         manager.generation = 2;
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+        reload();
         resolveAudio?.('blob:stale-chapter');
         await new Promise(resolve => setTimeout(resolve, 20));
         expect(document.getElementById('status').textContent)
@@ -2041,7 +2096,7 @@ describe('overlay.js logic', () => {
     });
 
     test('Close keeps a late autoplay reload paused until user resumes or opens a new document', async () => {
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => setTimeout(resolve, 20));
         const audio = document.getElementById('audio');
         audio.pause = jest.fn();
         audio.play = jest.fn().mockResolvedValue();
@@ -2049,34 +2104,33 @@ describe('overlay.js logic', () => {
         let releaseStorage;
         browser.storage.local.get.mockImplementationOnce(() =>
             new Promise(resolve => { releaseStorage = resolve; }));
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-        await Promise.resolve();
+        reload({
+            pendingText: 'Delayed chapter',
+            pendingContent: [{ type: 'text', content: 'Delayed chapter' }],
+            pendingTitle: 'Delayed chapter', pendingAutoplay: true,
+        });
+        await new Promise(resolve => setTimeout(resolve, 0));
         expect(typeof releaseStorage).toBe('function');
 
         window.dispatchEvent(new MessageEvent('message', {
             data: 'PAUSE_KOKORO_PLAYER', source: window.parent,
             origin: window.location.origin,
         }));
-        releaseStorage({
-            pendingText: 'Delayed chapter',
-            pendingContent: [{ type: 'text', content: 'Delayed chapter' }],
-            pendingTitle: 'Delayed chapter', pendingAutoplay: true,
-        });
+        releaseStorage({});
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(audio.pause).toHaveBeenCalled();
         expect(audio.play).not.toHaveBeenCalled();
         expect(document.getElementById('playPause').textContent).toBe('Play');
 
-        browser.storage.local.get.mockResolvedValueOnce({
-            pendingText: 'New document',
-            pendingContent: [{ type: 'text', content: 'New document' }],
-            pendingTitle: 'New document', pendingAutoplay: true,
-        });
         window.dispatchEvent(new MessageEvent('message', {
             data: 'RESUME_READER_AUTOPLAY', source: window.parent,
             origin: window.location.origin,
         }));
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
+        reload({
+            pendingText: 'New document',
+            pendingContent: [{ type: 'text', content: 'New document' }],
+            pendingTitle: 'New document', pendingAutoplay: true,
+        });
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(audio.play).toHaveBeenCalledTimes(1);
     });
@@ -2085,10 +2139,10 @@ describe('overlay.js logic', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true&readerSessionId=test');
             const audio = document.getElementById('audio');
             audio.play = jest.fn().mockResolvedValue();
-            browser.storage.local.get.mockResolvedValueOnce({
+            reload({
                 pendingText: 'Current chapter',
                 pendingContent: [{ type: 'text', content: 'Current chapter' }],
                 pendingTitle: 'Chapter 1',
@@ -2096,7 +2150,6 @@ describe('overlay.js logic', () => {
                 pendingContinuousReader: true,
                 pendingReaderReloadRevision: 47,
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             window.dispatchEvent(new MessageEvent('message', { data: 'NAV_NEXT' }));
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -2123,15 +2176,14 @@ describe('overlay.js logic', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
-            browser.storage.local.get.mockResolvedValueOnce({
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true&readerSessionId=test');
+            reload({
                 pendingText: 'Still reading',
                 pendingContent: [{ type: 'text', content: 'Still reading' }],
                 pendingAutoplay: false,
                 pendingContinuousReader: true,
                 pendingReaderReloadRevision: 99,
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             const audio = document.getElementById('audio');
             audio.play = jest.fn().mockResolvedValue();
@@ -2154,17 +2206,16 @@ describe('overlay.js logic', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         const previousUrl = window.location.pathname + window.location.search;
         try {
-            window.history.replaceState({}, '', '/overlay.html?waitForData=true');
+            window.history.replaceState({}, '', '/overlay.html?waitForData=true&readerSessionId=test');
             const audio = document.getElementById('audio');
             audio.play = jest.fn().mockResolvedValue();
-            browser.storage.local.get.mockResolvedValueOnce({
+            reload({
                 pendingText: 'Current chapter',
                 pendingContent: [{ type: 'text', content: 'Current chapter' }],
                 pendingAutoplay: true,
                 pendingContinuousReader: true,
                 pendingReaderReloadRevision: 73,
             });
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             window.dispatchEvent(new MessageEvent('message', { data: 'NAV_NEXT' }));
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -2179,17 +2230,16 @@ describe('overlay.js logic', () => {
             expect(window.parent.postMessage.mock.calls.some(([message]) =>
                 message?.type === 'KOKORO_READER_CHAPTER_ENDED')).toBe(false);
 
-            browser.storage.local.get.mockResolvedValueOnce({
+            window.dispatchEvent(new MessageEvent('message', {
+                data: 'RESUME_READER_AUTOPLAY', source: window.parent,
+                origin: window.location.origin,
+            }));
+            reload({
                 pendingText: 'No continuous setting',
                 pendingContent: [{ type: 'text', content: 'No continuous setting' }],
                 pendingAutoplay: true,
                 pendingReaderReloadRevision: 74,
             });
-            window.dispatchEvent(new MessageEvent('message', {
-                data: 'RESUME_READER_AUTOPLAY', source: window.parent,
-                origin: window.location.origin,
-            }));
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
             await new Promise(resolve => setTimeout(resolve, 0));
             window.dispatchEvent(new MessageEvent('message', { data: 'NAV_NEXT' }));
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -2213,14 +2263,13 @@ describe('overlay.js logic', () => {
 
     test('shows active backend badge from pendingTtsBackend (#194)', async () => {
         await new Promise(r => setTimeout(r, 50));
-        browser.storage.local.get.mockResolvedValueOnce({
+        reload({
             pendingText: 'Hello world',
             pendingContent: [{ type: 'text', content: 'Hello world' }],
             pendingTitle: 'Article',
             pendingTtsBackend: 'mediapipe',
             pendingAutoplay: false,
         });
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
         await new Promise(r => setTimeout(r, 0));
         const badge = document.getElementById('backendBadge');
         expect(badge.hidden).toBe(false);
@@ -2249,14 +2298,13 @@ describe('overlay.js logic', () => {
         const { AudioManager } = require('../audio-manager.js');
         const manager = AudioManager.mock.results.at(-1)?.value;
         manager.getAudio.mockRejectedValueOnce(new Error('model missing'));
-        browser.storage.local.get.mockResolvedValueOnce({
+        reload({
             pendingText: 'Hello world',
             pendingContent: [{ type: 'text', content: 'Hello world' }],
             pendingTitle: 'Article',
             pendingTtsBackend: 'onnx',
             pendingAutoplay: true,
         });
-        window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
         await new Promise(r => setTimeout(r, 20));
         expect(document.getElementById('backendBadge').textContent).toBe('ONNX');
         expect(document.getElementById('status').textContent).toMatch(/ONNX/);

@@ -632,15 +632,13 @@ async function acceptOverlayControls(page, extensionId, backend) {
     const includeRetry = backend === 'onnx';
     const seed = overlaySeedForBackend(backend, { includeUnsupported: includeRetry });
     liveHeartbeat('overlay-controls-start', { backend });
-    // Seed from the existing extension-origin tab — chrome.storage is unavailable
-    // on a fresh about:blank page. Dedicated overlay tab still avoids MediaPipe
-    // WASM probe residue detaching #audio on the probe page.
-    await page.evaluate(async storage => {
-        await chrome.storage.local.set(storage);
-    }, seed);
+    // A dedicated overlay tab avoids MediaPipe WASM probe residue detaching
+    // #audio on the probe page.
+    const { keepReading } = await import('./extension-page-browsers.mjs');
     const overlayPage = await page.context().newPage();
     try {
         await overlayPage.goto('chrome-extension://' + extensionId + '/overlay.html');
+        await overlayPage.goto(await overlayPage.evaluate(keepReading, seed));
         // #audio is display:none in overlay.css — wait for attached, not visible.
         await overlayPage.waitForSelector('#audio', { state: 'attached', timeout: 30000 });
         const overlayReady = index => {
@@ -2529,7 +2527,9 @@ async function seedLongFormOverlay(page, context, extensionId, backend) {
     await withTimeout(worker.evaluate(async (cfg) => {
         await chrome.storage.local.set(cfg);
     }, storage), 15000, 'long-form storage seed');
+    const { keepReading } = await import('./extension-page-browsers.mjs');
     await page.goto('chrome-extension://' + extensionId + '/overlay.html');
+    await page.goto(await page.evaluate(keepReading, storage));
     await waitLongFormOverlayReady(
         page, 0, 'long-form overlay first sentence', 240000);
 }

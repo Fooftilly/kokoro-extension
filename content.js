@@ -540,6 +540,20 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         iframe.style.background = isDark ? '#1e1e1e' : 'white';
     }
 
+    /** The address of a player that gets only what it is opened for. */
+    function overlayPlayerUrl({ readingId, sessionId }) {
+        const query = sessionId ? `returnedSession=${sessionId}` : `reading=${readingId}`;
+        return `${browser.runtime.getURL('overlay.html')}?${query}`;
+    }
+
+    let playerRequest = null; // what the next player is created for
+    let isPlayerLoaded = false;
+    let nextReadingId = null; // came while the player was still loading
+
+    function sendReadingToPlayer(iframe, readingId) {
+        postToOverlayIframe(iframe, { action: 'RELOAD_DATA', readingId });
+    }
+
     function mountOverlayPlayer(request, data) {
         if (document.getElementById('kokoro-overlay-container')) {
             window.kokoroIsCreatingPlayer = false;
@@ -563,8 +577,9 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         container.style.transition = 'opacity 0.2s ease-in-out';
 
         const iframe = document.createElement('iframe');
-        iframe.src = browser.runtime.getURL('overlay.html') +
-            (request.sessionId ? `?returnedSession=${request.sessionId}` : '');
+        iframe.src = overlayPlayerUrl(request);
+        isPlayerLoaded = false;
+        nextReadingId = null;
         iframe.style.border = 'none';
         iframe.allow = 'autoplay';
         iframe.tabIndex = '-1';
@@ -573,6 +588,9 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         iframe.addEventListener('load', () => {
             iframe.focus();
             postOverlayState(container);
+            isPlayerLoaded = true;
+            if (nextReadingId) sendReadingToPlayer(iframe, nextReadingId);
+            nextReadingId = null;
         });
 
         if (isFull) {
@@ -601,14 +619,22 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         if (existingContainer) {
             // A player that comes back from its window (#207) replaces no other one.
             if (request.sessionId) return;
-            postToOverlayIframe(existingContainer.querySelector('iframe'), 'RELOAD_DATA');
+            if (isPlayerLoaded) {
+                sendReadingToPlayer(existingContainer.querySelector('iframe'), request.readingId);
+            } else {
+                nextReadingId = request.readingId;
+            }
             return;
         }
-        if (window.kokoroIsCreatingPlayer) return;
+        if (window.kokoroIsCreatingPlayer) {
+            if (request.readingId) playerRequest = request; // the last one counts
+            return;
+        }
         window.kokoroIsCreatingPlayer = true;
+        playerRequest = request;
         const positionKey = posApi.getOverlayPositionStorageKey();
         browser.storage.local.get(['theme', positionKey]).then((data) => {
-            mountOverlayPlayer(request, data);
+            mountOverlayPlayer(playerRequest, data);
         }).catch((e) => {
             window.kokoroIsCreatingPlayer = false;
             console.error('Error creating overlay', e);

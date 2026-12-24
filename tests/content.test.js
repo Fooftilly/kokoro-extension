@@ -732,18 +732,30 @@ describe('content.js parseArticle', () => {
         hear({ action: 'GET_PAGE' }, {}, answer);
         expect(answer).toHaveBeenCalledWith(
             { url: window.location.href, loadedAt: performance.timeOrigin });
-        const show = async (sessionId) => {
-            hear({ action: 'SHOW_PLAYER', mode: 'popup', sessionId }, {}, jest.fn());
+        const show = async (ids) => {
+            hear({ action: 'SHOW_PLAYER', mode: 'popup', ...ids }, {}, jest.fn());
             await new Promise(resolve => setTimeout(resolve));
             return document.querySelector('#kokoro-overlay-container iframe');
         };
-        const player = await show('abc');
-        expect(player.src).toBe('chrome-extension://kokoro-test/overlay.html?returnedSession=abc');
+        const address = 'chrome-extension://kokoro-test/overlay.html';
+        const player = await show({ sessionId: 'abc' });
+        expect(player.src).toBe(address + '?returnedSession=abc');
         const post = jest.spyOn(player.contentWindow, 'postMessage').mockImplementation(() => {});
-        expect(await show('def')).toBe(player); // it replaces no other player
-        expect(post).not.toHaveBeenCalledWith('RELOAD_DATA', expect.anything());
-        await show();
-        expect(post).toHaveBeenCalledWith('RELOAD_DATA', expect.anything());
+        const reloads = () => post.mock.calls.map(([message]) => message)
+            .filter(({ action }) => action === 'RELOAD_DATA').map(({ readingId }) => readingId);
+        expect(await show({ sessionId: 'def' })).toBe(player); // it replaces no other player
+        await show({ readingId: 'one' });
+        await show({ readingId: 'two' });
+        expect(reloads()).toEqual([]); // the player does not listen yet
+        player.dispatchEvent(new Event('load'));
+        expect(reloads()).toEqual(['two']);
+        await show({ readingId: 'three' });
+        expect(reloads()).toEqual(['two', 'three']);
         player.parentElement.remove();
+
+        void show({ readingId: 'four' });
+        const next = await show({ readingId: 'five' }); // while the first one is being created
+        expect(next.src).toBe(address + '?reading=five');
+        next.parentElement.remove();
     });
 });
