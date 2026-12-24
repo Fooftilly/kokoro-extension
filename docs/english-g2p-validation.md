@@ -26,7 +26,7 @@ Many of the misses are variants inside CMUdict and not wrong speech ("actually",
 
 Of the 48,412 words in the list, 8,681 are not in CMUdict. The rules add 780 of them. Most of the rest are names and foreign words, or have hyphens.
 
-Reading by parts covers 1,309 words with hyphens. The player gains nothing from that, because `text-processor.js` already puts a space in place of a hyphen between letters. It matters where text goes to the voice without that step, such as on the page Test TTS backends or in a replacement from the user's pronunciation dictionary.
+Reading by parts covers 1,309 words with hyphens. For this voice, `text-processor.js` keeps the hyphens between letters; for the others it puts a space in their place. When a part is unknown, the word is read without the hyphen if that is a known word, because PDF files and copied text have words that were split at the end of a line ("com-piler").
 
 ## Numbers and symbols
 

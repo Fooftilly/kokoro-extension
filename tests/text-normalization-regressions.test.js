@@ -200,4 +200,13 @@ describe('text normalization regressions', () => {
     ])('replaces every hyphen in "%s" (#273)', (input, expected) => {
         expect(speak(input)).toBe(expected);
     });
+
+    test.each([
+        ['A state-of-the-art com-piler.', 'A state-of-the-art com-piler.'],
+        ['A 20-year-old Boeing-747.', 'A 20 year-old Boeing 747.'],
+    ])('keepWordHyphens leaves only hyphens between letters in "%s"', (input, expected) => {
+        const [{ text }] = processContent([{ type: 'text', content: input }], segmenter,
+            { keepWordHyphens: true }).sentences;
+        expect(text).toBe(expected);
+    });
 });

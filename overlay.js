@@ -921,7 +921,7 @@ const ONNX_NOTHING_TO_READ =
 function processContentForBackend(blocks, segmenter, settingsSnapshot, chapterPlan = {}) {
     return resolveExportBackend(settingsSnapshot) === 'onnx'
         ? processContent(blocks, segmenter,
-            { latinOnly: true, skipRules: activeSkipRules(), ...chapterPlan })
+            { latinOnly: true, keepWordHyphens: true, skipRules: activeSkipRules(), ...chapterPlan })
         : processContent(blocks, segmenter, { skipRules: activeSkipRules(), ...chapterPlan });
 }
 

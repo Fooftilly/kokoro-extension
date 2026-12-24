@@ -115,17 +115,19 @@ const LATIN_ONLY = /[a-zA-Z0-9]/;
 /**
  * @param {object[]} blocks
  * @param {{ segment: Function }} segmenter
- * @param {{ latinOnly?: boolean, skipRules?: object, skipPlan?: object,
- *   skipOffset?: number }} [options]
+ * @param {{ latinOnly?: boolean, keepWordHyphens?: boolean, skipRules?: object,
+ *   skipPlan?: object, skipOffset?: number }} [options]
  *   latinOnly: leave out sentences without Latin letters or digits, for a
- *   backend that cannot speak them. skipRules: what to show but not read (#203).
+ *   backend that cannot speak them. keepWordHyphens: for a voice that reads
+ *   "well-known" and "com-piler" itself; otherwise a space takes the place of
+ *   the hyphen. skipRules: what to show but not read (#203).
  *   skipPlan, skipOffset: findSkippedBlocks() of the chapter that these blocks
  *   are a part of, and their place in it
  * @returns {{ sentences: object[], renderData: object[], skippedCount: number,
  *   skippedByRule: Object<string, number> }}
  */
 export function processContent(blocks, segmenter, {
-    latinOnly = false, skipRules = {}, skipPlan = null, skipOffset = 0,
+    latinOnly = false, keepWordHyphens = false, skipRules = {}, skipPlan = null, skipOffset = 0,
 } = {}) {
     const readable = latinOnly ? LATIN_ONLY : ANY_SCRIPT;
     let skippedCount = 0; // sentences left out only because of latinOnly
@@ -794,7 +796,9 @@ export function processContent(blocks, segmenter, {
                     return `the ${numberToOrdinal(d)} of ${fullMonth}`;
                 });
 
-                spokenText = spokenText.replace(/([\p{L}\p{N}.])-(?=[\p{L}\p{N}.])/gu, '$1 ');
+                spokenText = spokenText.replace(keepWordHyphens
+                    ? /(?<=[\p{L}\p{N}.])-(?=[\p{N}.])|(?<=[\p{N}.])-(?=\p{L})/gu
+                    : /(?<=[\p{L}\p{N}.])-(?=[\p{L}\p{N}.])/gu, ' ');
                 spokenText = spokenText.replace(/\b(\d)000\b/g, '$1 thousand');
                 spokenText = spokenText.replace(/\b(\d{2})00\b/g, '$1 hundred');
 

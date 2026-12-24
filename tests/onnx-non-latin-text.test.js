@@ -174,6 +174,15 @@ describe('text ONNX cannot read', () => {
         expect(browser.downloads.download).toHaveBeenCalledTimes(1);
     });
 
+    test('a word that was split at the end of a line reaches the voice with its hyphen', async () => {
+        const split = 'Hel-lo there. Good-bye now.';
+        await open('onnx', split);
+        expect(loaded()).toBe(split);
+        await save('chapter');
+        expect(status()).toBe('Download started');
+        expect(spoken.join(' ')).toBe(split);
+    });
+
     test('whole-document export succeeds and reports what it skipped', async () => {
         chapters = [{ text: MIXED }, { text: RUSSIAN }, { text: 'Hello now.' }];
         await open('onnx', 'Hello there.');
