@@ -341,7 +341,8 @@ describe('overlay playback with the real audio manager', () => {
     /** What the first listener that answers says. */
     const tell = message => hear.map(listener => listener(message))
         .find(answer => answer !== undefined);
-    const command = name => tell({ action: 'PLAYER_COMMAND', command: name });
+    const command = (name, expiresAt = Date.now() + 1000) =>
+        tell({ action: 'PLAYER_COMMAND', command: name, expiresAt });
 
     describe('one active player (#207)', () => {
         const story = article('Story', 'Sentence one is here.', 'Sentence two is here.');
@@ -394,6 +395,13 @@ describe('overlay playback with the real audio manager', () => {
             expect(audio.paused).toBe(true);
             tell({ action: 'PLAYER_REPLACED' });
             expect(await command('NAV_NEXT')).toBe(false);
+        });
+
+        test('ignores a shortcut that comes late, as after a freeze of its tab', async () => {
+            await open(story);
+            expect(await command('NAV_NEXT', Date.now() - 1)).toBe(false);
+            await flush();
+            expect(status()).toBe('Playing sentence 1/2');
         });
 
         test('Close Overlay closes a webpage player, not the one in the reader', async () => {

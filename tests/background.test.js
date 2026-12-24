@@ -288,6 +288,29 @@ describe('background.js logic', () => {
             expect(sent().at(-1)).toEqual([8, 0, 'PLAYER_REPLACED']);
         });
 
+        describe('in a tab that the browser has frozen, which answers nothing', () => {
+            const never = new Promise(() => {});
+            beforeEach(() => { jest.useFakeTimers(); });
+            afterEach(() => { jest.useRealTimers(); });
+
+            test('does not hold up the players after it', async () => {
+                answers['7 PLAYER_REPLACED'] = never;
+                void start(7, 3);
+                void start(8, 0);
+                void start(9, 5);
+                await jest.advanceTimersByTimeAsync(0);
+                expect(sent()).toEqual([[7, 3, 'PLAYER_REPLACED'], [8, 0, 'PLAYER_REPLACED']]);
+            });
+
+            test('leaves the shortcuts to the tab in front', async () => {
+                await start(7, 3);
+                answers['7 NAV_NEXT'] = never;
+                void shortcut('nav-next');
+                await jest.advanceTimersByTimeAsync(1000);
+                expect(sent()).toEqual([[7, 3, 'NAV_NEXT'], [1, undefined, 'NAV_NEXT']]);
+            });
+        });
+
         test('gets the shortcuts, and the tab in front gets them if it cannot', async () => {
             await start(7, 3);
             answers['7 NAV_NEXT'] = true;

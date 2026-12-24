@@ -19,7 +19,8 @@ export function createActivePlayer({ onReplaced, onCommand }) {
             onReplaced();
         }
         if (message?.action === 'PLAYER_COMMAND') {
-            return Promise.resolve(isActive && onCommand(message.command));
+            return Promise.resolve(isActive && Date.now() < message.expiresAt &&
+                onCommand(message.command));
         }
         return undefined;
     });

@@ -809,17 +809,28 @@ function setActivePlayer({ tab, frameId }) {
     activePlayerChange = activePlayerChange.then(async () => {
         const previous = await activePlayer();
         if (previous?.tabId === tab.id && previous.frameId === frameId) return;
-        if (previous) await sendToPlayer(previous, { action: 'PLAYER_REPLACED' });
         await browser.storage.session.set({ [ACTIVE_PLAYER_KEY]: { tabId: tab.id, frameId } });
+        // Not awaited: a tab that the browser has frozen answers only when it is used again.
+        if (previous) void sendToPlayer(previous, { action: 'PLAYER_REPLACED' });
     }).catch((error) => console.warn('Cannot change the active player', error));
     return activePlayerChange;
 }
 
-/** False if there is no active player that can do this. */
+const PLAYER_ANSWER_TIMEOUT_MS = 1000;
+
+/** False if there is no active player that can do this now. */
 async function commandActivePlayer(command) {
     const player = await activePlayer();
-    return Boolean(player) &&
-        await sendToPlayer(player, { action: 'PLAYER_COMMAND', command }) === true;
+    if (!player) return false;
+    // A frozen tab gets the command when it is used again, which is too late to do it.
+    const expiresAt = Date.now() + PLAYER_ANSWER_TIMEOUT_MS;
+    let timeout;
+    const answer = await Promise.race([
+        sendToPlayer(player, { action: 'PLAYER_COMMAND', command, expiresAt }),
+        new Promise((resolve) => { timeout = setTimeout(resolve, PLAYER_ANSWER_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timeout);
+    return answer === true;
 }
 
 /** Resolves to true when the window has taken `key` out of storage, to false if it does not. */
