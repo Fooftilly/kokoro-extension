@@ -241,4 +241,63 @@ describe('text normalization regressions', () => {
         expect(text).toBe('Façade, Zürich, Milošević and Život.');
         expect(speak(content)).toBe('Fachade, Zuerich, Miloshevitsh and Zhivot.');
     });
+
+    test.each([
+        ['About 2/3 of voters agreed.', 'About 2 thirds of voters agreed.'],
+        ['Add 1/3 cup of sugar and 3/8 teaspoon of salt.', 'Add 1 third cup of sugar and 3 eighths teaspoon of salt.'],
+        ['She rated it 8/10.', 'She rated it 8 out of 10.'],
+        ['He gave 10/10, not 4/5.', 'He gave 10 out of 10, not 4 fifths.'],
+        ['The tests passed 5/5 times.', 'The tests passed 5 out of 5 times.'],
+        ['Only 7/10 of them scored 85/100.', 'Only 7 tenths of them scored 85 out of 100.'],
+        ['On 2/3 of all days it rained.', 'On 2 thirds of all days it rained.'],
+        ['A 1/16 inch bolt, or 11/16 inch.', 'A 1/16 inch bolt, or 11/16 inch.'],
+        ['See https://example.com/2024/05/12/post now.', 'See https://example.com/2024/05/12/post now.'],
+    ])('fractions, ratings and addresses are not dates: %s (#349)', (input, expected) => {
+        expect(speak(input)).toBe(expected);
+    });
+
+    test.each([
+        ['It is due 02/05 or 12/25.', 'It is due February fifth or December twenty fifth.'],
+        ['On 5/6 we met.', 'On May sixth we met.'],
+        ['The world after 9/11 changed.', 'The world after September eleventh changed.'],
+        ['12/25-12/31/2023', 'December twenty fifth to the thirty first of December, 2023'],
+        ['1/5-1/10/2024', 'January fifth to the tenth of January, 2024'],
+    ])('dates with a slash are still dates: %s (#349)', (input, expected) => {
+        expect(speak(input)).toBe(expected);
+    });
+
+    test.each([
+        ['Call 555-123-4567.', 'Call 555 123 4567.'],
+        ['1-800-555-0199', '1 800 555 0199'],
+        ['The CVE-2024-3094 bug.', 'The CVE 2024 3094 bug.'],
+        ['ISBN 978-3-16-148410-0', 'ISBN 978 3 16 148410 0'],
+    ])('phone numbers and codes are not ranges: %s (#352)', (input, expected) => {
+        expect(speak(input)).toBe(expected);
+    });
+
+    test.each([
+        ['10-12', '10 to 12'],
+        ['1914-1918', '1914 to 1918'],
+        ['See pages 5–10.', 'See pages 5 to 10.'],
+        ['c. 1550-1620', 'circa 1550 to 1620'],
+        ['350-250 BC', '350 to 250 BC'],
+        ['350 bc - 250 bc', '350 bc to 250 bc'],
+        ['the mid-1914-1918 years', 'the mid 1914 to 1918 years'],
+    ])('ranges are still ranges: %s (#352)', (input, expected) => {
+        expect(speak(input)).toBe(expected);
+    });
+
+    test.each([
+        'Up to 20 may attend.', 'At least 12 may have died.', 'Figure 2 may help.', 'Protesters march 5 miles today.',
+    ])('the verbs "may" and "march" are not months: %s (#355)', (input) => {
+        expect(speak(input)).toBe(input);
+    });
+
+    test.each([
+        ['March 15th and May 5', 'March fifteenth and May fifth'],
+        ['5 May and february 5', 'the fifth of May and February fifth'],
+        ['5 of may and 12 march 2019', 'the fifth of May and the twelfth of March, 2019'],
+    ])('months next to a number are still dates: %s (#355)', (input, expected) => {
+        expect(speak(input)).toBe(expected);
+    });
 });

@@ -24,6 +24,10 @@ export function expandContractionsSafely(text, nlp = (typeof window !== 'undefin
     if (!nlp || typeof text !== 'string' || !text) return text;
 
     const placeholders = [];
+    const protect = (match) => {
+        placeholders.push(match);
+        return `\uE000POS${placeholders.length - 1}\uE001`;
+    };
     // Unicode-aware word boundaries so accented bases (Renée's) are protected too.
     // ALLCAPS initialisms (IT's, LLM's) are always protected — even if the lowercase
     // form is a safe contraction base — so later initialism formatting still runs.
@@ -32,12 +36,10 @@ export function expandContractionsSafely(text, nlp = (typeof window !== 'undefin
         (match, word) => {
             const isSafeContraction =
                 SAFE_CONTRACTION_S_BASES.has(word.toLowerCase()) && !/^[A-Z]{2,}$/.test(word);
-            if (isSafeContraction) return match;
-            const key = `\uE000POS${placeholders.length}\uE001`;
-            placeholders.push(match);
-            return key;
+            return isSafeContraction ? match : protect(match);
         }
-    );
+        // Compromise reads the numbers of "CVE-2024-3094" as a range (#352).
+    ).replace(/(?<![\p{L}\p{N}-])\p{Lu}[\p{Lu}\p{N}]*(?:-\d+){2,}(?![\p{L}\p{N}-])/gu, protect);
 
     try {
         const doc = nlp(protectedText);
@@ -618,7 +620,10 @@ export function processContent(blocks, segmenter, {
                 // Regex matches 11-19 followed by 0 followed by 1-9.
                 spokenText = spokenText.replace(/\b(1[1-9])0([1-9])\b/g, '$1 o $2');
 
-                const dateRangeRegex = /\b((?:c\.|ca\.)?\s*\d{1,4}(?:\s*(?:AD|BC|BCE|CE))?)\s*[-–—]\s*((?:c\.|ca\.)?\s*\d{1,4}(?:\s*(?:AD|BC|BCE|CE))?)\b/gi;
+                // Not a part of a phone number or a code: "555-123-4567", "CVE-2024-3094" (#352).
+                const era = String.raw`(?:\s*(?:AD|BC|BCE|CE|ad|bc|bce|ce))?`;
+                const rangeEnd = String.raw`((?:[Cc]a?\.)?\s*\d{1,4}${era})\b`;
+                const dateRangeRegex = new RegExp(String.raw`(?<![\p{Lu}\d][-–])\b${rangeEnd}\s*[-–—]\s*${rangeEnd}(?![-–]\d)`, 'gu');
 
                 spokenText = spokenText.replace(dateRangeRegex, (match, p1, p2) => {
                     const n1 = p1.match(/\d+/);
@@ -778,20 +783,14 @@ export function processContent(blocks, segmenter, {
                     (match, acronym, suffix) => formatInitialismWithSuffix(acronym, suffix)
                 );
 
-                // Numeric Month Day: MM/DD
-                // We use a boundary check to avoid catching simple fractions like 1/2 or versions like 1.2
-                // We typically expect this in context or at least formatted with leading zeros or in a way that suggests a date.
-                // But following the user's request for coverage, we'll try a common pattern.
-                // Limited to cases where it's explicitly not part of a fraction (no leading number)
-                spokenText = spokenText.replace(/(^|[^0-9])(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\b/g, (match, prefix, mStr, dStr) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    // Heuristic: only if it's 01/05 or 12/25 etc. (common dates)
-                    // If it's 1/2, it might be a fraction. We'll skip if it's common fractions.
-                    if (mStr === '1' && dStr === '2') return match;
-                    if (mStr === '1' && dStr === '4') return match;
-                    if (mStr === '3' && dStr === '4') return match;
-                    return `${prefix}${months[m - 1]} ${numberToOrdinal(d)}`;
+                // Numeric Month Day: MM/DD. "2/3" and "8/10" are fractions and ratings (#349), so it takes two
+                // digits on both sides ("02/05"), a date word, the other end of a range of dates, or "9/11".
+                // Not a part of an address ("/2024/05/12/").
+                spokenText = spokenText.replace(/(?<![\d/])(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\b(?!\/|\s*(?:of|inch(?:es)?)\b|\s?["″])/g, (match, month, day, offset, fullText) => {
+                    const isDate = match === '9/11' || (match.length === 5 && match !== '10/10') ||
+                        /\b(?:on|since|due|dated|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day),?\s$/i.test(fullText.slice(0, offset)) ||
+                        /^ to the [a-z ]+ of [A-Z]/.test(fullText.slice(offset + match.length));
+                    return isDate ? `${months[parseInt(month, 10) - 1]} ${numberToOrdinal(parseInt(day, 10))}` : match;
                 });
 
                 // Date normalization: 22 June 1915 or 22 Jan 1915
@@ -820,6 +819,7 @@ export function processContent(blocks, segmenter, {
                 // We use a fairly complex regex to capture lists.
                 const monthDayPlusRegex = new RegExp(`\\b(${fullMonthNames})\\.?\\s+(\\d{1,2})(?:(?:\\s*,\\s*(\\d{1,2}))*(?:\\s*,?\\s*(?:and|&)\\s*(\\d{1,2})))?\\b(?!\\s*,?\\s*\\d{4}\\b)`, 'gi');
                 spokenText = spokenText.replace(monthDayPlusRegex, (match, month, d1, ...rest) => {
+                    if (/^(?:may|march)$/.test(month)) return match; // "Protesters march 5 miles" (#355)
                     // Extract all days. The rest array contains captures for optional groups.
                     // Due to how regex captures work with groups (...)*, it's easier to just re-scan or split the match suffix.
                     const key = month.charAt(0).toUpperCase() + month.slice(1).toLowerCase();
@@ -844,6 +844,7 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(dayMonthRegex, (match, day, month) => {
                     const d = parseInt(day, 10);
                     if (d < 1 || d > 31) return match;
+                    if (/^(?:may|march)$/.test(month) && !/\sof\s/i.test(match)) return match; // "Up to 20 may attend" (#355)
                     const key = month.charAt(0).toUpperCase() + month.slice(1).toLowerCase();
                     const fullMonth = monthMap[key] || key;
                     return `the ${numberToOrdinal(d)} of ${fullMonth}`;
@@ -905,7 +906,7 @@ export function processContent(blocks, segmenter, {
                     return monthMap[key] ? monthMap[key] : match;
                 });
 
-                spokenText = spokenText.replace(/\b(\d+)\s*[\/\u2044]\s*(\d+)(?:rds|ths|nds|st)?\b/gi, (match, n, d) => {
+                spokenText = spokenText.replace(/(?<![\d.]|\/)\b(\d+)\s*[\/\u2044]\s*([1-9]\d*)(?:rds|ths|nds|st)?\b(?!\/)/gi, (match, n, d, offset, fullText) => {
                     const num = parseInt(n, 10);
                     const den = parseInt(d, 10);
                     const isFractionSlash = match.includes('\u2044');
@@ -914,6 +915,8 @@ export function processContent(blocks, segmenter, {
                     if (!isFractionSlash && !hasSpaces) {
                         const safeDenoms = [2, 3, 4, 5, 8, 10, 100];
                         if (!safeDenoms.includes(den)) return match;
+                        const isPart = /^\s+of\b/i.test(fullText.slice(offset + match.length));
+                        if (num === den || ((den === 10 || den === 100) && num !== 1 && !isPart)) return `${n} out of ${d}`;
                     }
 
                     let ordinal = d + "th";
@@ -924,7 +927,9 @@ export function processContent(blocks, segmenter, {
                     else if (den === 5) ordinal = "fifth";
                     else if (den === 8) ordinal = "eighth";
                     else if (den === 9) ordinal = "ninth";
+                    else if (den === 10) ordinal = "tenth";
                     else if (den === 12) ordinal = "twelfth";
+                    else if (den === 100) ordinal = "hundredth";
 
                     if (num !== 1) {
                         if (ordinal === "half") ordinal = "halves";
