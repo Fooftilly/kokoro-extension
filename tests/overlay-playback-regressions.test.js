@@ -452,6 +452,20 @@ describe('overlay playback with the real audio manager', () => {
             expect(playEarly).toHaveBeenCalledWith(0);
         });
 
+        test('Play while the sentence loads keeps the position, Next does not', async () => {
+            holdSynthesis = true;
+            await openWindow({ ...session, index: 0, isPlaying: false });
+            button('playPause').click();
+            await finish('Sentence one is here.');
+            expect(audio.currentTime).toBe(2.5);
+            expect(audio.paused).toBe(false);
+            audio.currentTime = 0; // the browser does this with a new source
+            button('seekFwd').click();
+            await finish('Sentence two is here.');
+            expect(status()).toBe('Playing sentence 2/2');
+            expect(audio.currentTime).toBe(0);
+        });
+
         test('a paused reading arrives paused, and Close closes the window', async () => {
             await openWindow({ ...session, isPlaying: false });
             expect(audio.play).not.toHaveBeenCalled();

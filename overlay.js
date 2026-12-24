@@ -60,6 +60,7 @@ let chapterStarts = []; // blocks where further chapters of this EPUB file begin
 let isPaused = false;
 let arrivingClip = null; // see AudioManager.getPlayback()
 let loadedIndex = null; // sentence whose clip is in audioEl.src
+let loadingPosition = 0; // where the sentence that is not loaded yet has to start
 let reachedEnd = false; // finished playing; Play repeats the last sentence
 /** The skip rules left nothing from the chosen place on, so nothing was started. */
 let nothingFromStart = false;
@@ -1477,6 +1478,7 @@ async function initialize({ retry = false } = {}) {
     sentences = [];
     currentIndex = 0;
     loadedIndex = null;
+    loadingPosition = 0;
     reachedEnd = false;
     nothingFromStart = false;
     isLastChapter = false;
@@ -1983,7 +1985,7 @@ function resume() {
     reachedEnd = false;
     if (loadedIndex !== currentIndex) {
         // The element still holds an earlier sentence, or none.
-        void navigate(currentIndex, true);
+        void navigate(currentIndex, true, loadingPosition);
         return;
     }
     isPaused = false;
@@ -2026,6 +2028,7 @@ async function navigate(index, forcePlay = null, position = 0) {
     }
     reachedEnd = false;
     nothingFromStart = false;
+    loadingPosition = position;
     const requestId = ++navigationRequestId;
 
     // Capture current intention before we pause (which clobbers isPaused)
@@ -2127,6 +2130,7 @@ async function navigate(index, forcePlay = null, position = 0) {
 
         audioEl.src = clip.url;
         if (position > 0) audioEl.currentTime = position;
+        loadingPosition = 0;
         arrivingClip = clip.failed ? clip : null;
         clip.failed?.then(() => playCompleteClip(clip, requestId));
         loadedIndex = currentIndex;
