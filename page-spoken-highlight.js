@@ -65,6 +65,9 @@
         return hashIndex === -1 ? '' : href.slice(hashIndex + 1);
     }
 
+    /** Stands for a <br> among the text nodes of a block. */
+    const LINE_BREAK = Object.freeze({ nodeValue: ' ' });
+
     /** Lists inside an <li> hold items that are read as blocks of their own. */
     function isNestedItemList(node) {
         return (node.tagName === 'UL' || node.tagName === 'OL') &&
@@ -75,7 +78,7 @@
      * Text nodes the article reader speaks for `root` itself. Leaves out nested
      * list items and the footnote references the article parser removed, whose
      * target ids are in `footnoteIds`. A null entry marks a removed list, which
-     * separates the text on either side of it.
+     * separates the text on either side of it. A line break separates words too.
      */
     function collectTextNodes(root, footnoteIds = null) {
         const nodes = [];
@@ -85,6 +88,7 @@
                     nodes.push(node);
                 } else if (node.nodeType === 1) {
                     if (isNestedItemList(node)) nodes.push(null);
+                    else if (node.tagName === 'BR') nodes.push(LINE_BREAK);
                     else if (!(footnoteIds?.size && node.tagName === 'A' &&
                         footnoteIds.has(footnoteTargetId(node)))) visit(node);
                 }
@@ -97,7 +101,7 @@
     /** Whitespace-normalized page text of `element` as the article reader has it. */
     function readablePageText(element, footnoteIds = null) {
         if (!element) return '';
-        const text = element.querySelector('li, a[href*="#"]')
+        const text = element.querySelector('li, br, a[href*="#"]')
             ? collectTextNodes(element, footnoteIds)
                 .map(node => (node ? node.nodeValue : ' ')).join('')
             : element.textContent;

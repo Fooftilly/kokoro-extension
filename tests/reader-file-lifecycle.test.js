@@ -1351,7 +1351,8 @@ describe('EPUB file read/parse lifecycle', () => {
             '<html><body><h1 id="heading">' + title + '</h1><p>Body text.</p></body></html>',
             'text/html');
         publisher.sections[0].load.mockImplementation(async () => headingDoc('Scanned Title A'));
-        heading.sections[0].load.mockImplementation(async () => headingDoc('Scanned Title A'));
+        // A line break in a heading still separates the words of its label.
+        heading.sections[0].load.mockImplementation(async () => headingDoc('Scanned<br>Title A'));
         heading.sections[1].load.mockImplementation(async () => headingDoc('Scanned Title B'));
         books.push(publisher, heading);
         selectFile('default.epub').succeed();
@@ -2314,7 +2315,7 @@ describe('EPUB file read/parse lifecycle', () => {
         const sections = [{
             href: 'ch1.xhtml', url: 'ch1.xhtml', index: 0,
             load: jest.fn(async () => new DOMParser().parseFromString(
-                '<html><body><p>Hi<img src="' + huge + '"></p></body></html>',
+                '<html><body><p>Hi<img src="' + huge + '"><br>there</p></body></html>',
                 'text/html')),
             unload: jest.fn(),
         }];
@@ -2332,8 +2333,8 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(responses[0].ok).toBe(true);
         const payload = JSON.stringify(responses[0].chapters);
         expect(payload.length).toBeLessThan(500);
-        expect(responses[0].chapters[0].blocks[0].content).toBe('Hi');
-        expect(responses[0].chapters[0].blocks[0].html).toBe('Hi');
+        expect(responses[0].chapters[0].blocks[0].content).toBe('Hi there');
+        expect(responses[0].chapters[0].blocks[0].html).toBe('Hi there');
         expect(book.archive.createUrl).not.toHaveBeenCalled();
     });
 
