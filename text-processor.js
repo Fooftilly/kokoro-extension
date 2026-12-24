@@ -660,14 +660,16 @@ export function processContent(blocks, segmenter, {
                 const nonRegnalTriggers = new Set([
                     "Chapter", "Vol", "Volume", "Part", "Bk", "Book", "Level", "Stage", "Grade", "Phase",
                     "Section", "Class", "Type", "Model", "Mark", "Case", "Plate", "Fig", "Figure",
-                    "No", "Number", "World", "War", "Apollo", "Saturn"
+                    "No", "Number", "World", "War", "Apollo", "Saturn",
+                    "Act", "Scene", "Article", "Title", "Table"
                 ]);
-                const pronounNames = new Set([
-                    "How", "May", "As", "If", "It", "When", "Where", "Why", "What", "Which", "Who", "Whom", "Whose",
-                    "This", "That", "These", "Those", "He", "She", "We", "They", "Your", "My", "Our", "Their",
-                    "But", "And", "Or", "So", "Thus", "Then", "Also", "Though", "Although", "Since", "Because",
-                    "Unless", "Until", "While", "Wherefore", "Therefore", "Moreover", "Furthermore", "However",
-                    "Indeed", "Maybe", "Perhaps", "Often", "Never", "Always", "Sometimes"
+                // Before a single letter, any other word leaves it alone: "Yesterday I", "Malcolm X" (#346).
+                const rulerNames = new Set([
+                    "Alexander", "Alfonso", "Benedict", "Catherine", "Charles", "Clement", "Constantine", "Darius",
+                    "Edward", "Elizabeth", "Ferdinand", "Francis", "Frederick", "Friedrich", "George", "Gregory",
+                    "Henry", "Innocent", "Ivan", "James", "Justinian", "Leo", "Leopold", "Louis", "Ludwig",
+                    "Maximilian", "Napoleon", "Nicholas", "Otto", "Philip", "Pius", "Ptolemy", "Ramesses", "Rudolf",
+                    "Wilhelm", "William", "Xerxes"
                 ]);
                 const regnalTitles = new Set([
                     "King", "Queen", "Pope", "Tsar", "Emperor", "Empress", "Prince", "Princess", "Saint",
@@ -702,41 +704,18 @@ export function processContent(blocks, segmenter, {
                     const cleanName = name.replace(/\.$/, '');
                     const isNonRegnal = nonRegnalTriggers.has(cleanName) || nonRegnalTriggers.has(cleanName.replace(/s$/, '')); // Check singular too for "Chapters"
 
-                    // romSequence contains "IV, V and VI"
-                    // We need to split it carefully to preserve separators for the output, 
-                    // OR we can just replace the Roman numerals within the sequence.
-
-                    // First check the PRIMARY match ("IV" or "IV, V...") against "I" safety checks if it STARTS with "I" and is length 1?
-                    // The sequence might be just "I". 
-                    // Or "I, II"
-
-                    // If the sequence STARTS with "I" and is essentially "I" (or "I" followed by separators), let's do the check.
-                    // But if it's a list, it's highly likely to be numerals. "Charles I, II and III".
-                    // The "I" pronoun safety is mostly for "Charles I knew".
-                    // If matches "I" exactly (no list parts), do the check.
-
-                    if (romSequence === 'I') {
-                        // Skip if name is actually a common starting word that precedes the pronoun "I"
-                        if (pronounNames.has(name)) return match;
-
-                        const preceding = fullText.substring(0, offset).trim();
-                        const precedingWord = preceding.split(/\s+/).pop();
-                        const isPrecededByTitle = regnalTitles.has(precedingWord) || regnalTitles.has(name);
-
-                        if (!suffix && !isNonRegnal) {
-                            if (/\b(?:the|a|an)\s*$/i.test(preceding)) return match;
-                            const following = fullText.substring(offset + match.length).trim();
-                            const pronounVerbs = /^(?:am|know|knew|think|thought|saw|see|say|said|went|go|believe|believed|felt|feel|hope|hoped|wish|wished)\b/i;
-
-                            // If it's a known pronoun verb following, and it's NOT explicitly preceded by a TITLE (other than the name itself being one)
-                            // or even if it IS preceded by a title, "King I am" is almost always a pronoun usage.
-                            if (pronounVerbs.test(following)) {
-                                const precedingWord = preceding.split(/\s+/).pop();
-                                const isExplicitTitlePreceding = regnalTitles.has(precedingWord);
-                                if (!isExplicitTitlePreceding) return match;
-                            }
-                        }
+                    const preceding = fullText.substring(0, offset).trim();
+                    const following = fullText.substring(offset + match.length).trim();
+                    const hasTitle = regnalTitles.has(preceding.split(/\s+/).pop());
+                    // A list ("Charles I, II and III") and longer numerals ("Henry VIII") are never words.
+                    if (romSequence.length === 1 && !isNonRegnal && !hasTitle && !rulerNames.has(cleanName)) return match;
+                    if (romSequence === 'I' && !suffix && !isNonRegnal && !hasTitle) {
+                        if (/\b(?:the|a|an)$/i.test(preceding)) return match;
+                        // "Charles I know well": the pronoun, also after a name of rulers.
+                        if (/^(?:am|know|knew|think|thought|saw|see|say|said|went|go|believe|believed|felt|feel|hope|hoped|wish|wished)\b/i.test(following)) return match;
                     }
+                    // "No I don't" has no abbreviation of "number".
+                    if (romSequence === 'I' && name === 'No') return match;
 
                     // Process the sequence. Replace only the Roman numerals in the sequence.
                     // Also normalize '&' to 'and' within the sequence
