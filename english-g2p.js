@@ -4,6 +4,7 @@
 import { tokenizePhonemes, MAX_PHONEMES } from './phoneme-tokenizer.js';
 import { dictionaryManifest } from './model-catalog.js';
 import { ModelDataStore } from './model-data-store.js';
+import { readNumber } from './english-numbers.js';
 import { pronounceWordForm, withSuffixS } from './english-word-forms.js';
 
 const PHONES = Object.freeze({
@@ -19,6 +20,11 @@ const WORD = /[a-z]+(?:['-][a-z]+)*/iy;
 const INITIALISM = /[A-Z](?:\s+[A-Z])*\s+[A-Z]s?(?!'?[A-Za-z]|-)/y;
 const CLOSING = '.,!?;:)”—…';
 const OPENING = '(“';
+/** Marks that Kokoro does not know, but that sound like one that it knows. */
+const SAME_MARKS = Object.freeze({ '[': '(', ']': ')', '–': '—', '•': ',', '·': ',' });
+const SYMBOL_WORDS = Object.freeze({
+    '&': 'and', '+': 'plus', '=': 'equals', '%': 'percent', '/': 'slash', '−': 'minus',
+});
 
 // Letter names, kept apart from the dictionary: there "a" is the article and
 // "Ms", "Is" and "Us" are words.
@@ -157,6 +163,37 @@ function hyphenParts(word, dictionary) {
     return parts.length > 1 && parts.every(({ phones }) => phones) ? parts : null;
 }
 
+/** Adds the words, or nothing if one of them is not in the dictionary. */
+function pushKnownWords(scan, words, dictionary) {
+    const tokens = words.map(word => ({ type: 'word', text: word,
+        phones: LETTER_NAMES[word] || dictionary.get(word) }));
+    if (!tokens.every(({ phones }) => phones)) return null;
+    scan.tokens.push(...tokens);
+    return tokens;
+}
+
+/** "1,234", "$5.50", "10:30 pm", "1990s", and the letters of "MP3". */
+function readNumberOrCode(scan, dictionary) {
+    const rest = scan.input.slice(scan.offset, scan.offset + 4);
+    const letters = startsToken(scan) && /^([A-Z]{1,3})-?\d/.exec(rest)?.[1];
+    if (letters) {
+        if (!pushKnownWords(scan, [...letters], dictionary)) return false;
+        scan.offset += letters.length + (rest[letters.length] === '-' ? 1 : 0);
+        return true;
+    }
+    const number = /^[-−'\d$€£¥]/.test(rest) && readNumber(scan.input, scan.offset);
+    // A hyphen inside "a-5" is not a minus sign.
+    if (!number || (/^[-−]/.test(rest) && !startsToken(scan))) return false;
+    const tokens = pushKnownWords(scan, number.words, dictionary);
+    if (!tokens) return false;
+    if (number.plural) {
+        const last = tokens[tokens.length - 1];
+        last.phones = withSuffixS(last.phones);
+    }
+    scan.offset += number.length;
+    return true;
+}
+
 function readWord(scan, dictionary) {
     WORD.lastIndex = scan.offset;
     const word = WORD.exec(scan.input)?.[0];
@@ -194,8 +231,10 @@ function readSingleQuote(scan, opens) {
     }
 }
 
-function readMark(scan) {
-    const character = scan.input[scan.offset];
+function readMark(scan, dictionary) {
+    const source = scan.input[scan.offset];
+    const isDash = source === '-' && /^\s?-\s/.test(scan.input.slice(scan.offset - 1, scan.offset + 2));
+    const character = isDash ? '—' : SAME_MARKS[source] || source;
     const starts = startsToken(scan);
     const opens = starts && /\S/.test(scan.input[scan.offset + 1] || ' ');
     if (character === "'") {
@@ -208,7 +247,8 @@ function readMark(scan) {
         scan.tokens.push({ type: 'close', text: character });
     } else if (OPENING.includes(character)) {
         scan.tokens.push({ type: 'open', text: character });
-    } else {
+    } else if (!SYMBOL_WORDS[character] ||
+        !pushKnownWords(scan, [SYMBOL_WORDS[character]], dictionary)) {
         scan.tokens.push({ type: 'unsupported', offset: scan.offset });
     }
     scan.offset++;
@@ -227,8 +267,9 @@ function tokenizeEnglish(text, dictionary) {
     while (scan.offset < scan.input.length) {
         if (/\s/u.test(scan.input[scan.offset])) { scan.offset++; continue; }
         if (readInitialism(scan) || readDetachedPossessive(scan) ||
-            readElidedWord(scan, dictionary) || readWord(scan, dictionary)) continue;
-        readMark(scan);
+            readElidedWord(scan, dictionary) ||
+            readNumberOrCode(scan, dictionary) || readWord(scan, dictionary)) continue;
+        readMark(scan, dictionary);
     }
     return scan.tokens;
 }

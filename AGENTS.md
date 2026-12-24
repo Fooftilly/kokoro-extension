@@ -20,6 +20,7 @@ Guidance for humans and coding agents working in this repository.
 | `reader.html` / `reader.js` / `reader.css` | EPUB / DOCX / PDF / text reader page |
 | `pdf-reader.js` | Local text PDF extraction via packaged PDF.js + CMaps (#198) |
 | `text-processor.js` | Text normalization / pronunciation prep before TTS |
+| `english-numbers.js` | Numbers, amounts and times as words for the ONNX voice (#213) |
 | `english-word-forms.js` | Regular forms and British spellings of dictionary words for the ONNX voice (#213) |
 | `pronunciation-dictionary.js` | User pronunciation rules: validate, apply, import/export (#200) |
 | `voice-presets.js` | Saved voice presets: validate, add, rename, remove (#206) |

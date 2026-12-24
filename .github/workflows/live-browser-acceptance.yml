@@ -17,6 +17,7 @@ on:
       - 'onnx-provider.js'
       - 'sha256-stream.js'
       - 'english-g2p.js'
+      - 'english-numbers.js'
       - 'english-word-forms.js'
   workflow_dispatch:
     inputs:
