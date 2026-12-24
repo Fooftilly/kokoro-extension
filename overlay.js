@@ -1528,7 +1528,7 @@ audioEl.addEventListener('ended', () => {
     setTimeout(() => {
         if (endedRequestId !== navigationRequestId) return;
         if (goesOnWithNextChapter()) requestNextChapter();
-        else navigate(currentIndex + 1);
+        else void navigate(currentIndex + 1);
     }, 50);
 });
 
