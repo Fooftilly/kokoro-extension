@@ -105,6 +105,30 @@ test.each([
     expect(requests).toHaveLength(2);
 });
 
+test('playing a complete clip releases the one that still arrived', async () => {
+    const complete = await arriving();
+    requests[0].answer({ success: true, sentBytes: 3 });
+    await complete.complete;
+    const playback = manager.getPlayback(1);
+    await flush();
+    requests[1].send('abc');
+    const { url } = await playback;
+    await manager.getPlayback(0);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(url);
+});
+
+test('a sentence that nobody waits for any more opens no clip', async () => {
+    const complete = await arriving();
+    requests[0].answer({ success: true, sentBytes: 3 });
+    await complete.complete;
+    void manager.getPlayback(1);
+    await flush();
+    await manager.getPlayback(0); // Previous
+    requests[1].send('late');
+    await flush();
+    expect(manager.arriving).toBeNull();
+});
+
 test('clear() stops the request and releases the clip', async () => {
     const clip = await arriving();
     const { requestId } = requests[0].message;

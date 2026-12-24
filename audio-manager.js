@@ -70,6 +70,7 @@ export class AudioManager {
         this.localActivityRevision = 0;
         this.objectUrls = new Set();
         this.generation = 0;
+        this.playbackRequest = 0;
         this.arriving = null; // the clip that plays while it still arrives (#209)
         // Provider/voice/endpoint snapshot for this loaded player document.
         // Export and playback share it so cross-tab pending* writes cannot
@@ -367,12 +368,16 @@ export class AudioManager {
      * (see playWhileArriving) and `complete`, the URL of the complete clip.
      */
     async getPlayback(index) {
+        this.arriving?.release();
+        this.arriving = null;
+        const request = ++this.playbackRequest;
         const audio = this.getAudio(index);
         const entry = this.audioCache.get(index);
         const startsEarly = Boolean(entry?.clip) && await Promise.race([
             audio.then(() => false), entry.clip.started.then(() => true)]);
-        if (!startsEarly || entry.clip.isComplete || entry.evicted) return { url: await audio };
-        this.arriving?.release();
+        // Nobody plays a sentence any more once another one was asked for.
+        const isLatest = request === this.playbackRequest;
+        if (!startsEarly || !isLatest || entry.clip.isComplete || entry.evicted) return { url: await audio };
         audio.catch(() => {}); // the player asks for it only if `failed` resolves
         this.arriving = { ...playWhileArriving(entry.clip), complete: audio };
         return this.arriving;
