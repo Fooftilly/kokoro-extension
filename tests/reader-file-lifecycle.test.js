@@ -2834,7 +2834,8 @@ describe('EPUB file read/parse lifecycle', () => {
             const { played, exported } = await readChapter(
                 '<div>One <span epub:type="pagebreak">12</span>two.<script>x()</script></div>' +
                 '<div role="doc-pagebreak">13</div><style>p{}</style>' +
-                '<video>Your reader has no video.</video><p>Last.</p>');
+                '<video>Your reader has no video.</video><object><p>Nor <b>objects</b>.</p></object>' +
+                '<div role="doc-pagebreak"><p>14</p></div><p>Last.</p>');
             expect(contents(played).join(' ')).toBe('One two. Last.');
             expect(contents(exported).join(' ')).toBe('One two. Last.');
         });

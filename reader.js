@@ -2266,6 +2266,12 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 
     /** Children of a container, with the text between its blocks as blocks of their own (#348). */
     function walkChildren(container) {
+        if (container.namespaceURI !== SVG_NAMESPACE &&
+            (EPUB_FALLBACK_TAGS.has(container.localName.toLowerCase()) || isPageNumber(container))) {
+            collectIds(container.querySelectorAll('[id], [name]'));
+            container.querySelectorAll('img, svg').forEach(walk);
+            return;
+        }
         let loose = [];
         const flush = () => {
             const content = loose.map((node) =>
@@ -2276,14 +2282,12 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
             }
             loose = [];
         };
-        const hasOwnText = container.namespaceURI !== SVG_NAMESPACE &&
-            !EPUB_FALLBACK_TAGS.has(container.localName.toLowerCase()) && !isPageNumber(container);
         for (const node of container.childNodes) {
             const isElement = node.nodeType === Node.ELEMENT_NODE;
             if (isElement && isPageNumber(node) && !node.matches(EPUB_NOT_INLINE)) {
                 // Often in the middle of a word, so the text goes on after it.
                 collectIds([node, ...node.querySelectorAll('[id], [name]')]);
-            } else if (hasOwnText && isLooseEpubText(node)) {
+            } else if (container.namespaceURI !== SVG_NAMESPACE && isLooseEpubText(node)) {
                 if (isElement) collectIds([node, ...node.querySelectorAll('[id], [name]')]);
                 loose.push(node);
             } else if (isElement && !isNonSpeechEpubElement(node)) {
