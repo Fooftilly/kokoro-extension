@@ -429,7 +429,7 @@ def run_model_origin_ui_acceptance(driver, manifest):
                 responseClass:Response,streamClass:TransformStream});
             await store.remove(manifestForVariant(provider,variant));
             const otherProvider=provider==='onnx'?'mediapipe':'onnx';
-            const variants=provider==='onnx'?['cpu','gpu']:['q8','q8f16'];
+            const variants=provider==='onnx'?['cpu','gpu']:['q8'];
             return Promise.all(variants.map(async v=>({
                 variant:v,...await store.status(manifestForVariant(otherProvider,v))})));
         })().then(value=>done({success:true,otherProviderBefore:value}),
@@ -642,7 +642,7 @@ def run_model_origin_ui_acceptance(driver, manifest):
             const receivedBytes=urls.reduce(
                 (n,url)=>n+(stats.bytesByUrl[url]||0),0);
             const otherProvider=provider==='onnx'?'mediapipe':'onnx';
-            const otherVariants=provider==='onnx'?['cpu','gpu']:['q8','q8f16'];
+            const otherVariants=provider==='onnx'?['cpu','gpu']:['q8'];
             const otherProviderAfter=await Promise.all(otherVariants.map(
                 async v=>({variant:v,...await store.status(
                     manifestForVariant(otherProvider,v))})));
@@ -5431,7 +5431,7 @@ def main():
                             responseClass:Response,streamClass:TransformStream});
                         const model=await store.status(manifestForVariant(provider,variant));
                         const otherProvider=provider==='onnx'?'mediapipe':'onnx';
-                        const variants=provider==='onnx'?['cpu','gpu']:['q8','q8f16'];
+                        const variants=provider==='onnx'?['cpu','gpu']:['q8'];
                         const otherStatus=await Promise.all(variants.map(
                             async v=>({variant:v,...await store.status(
                                 manifestForVariant(otherProvider,v))})));

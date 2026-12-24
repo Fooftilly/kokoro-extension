@@ -2,7 +2,7 @@
 /**
  * Contract for other model variants / verified-GPU-when-offered disclosure
  * (#57 / #61 / KE-53). Dual scopes accept only onnx-q8 + MediaPipe CPU;
- * catalog evidence (incl. onnx-q8f16) must be observed.
+ * catalog evidence (incl. onnx-voice-af-bella) must be observed.
  */
 const { spawnSync } = require('child_process');
 const fs = require('fs');
@@ -15,14 +15,14 @@ const helperUrl = pathToFileURL(
 const firefoxLive = path.join(root, 'scripts', 'validate-live-firefox.py');
 const chromiumLive = path.join(root, 'scripts', 'validate-live-chromium.mjs');
 
-const CATALOG_WITH_Q8F16 = [
-    'mediapipe-cpu', 'onnx-fp16', 'onnx-int8', 'onnx-q8', 'onnx-q8f16',
+const CATALOG = [
+    'mediapipe-cpu', 'onnx-fp16', 'onnx-int8', 'onnx-q8', 'onnx-voice-af-bella',
 ];
 
 function loadHelperSnapshot() {
     return spawnSync(process.execPath, ['--input-type=module', '-e', `
 import * as variants from ${JSON.stringify(helperUrl)};
-const observed = ${JSON.stringify(CATALOG_WITH_Q8F16)};
+const observed = ${JSON.stringify(CATALOG)};
 const capture = (fn) => {
     try { return { ok: true, value: fn() }; }
     catch (error) { return { ok: false, message: String(error.message || error) }; }
@@ -43,7 +43,7 @@ const nested = variants.assertModelVariantsDisclosure({
         disclosureNeedle: variants.MODEL_VARIANTS_DISCLOSURE_NEEDLE,
     },
 });
-const failNoQ8f16 = capture(() => variants.assertModelVariantsDisclosure({
+const failNoExtra = capture(() => variants.assertModelVariantsDisclosure({
     acceptedVariants: ['onnx-q8', 'mediapipe-cpu'],
     observedCatalogVariantKeys: ['mediapipe-cpu', 'onnx-q8'],
     otherCatalogVariantsOffered: true,
@@ -75,28 +75,28 @@ const failMeasured = capture(() => variants.assertModelVariantsDisclosure({
 }));
 const failExtraAccepted = capture(() => variants.assertModelVariantsDisclosure({
     ...report,
-    acceptedVariants: ['onnx-q8', 'mediapipe-cpu', 'onnx-q8f16'],
+    acceptedVariants: ['onnx-q8', 'mediapipe-cpu', 'onnx-voice-af-bella'],
 }));
 console.log(JSON.stringify({
     needle: variants.MODEL_VARIANTS_DISCLOSURE_NEEDLE,
     accepted: variants.ACCEPTED_MODEL_VARIANTS,
     requiredNonAccepted: variants.REQUIRED_NON_ACCEPTED_CATALOG_VARIANT,
     ok, report, nested,
-    failNoQ8f16, failHardCodedNoEvidence, failClaimedNotOffered,
+    failNoExtra, failHardCodedNoEvidence, failClaimedNotOffered,
     failMeasured, failExtraAccepted,
 }));
 `], { encoding: 'utf8', cwd: root });
 }
 
 describe('Model variants disclosure acceptance (KE-53)', () => {
-    test('asserts from catalog evidence including onnx-q8f16', () => {
+    test('asserts from catalog evidence including onnx-voice-af-bella', () => {
         const child = loadHelperSnapshot();
         expect(child.status).toBe(0);
         expect(child.stderr || '').toBe('');
         const snap = JSON.parse(child.stdout.trim());
         expect(snap.needle).toMatch(/other catalog variants not measured/);
         expect(snap.accepted).toEqual(['mediapipe-cpu', 'onnx-q8']);
-        expect(snap.requiredNonAccepted).toBe('onnx-q8f16');
+        expect(snap.requiredNonAccepted).toBe('onnx-voice-af-bella');
         expect(snap.ok).toEqual(expect.objectContaining({
             success: true,
             acceptedVariants: ['mediapipe-cpu', 'onnx-q8'],
@@ -106,14 +106,14 @@ describe('Model variants disclosure acceptance (KE-53)', () => {
             assertedFromCatalog: true,
         }));
         expect(snap.ok.observedCatalogVariantKeys).toEqual(
-            expect.arrayContaining(['onnx-q8', 'mediapipe-cpu', 'onnx-q8f16']));
+            expect.arrayContaining(['onnx-q8', 'mediapipe-cpu', 'onnx-voice-af-bella']));
         expect(snap.ok.nonAcceptedCatalogVariants).toEqual(
-            expect.arrayContaining(['onnx-q8f16']));
+            expect.arrayContaining(['onnx-voice-af-bella']));
         expect(snap.report.assertedFromCatalog).toBe(true);
         expect(snap.report.otherCatalogVariantsOffered).toBe(true);
         expect(snap.nested.success).toBe(true);
-        expect(snap.failNoQ8f16.ok).toBe(false);
-        expect(snap.failNoQ8f16.message).toMatch(/onnx-q8f16/i);
+        expect(snap.failNoExtra.ok).toBe(false);
+        expect(snap.failNoExtra.message).toMatch(/onnx-voice-af-bella/i);
         expect(snap.failHardCodedNoEvidence.ok).toBe(false);
         expect(snap.failHardCodedNoEvidence.message).toMatch(
             /observedCatalogVariantKeys/i);
@@ -147,7 +147,7 @@ describe('Model variants disclosure acceptance (KE-53)', () => {
         expect(chromium).toContain('assertModelVariantsDisclosure(');
     });
 
-    test('real model-catalog.js listModelVariants includes onnx-q8f16', () => {
+    test('real model-catalog.js listModelVariants includes onnx-voice-af-bella', () => {
         const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
 import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -169,7 +169,7 @@ console.log(JSON.stringify({ keys, assertedFromCatalog: report.assertedFromCatal
         expect(child.stderr || '').toBe('');
         const snap = JSON.parse(child.stdout.trim());
         expect(snap.keys).toEqual(expect.arrayContaining([
-            'onnx-q8', 'mediapipe-cpu', 'onnx-q8f16',
+            'onnx-q8', 'mediapipe-cpu', 'onnx-voice-af-bella',
         ]));
         expect(snap.assertedFromCatalog).toBe(true);
     });

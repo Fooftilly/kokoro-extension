@@ -210,7 +210,7 @@ describe('ONNX model manager English synthesis diagnostics', () => {
         const retained = pruneModels.mock.calls[0][0];
         expect(retained.map(m => m.provider + '-' + m.variant).sort()).toEqual([
             'dictionary-english', 'mediapipe-cpu', 'mediapipe-gpu',
-            'onnx-q8', 'onnx-q8f16', 'onnx-voice-af-bella',
+            'onnx-q8', 'onnx-voice-af-bella',
         ]);
         expect(document.querySelector('[data-variant="mediapipe-gpu"]')).toBeNull();
         expect(cleanup.disabled).toBe(true);
@@ -591,7 +591,6 @@ describe('ONNX model manager English synthesis diagnostics', () => {
         const cases = [
             ['mediapipe-cpu', 'litert-community/Kokoro-82M', '294.8 MB'],
             ['onnx-q8', 'onnx-community/Kokoro-82M-v1.0-ONNX', '92.9 MB'],
-            ['onnx-q8f16', 'onnx-community/Kokoro-82M-v1.0-ONNX', '86.6 MB'],
             ['dictionary-english', 'cmusphinx/cmudict', '3.6 MB'],
         ];
         for (const [key, source, expectedSize] of cases) {
@@ -1267,25 +1266,6 @@ try {
             'onnxValidatedRevision:q8': expect.any(String),
         });
         expect(global.fetch).not.toHaveBeenCalled();
-    });
-
-    test('q8f16 stays IPA-only and cannot authorize ordinary English reading', async () => {
-        installedOnnxVariants.add('q8f16');
-        const row = document.querySelector('[data-variant="onnx-q8f16"]');
-        row.querySelector('.model-test').disabled = false;
-        row.querySelector('.model-test').click();
-        await waitFor(() => row.querySelector('.model-status').textContent.includes(
-            'Streaming time-to-first-audio was not measured'));
-        expect(row.querySelector('.model-status').textContent)
-            .toContain('IPA-only diagnostic');
-        expect(row.querySelector('.model-status').textContent)
-            .toContain('This ONNX variant is IPA-only');
-        expect(engine.synthesizePhonemes).toHaveBeenCalledTimes(3);
-        expect(engine.synthesize).not.toHaveBeenCalled();
-        expect(row.querySelector('.model-choose').disabled).toBe(true);
-        expect(browser.storage.local.set).not.toHaveBeenCalledWith({
-            'onnxValidatedRevision:q8': expect.any(String),
-        });
     });
 
     test('shows only measured, shared-English local results side by side', async () => {

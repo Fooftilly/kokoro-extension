@@ -45,6 +45,7 @@ jobs:
           python3 -m py_compile scripts/native-firefox-keys.py
           python3 -m py_compile scripts/native_chromium_x11.py
           python3 -m py_compile scripts/native-chromium-keys.py
+          python3 -m py_compile scripts/transcribe-wavs.py
           python3 -m py_compile scripts/native-chromium-dialog-key.py
           node --check scripts/validate-live-chromium.mjs
           node --check scripts/validate-real-quota-chromium.mjs

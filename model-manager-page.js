@@ -936,7 +936,7 @@ function formatLocalBenchmarkStatus(entry, metrics, isEnglishMeasurement, englis
             ? (isEnglishMeasurement
                 ? ' Same English text as MediaPipe; voices and phonemization may differ. Local backends use one catalogued voice at a time (no weighted FastAPI-style mix).'
                 : ' IPA timings are not comparable with English-text timings.') +
-              (english?.message || ' This ONNX variant is IPA-only; regular English playback is not validated.') +
+              english.message +
               ' Unknown English words are not supported and never fall back to FastAPI.'
             : ' Listen before choosing.');
 }
@@ -948,7 +948,7 @@ function validationKeyFor(entry) {
 }
 
 // Clear stale approval before a retest, then write it back only when the
-// actual backend-specific text test passes. The IPA-only ONNX q8f16 probe
+// actual backend-specific text test passes. An IPA-only probe
 // never grants regular playback privileges.
 async function clearModelTestApproval(entry, validationKey) {
     if (entry.provider === 'mediapipe' ||

@@ -90,9 +90,8 @@ const VOICE_AF_BELLA = asset('onnx', 'voices/af_bella.bin', 522240,
 export function listOnnxVoiceAssets() {
     return Object.freeze([
         Object.freeze({
+            // Bundled with onnx-q8 — not a separate download.
             path: VOICE_AF.path, bytes: VOICE_AF.bytes, label: 'af (pack)',
-            // Bundled with onnx-q8 / onnx-q8f16 — not a separate download.
-            bundledWithVariants: Object.freeze(['q8', 'q8f16']),
         }),
         Object.freeze({
             path: VOICE_AF_BELLA.path, bytes: VOICE_AF_BELLA.bytes, label: 'af_bella',
@@ -140,14 +139,8 @@ const VARIANTS = Object.freeze({
             VOICE_AF,
         ]),
     }),
-    'onnx-q8f16': Object.freeze({
-        provider: 'onnx', variant: 'q8f16', label: 'ONNX mixed precision (experimental)',
-        assets: Object.freeze([
-            asset('onnx', 'onnx/model_q8f16.onnx', 86033585,
-                '04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0'),
-            VOICE_AF,
-        ]),
-    }),
+    // Left out: q8f16 gives broken audio (NaN) for ordinary sentences, see
+    // docs/onnx-model-measurements.md. "Remove obsolete" deletes installed copies.
     'onnx-voice-af-bella': Object.freeze({
         provider: 'onnx', variant: 'voice-af-bella',
         label: 'ONNX voice: af_bella (optional)',
