@@ -732,6 +732,10 @@ describe('reader wiring keeps PDF paths out of overlay/audio-export', () => {
                 .toEqual([`Seen: ${seen}.`, expected]);
         });
 
+        test('a hyphen at the end of the page stays (#198)', () => {
+            expect(lines([['The words preundefined and pre-', 700]])).toEqual(['The words preundefined and pre-']);
+        });
+
         test('reads a soft hyphen inside a line as a hyphen (#282)', () => {
             expect(lines([['Pages 10\u00ad12 of the well\u00adknown report.', 700]]))
                 .toEqual(['Pages 10-12 of the well-known report.']);

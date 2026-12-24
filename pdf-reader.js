@@ -698,7 +698,7 @@ function markLineBreakHyphens(lines) {
     const known = new Set(lines.flatMap((line) => line.text.toLowerCase().match(/[\p{L}-]+/gu) || []));
     return lines.map((line, index) => {
         const start = /(\p{L}[\p{L}-]*)-$/u.exec(line.text)?.[1].toLowerCase();
-        const end = start && /^\p{Ll}+/u.exec(lines[index + 1]?.text)?.[0];
+        const end = start && /^\p{Ll}+/u.exec(lines[index + 1]?.text || '')?.[0];
         if (!end || known.has(start + '-' + end) || !isKnownWord(start + end, known)) return line;
         return { ...line, text: line.text.slice(0, -1) + '\u2010' };
     });
