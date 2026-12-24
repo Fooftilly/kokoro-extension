@@ -799,6 +799,32 @@ describe('overlay.js logic', () => {
             expect(spinner()).toBe('none');
         });
 
+        test.each([
+            ['the refused play() is reported late', false],
+            ['Play is pressed before the complete clip is there', true],
+        ])('plays the complete clip when %s', async (_, pressPlay) => {
+            const unsupported = Object.assign(new Error('no source'), { name: 'NotSupportedError' });
+            const playPause = document.getElementById('playPause');
+            let reject;
+            audio().play.mockImplementationOnce(() => new Promise((_resolve, r) => { reject = r; }));
+            playPause.click();
+            if (playPause.textContent === 'Play') playPause.click(); // it was playing: pause, play
+            if (pressPlay) playPause.click();
+            audio().dispatchEvent(new Event('error'));
+            await flush();
+            if (pressPlay) {
+                audio().play.mockImplementationOnce(() => Promise.reject(unsupported));
+                playPause.click();
+                await flush();
+            }
+            clip.finish('blob:complete');
+            await flush();
+            reject(unsupported);
+            await flush();
+            expect(audio().getAttribute('src')).toBe('blob:complete');
+            expect(playPause.textContent).toBe('Pause');
+        });
+
         test('offers Retry if the rest never comes', async () => {
             const logger = jest.spyOn(console, 'error').mockImplementation(() => {});
             clip.fail(new Error('lost'));

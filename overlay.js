@@ -1918,6 +1918,7 @@ function resume() {
     }
     isPaused = false;
     const requestId = navigationRequestId;
+    const clip = arrivingClip;
     audioEl.play().then(() => {
         // A successful user gesture clears the earlier autoplay-blocked text,
         // without changing status from a newer chapter/navigation request.
@@ -1927,6 +1928,7 @@ function resume() {
         }
     }).catch(e => {
         if (requestId !== navigationRequestId || isPaused) return;
+        if (clip && e.name === 'NotSupportedError') return; // see startLoadedClip()
         if (e.name === 'NotAllowedError') {
             showBlockedPlayback();
             clearOriginPageHighlight();
@@ -2078,11 +2080,12 @@ async function navigate(index, forcePlay = null) {
 }
 
 function startLoadedClip(requestId) {
+    const clip = arrivingClip; // by the time play() rejects, another one may be loaded
     audioEl.play().catch(e => {
         // Ignore expected interruptions during rapid navigation
         if (e.name === 'AbortError' || e.message.includes('interrupted')) return;
         // playCompleteClip() takes over from a clip that cannot be played in pieces.
-        if (arrivingClip && e.name === 'NotSupportedError') return;
+        if (clip && e.name === 'NotSupportedError') return;
         if (e.name === 'NotAllowedError') {
             if (requestId === navigationRequestId && !isPaused) showBlockedPlayback();
             return;
@@ -2096,16 +2099,16 @@ function startLoadedClip(requestId) {
 async function playCompleteClip(clip, requestId) {
     if (requestId !== navigationRequestId) return;
     const position = audioEl.currentTime;
-    arrivingClip = null;
     spinnerEl.style.display = 'block';
     try {
         const url = await clip.complete;
         if (requestId !== navigationRequestId) return;
         spinnerEl.style.display = 'none';
+        arrivingClip = null;
         audioEl.src = url;
         audioEl.currentTime = position;
         audioEl.playbackRate = parseFloat(speedSelect.value);
-        if (!isPaused) startLoadedClip(requestId);
+        if (!isPaused) resume();
     } catch (e) {
         showPlaybackError(e, requestId);
     }
@@ -2113,6 +2116,7 @@ async function playCompleteClip(clip, requestId) {
 
 function showPlaybackError(e, requestId) {
     if (requestId !== navigationRequestId) return; // Do not overwrite newer status.
+    arrivingClip = null;
     spinnerEl.style.display = 'none';
     if (e.name === 'AbortError') return;
     console.error("Playback error", e);

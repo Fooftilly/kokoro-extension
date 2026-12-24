@@ -27,6 +27,21 @@ const frame = Buffer.alloc(417);
 frame.set([0xff, 0xfb, 0x90, 0xc4]);
 const mp3 = Buffer.concat(Array(154).fill(frame));
 
+/** A WAV file with a second of silence, which a server may send with the wrong type. */
+const wav = Buffer.alloc(44 + 48_000);
+wav.write('RIFF', 0);
+wav.writeUInt32LE(wav.length - 8, 4);
+wav.write('WAVEfmt ', 8);
+wav.writeUInt32LE(16, 16); // then: PCM, mono, 24 kHz, 16 bits
+wav.writeUInt16LE(1, 20);
+wav.writeUInt16LE(1, 22);
+wav.writeUInt32LE(24_000, 24);
+wav.writeUInt32LE(48_000, 28);
+wav.writeUInt16LE(2, 32);
+wav.writeUInt16LE(16, 34);
+wav.write('data', 36);
+wav.writeUInt32LE(48_000, 40);
+
 /** The sentence decides how the server answers. */
 const requests = [];
 const server = http.createServer(async (request, response) => {
@@ -48,7 +63,9 @@ const server = http.createServer(async (request, response) => {
         response.end(mp3);
         return;
     }
-    const audio = input.includes('garbage') ? Buffer.alloc(mp3.length, 65) : mp3;
+    let audio = mp3;
+    if (input.includes('garbage')) audio = Buffer.alloc(mp3.length, 65);
+    if (input.includes('mislabeled')) audio = wav;
     const size = Math.ceil(audio.length / PIECES);
     for (let i = 0; i < PIECES && !response.destroyed; i++) {
         if (input.includes('broken') && i === 5) {
@@ -75,17 +92,17 @@ const context = await chromium.launchPersistentContext(profile, {
 });
 
 /** Open the player with these sentences. Returns its page. */
-async function play(sentences, { mediaSource = true } = {}) {
+async function play(sentences, { mediaSource = true, autoplay = true } = {}) {
     requests.length = 0;
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    await worker.evaluate(({ sentences: texts, apiUrl: url }) => chrome.storage.local.set({
+    await worker.evaluate(({ sentences: texts, apiUrl: url, autoplay: starts }) => chrome.storage.local.set({
         pendingText: texts.join(' '),
         pendingContent: texts.map((content) => ({ type: 'text', content })),
         pendingVoice: 'af_sarah',
         pendingApiUrl: url,
         pendingTtsBackend: 'fastapi',
-        pendingAutoplay: true,
-    }), { sentences, apiUrl });
+        pendingAutoplay: starts,
+    }), { sentences, apiUrl, autoplay });
     const page = await context.newPage();
     await page.addInitScript((keepMediaSource) => {
         if (!keepMediaSource) delete window.MediaSource;
@@ -158,6 +175,19 @@ try {
             await until(page, 'The complete response', () => requests[0]?.state === 'done');
             assert.equal((await state(page)).time, 0);
         }
+        await page.close();
+    }
+
+    // MediaSource refuses these, so the complete clip has to take over.
+    for (const autoplay of [true, false]) {
+        page = await play(['A mislabeled sentence.', 'A mislabeled ending.'], { autoplay });
+        if (!autoplay) {
+            await until(page, 'The first request', () => requests.length > 0);
+            await sleep(100);
+            await page.click('#playPause');
+        }
+        await until(page, 'Both complete clips', ({ events }) =>
+            events.filter(({ type }) => type === 'ended').length === 2);
         await page.close();
     }
 
