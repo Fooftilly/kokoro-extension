@@ -258,6 +258,7 @@ describe('spoken article text is found again on the page', () => {
 
         test.each([
             ['li', '<ol><li id="fn1">A short note.</li></ol>'],
+            ['li with a formula', '<ol><li id="fn1">A <math><mi>short</mi></math> note.</li></ol>'],
             ['p', '<p id="fn1">A short note.</p>'],
             ['div', '<div id="fn1"><p>A short</p><p>note.</p></div>'],
         ])('a note in a %s leaves the text', async (_tag, note) => {

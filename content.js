@@ -37,7 +37,8 @@ function separateListItemParts(articleDoc) {
  * number can also link to a section, a figure or an equation (#347).
  */
 function isFootnote(note, link) {
-    const other = 'h1, h2, h3, h4, h5, h6, section, article, figure, table, math';
+    // The title of a reference in a list can have a formula.
+    const other = 'h1, h2, h3, h4, h5, h6, section, article, figure, table' + (note.tagName === 'LI' ? '' : ', math');
     return Boolean(link.compareDocumentPosition(note) & 4) && // the note follows the link
         !note.contains(link) && !note.closest('h1, h2, h3, h4, h5, h6, figure, table, math') &&
         !note.matches(other) && !note.querySelector(other) &&
