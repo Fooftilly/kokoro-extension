@@ -5303,7 +5303,7 @@ def main():
                             manager.setSentences([
                                 {text:'Hello world.'},
                                 {text:'zzzzqwertyword.'},
-                                {text:'Hello 😀.'},
+                                {text:'Hello 大阪.'},
                             ]);
                             const url=await manager.getAudio(0);
                             if(!url.startsWith('blob:'))throw Error('ONNX did not create a local WAV Blob');
@@ -5321,7 +5321,7 @@ def main():
                                 bytes.length!==44+audioBytes)
                                 throw Error('Invalid generated ONNX WAV header/data');
                             // The player spells an unknown word (#213). Without that option
-                            // it is rejected, and a symbol is rejected in the player too.
+                            // it is rejected, and another script is rejected in the player too.
                             if(!(await manager.getAudio(1)).startsWith('blob:'))
                                 throw Error('ONNX unknown word was not spelled');
                             const failure=async run=>{
