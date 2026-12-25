@@ -304,6 +304,26 @@ describe('text and markup conversion is inert and speech-safe', () => {
         ]);
     });
 
+    test('definition lists, details and table headers keep word boundaries', () => {
+        const blocks = parseTextDocument('html',
+            '<dl><dt>Apple</dt><dd>A red fruit.</dd><dt>Banana</dt><dd>A yellow fruit.</dd></dl>' +
+            '<details><summary>Notes</summary>Read this first.</details>' +
+            '<ul><li>Sizes<table><tr><th>Small</th><th>Large</th></tr></table></li></ul>');
+        expect(blocks.map(b => b.content)).toEqual([
+            'Apple A red fruit. Banana A yellow fruit.', 'Notes Read this first.', 'Sizes Small Large',
+        ]);
+        expect(blocks.every(b => b.html === b.content)).toBe(true);
+    });
+
+    test('images and media inside a line add no space', () => {
+        const blocks = parseTextDocument('html',
+            '<p>Hello<img alt="smile">!</p>' +
+            '<p>東京<img src="i.png">都</p>' +
+            '<p>x<picture><source srcset="a.png"><img src="a.png"></picture>y</p>' +
+            '<p>See<video>no video</video>.</p>');
+        expect(blocks.map(b => b.content)).toEqual(['Hello!', '東京都', 'xy', 'Seeno video.']);
+    });
+
     test('preserves inline word fragments and punctuation inside non-paragraph containers', () => {
         const blocks = parseTextDocument('html',
             '<div>Read<em>er</em>.</div>' +
