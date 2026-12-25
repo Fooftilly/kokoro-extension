@@ -988,6 +988,8 @@ function isUnreadableText(error) {
 /** Left out before the start, and sentences that turned out to be unreadable. */
 let skippedOnLoad = 0;
 const unreadableSentences = new Set();
+/** Reading went on to this chapter by itself, so it can also go on past it. */
+let passesUnreadableChapter = false;
 
 function showSkipNotice(count) {
     skippedOnLoad = count;
@@ -1824,6 +1826,8 @@ async function initialize({ retry = false } = {}) {
     awaitingNextChapter = false;
     const shouldAutoplay = data.pendingAutoplay !== false && !readerPauseRequested &&
         !pausedWhileLoading;
+    // The reading list goes on by itself after the error.
+    passesUnreadableChapter = continuesReading && shouldAutoplay && !data.pendingIsReadingList;
     // A file can hold several chapters: do not go back to the one before a skipped
     // one. "Skip again" does go back, to the last sentence that is read.
     nothingFromStart = !retry && startSentenceIndex === -1 &&
@@ -2192,7 +2196,34 @@ function resume() {
     syncPlayPauseLabel();
 }
 
-async function navigate(index, forcePlay = null, position = 0) {
+/** Marks a sentence as the current one and shows it. */
+function moveToSentence(index) {
+    sentences[currentIndex]?.element?.classList.remove('highlight');
+    currentIndex = index;
+    const { element } = sentences[currentIndex];
+    element.classList.add('highlight');
+    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const progressBar = document.getElementById('progressBar');
+    if (progressBar) progressBar.style.width = `${((currentIndex + 1) / sentences.length) * 100}%`;
+}
+
+/** Tells the reader the place, with the chapter revision, so that late messages cannot fence bookmarks. */
+function reportProgress() {
+    if (!window.parent) return;
+    const { blockIndex } = sentences[currentIndex];
+    const progress = {
+        type: 'KOKORO_READING_PROGRESS',
+        blockIndex,
+        sentenceIndex: currentIndex - sentences.findIndex(s => s.blockIndex === blockIndex),
+    };
+    if (Number.isSafeInteger(activeReaderRevision) && activeReaderRevision > 0) {
+        progress.revision = activeReaderRevision;
+    }
+    postToHostPage(progress);
+}
+
+/** startedAt: where the player began, if it left out sentences on the way to this one. */
+async function navigate(index, forcePlay = null, position = 0, startedAt = Math.max(0, index)) {
     if (index < 0) index = 0;
     if (index >= sentences.length) {
         // Next during the last sentence has nowhere to go; let it finish,
@@ -2230,16 +2261,8 @@ async function navigate(index, forcePlay = null, position = 0) {
 
     const step = index === currentIndex - 1 ? -1 : 1;
 
-    // Update highlight
-    if (sentences[currentIndex] && sentences[currentIndex].element) {
-        sentences[currentIndex].element.classList.remove('highlight');
-    }
-    currentIndex = index;
+    moveToSentence(index);
     const currentSentence = sentences[currentIndex];
-    currentSentence.element.classList.add('highlight');
-
-    // Scroll overlay into view
-    currentSentence.element.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
     // Scroll / highlight origin page if enabled (independent toggles).
     // EPUB/other document readers have no matching origin-page DOM.
@@ -2257,25 +2280,8 @@ async function navigate(index, forcePlay = null, position = 0) {
     // after a non-autoplay play() rejection that never fires 'play'.
     clearOriginPageHighlight();
 
-    // Emit progress event for parent (reader.js), tagged with the chapter
-    // revision so late events from a previous reload cannot fence bookmarks.
-    const blockIndex = sentences[currentIndex].blockIndex;
-    if (window.parent) {
-        const progress = {
-            type: 'KOKORO_READING_PROGRESS',
-            blockIndex,
-            sentenceIndex: currentIndex - sentences.findIndex(s => s.blockIndex === blockIndex),
-        };
-        if (Number.isSafeInteger(activeReaderRevision) && activeReaderRevision > 0) {
-            progress.revision = activeReaderRevision;
-        }
-        postToHostPage(progress);
-    }
-
-    // Update Progress
-    const progressPercent = ((currentIndex + 1) / sentences.length) * 100;
-    const progressBar = document.getElementById('progressBar');
-    if (progressBar) progressBar.style.width = `${progressPercent}%`;
+    // After a sentence that was left out, only once this one has audio.
+    if (startedAt === index) reportProgress();
 
     // Estimate Time
     let remainingChars = 0;
@@ -2316,6 +2322,7 @@ async function navigate(index, forcePlay = null, position = 0) {
         arrivingClip = clip.failed ? clip : null;
         clip.failed?.then(() => playCompleteClip(clip, requestId));
         loadedIndex = currentIndex;
+        if (startedAt !== index) reportProgress();
         // Only prune old cached URLs after replacing the active source.
         // Back/forward navigation and the next two prefetched sentences remain.
         audioManager.retainWindow(currentIndex);
@@ -2335,25 +2342,26 @@ async function navigate(index, forcePlay = null, position = 0) {
         audioManager.prefetch(currentIndex + 2);
 
     } catch (e) {
-        if (isUnreadableText(e)) leaveOutSentence(e, requestId, step);
+        if (isUnreadableText(e)) leaveOutSentence(e, requestId, step, startedAt);
         else showPlaybackError(e, requestId);
     }
 }
 
 /** Go on past a sentence the voice cannot read, and say so (#334). */
-function leaveOutSentence(error, requestId, step) {
+function leaveOutSentence(error, requestId, step, startedAt) {
     if (requestId !== navigationRequestId) return;
     unreadableSentences.add(currentIndex);
     updateSkipNotice(skippedOnLoad + unreadableSentences.size);
     if (step < 0 && currentIndex > 0) {
-        void navigate(currentIndex - 1);
+        void navigate(currentIndex - 1, null, 0, startedAt);
         return;
     }
     if (step > 0) reportSentenceEnd();
     if (currentIndex < sentences.length - 1) {
-        void navigate(currentIndex + 1);
-    } else if (loadedIndex === null) {
-        showPlaybackError(error, requestId); // no sentence could be read
+        void navigate(currentIndex + 1, null, 0, startedAt);
+    } else if (loadedIndex === null && !(passesUnreadableChapter && goesOnWithNextChapter())) {
+        moveToSentence(startedAt); // no sentence could be read, so Retry starts there again
+        showPlaybackError(error, requestId);
     } else if (goesOnWithNextChapter()) {
         requestNextChapter();
     } else {

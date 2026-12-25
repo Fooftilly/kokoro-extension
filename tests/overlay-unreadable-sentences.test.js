@@ -35,6 +35,10 @@ async function end() {
     await flush();
 }
 
+/** Messages from the player to the reader. */
+const posted = type => window.postMessage.mock.calls.map(([message]) => message)
+    .filter(message => message.type === type);
+
 const story = sentences => ({
     pendingTitle: 'Story', pendingText: sentences.join(' '),
     pendingContent: sentences.map(content => ({ type: 'text', content })),
@@ -46,13 +50,17 @@ async function open(sentences, data = {}) {
 }
 
 /** Only the reader has chapters. */
-async function openInReader(sentences) {
+async function openInReader(sentences, data = {}) {
     window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
     await start({});
+    await sendChapter(1, sentences, data);
+}
+
+async function sendChapter(revision, sentences, data = {}) {
     window.dispatchEvent(new MessageEvent('message', {
         source: window.parent, origin: window.location.origin,
         data: { type: 'KOKORO_READER_RELOAD', snapshot: {
-            ...story(sentences), pendingReaderReloadRevision: 1, pendingReaderSessionId: 'tab',
+            ...story(sentences), pendingReaderReloadRevision: revision, pendingReaderSessionId: 'tab', ...data,
         } },
     }));
     await flush();
@@ -199,6 +207,51 @@ describe('sentences that the ONNX voice cannot read (#334)', () => {
         expect(status()).toMatch(/^The ONNX backend reads only English and can't read this text\./);
         expect(element('retry').style.display).toBe('inline-flex');
         expect(spoken).toBe(0);
+    });
+
+    test('without any readable sentence, the saved place stays where reading started', async () => {
+        const text = [FOREIGN, FOREIGN, FOREIGN, FOREIGN];
+        await openInReader(text, { pendingStartIndex: 1 });
+        expect(status()).toMatch(/^The ONNX backend reads only English/);
+        expect(posted('KOKORO_READING_PROGRESS').map(({ blockIndex }) => blockIndex)).toEqual([1]);
+        expect(document.querySelector('.sentence.highlight')).toBe(document.querySelectorAll('.sentence')[1]);
+        await click('seekBack');
+        await click('seekBack');
+        expect(status()).toMatch(/^The ONNX backend reads only English/);
+        expect(posted('KOKORO_READING_PROGRESS').map(({ blockIndex }) => blockIndex)).toEqual([1, 0, 0]);
+    });
+
+    test('the saved place follows the sentences that are read', async () => {
+        await openInReader(['It is good.', FOREIGN, FOREIGN, 'All is good.']);
+        await end();
+        expect(posted('KOKORO_READING_PROGRESS').map(({ blockIndex }) => blockIndex)).toEqual([0, 1, 3]);
+    });
+
+    test('reading goes on past a chapter without any readable sentence', async () => {
+        const book = { pendingContinuousReader: true };
+        const ended = () => posted('KOKORO_READER_CHAPTER_ENDED').map(({ revision }) => revision);
+        await openInReader(['It is good.'], book);
+        await end();
+        await sendChapter(2, [FOREIGN, FOREIGN], book);
+        expect(status()).toBe('Loading next chapter...');
+        expect(ended()).toEqual([1, 2]);
+        await sendChapter(3, ['All is good.'], book);
+        expect(status()).toBe('Playing sentence 1/1');
+        expect(audio.paused).toBe(false);
+
+        // A chapter that the user opens says why there is no voice.
+        await sendChapter(4, [FOREIGN], book);
+        expect(status()).toMatch(/^The ONNX backend reads only English/);
+        expect(ended()).toEqual([1, 2]);
+    });
+
+    test('the reading list goes on after such an article by the failure alone', async () => {
+        const list = { pendingContinuousReader: true, pendingIsReadingList: true };
+        await openInReader(['It is good.'], list);
+        await end();
+        await sendChapter(2, [FOREIGN], list);
+        expect(posted('KOKORO_READER_CHAPTER_ENDED')).toHaveLength(1);
+        expect(posted('KOKORO_READER_PLAYBACK_FAILED')).toHaveLength(1);
     });
 
     test('a missing model still stops the reading', async () => {

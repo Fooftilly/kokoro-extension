@@ -2465,6 +2465,7 @@ async function sendToPlayer(content, title, textPreview, startIndex, requestId, 
             : (continuePlaying || settings.autoplayReader === true),
         pendingContinuousReader: Boolean(options.reportsEnd ||
             (requestedBook && settings.continuousReader === true)),
+        pendingIsReadingList: options.reportsEnd === true,
         // Entire-document export is available for EPUB, text, and local-text PDFs.
         pendingDocumentExportAvailable: Boolean(book || textDocument || pdfDocument),
     };
