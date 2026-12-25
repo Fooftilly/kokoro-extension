@@ -1748,10 +1748,10 @@ async function initialize({ retry = false } = {}) {
         chosenSpeed = null;
         chosenVolume = null;
     }
-    const speed = chosenSpeed ?? data.defaultSpeed;
-    if (speed) setSpeed(speed);
-    const volume = chosenVolume ?? data.defaultVolume;
-    if (volume != null && volume !== '') setVolume(volume);
+    // Nothing is stored until the popup has saved the settings once.
+    setSpeed(chosenSpeed ?? (data.defaultSpeed || '1.0'));
+    const volume = chosenVolume ?? data.defaultVolume ?? '';
+    setVolume(volume === '' ? '1' : volume);
 
     // Pipeline
     // Use structured content if available, fallback to text

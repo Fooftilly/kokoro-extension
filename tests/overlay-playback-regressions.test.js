@@ -1119,6 +1119,17 @@ describe('overlay playback with the real audio manager', () => {
             expect(chosen()).toEqual([2, '2.0', 1, '1']);
         });
 
+        test('another document has the normal speed and volume when no defaults are stored', async () => {
+            window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
+            await open({});
+            await sendChapter(1);
+            choose();
+            await sendChapter(2);
+            expect(chosen()).toEqual([1.5, '1.5', 0.4, '0.4']);
+            await sendChapter(3, { pendingDocumentGeneration: 2 });
+            expect(chosen()).toEqual([1, '1.0', 1, '1']);
+        });
+
         test('the reading list goes on after an unreadable article by the failure alone (#351)', async () => {
             window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
             const posted = jest.spyOn(window, 'postMessage').mockImplementation(() => {});
