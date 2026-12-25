@@ -127,6 +127,21 @@ describe('content.js parseArticle', () => {
         // Depending on Readability implementation, simple setup might fail if it deems "This is the footnote content" as not content.
     });
 
+    test('an article without paragraphs has text, one without readable blocks does not (#357)', async () => {
+        const items = Array.from({ length: 12 }, (_, i) =>
+            `<li>Tip number ${i + 1} is a full sentence, with commas, clauses, and useful detail.</li>`).join('');
+        document.body.innerHTML = `<article><h1>Ten tips</h1><h2>For the garden</h2><ul>${items}</ul></article>`;
+        const sendResponse = jest.fn();
+        await respondToArticleRequest(() => parseArticle(document), sendResponse);
+        const [answer] = sendResponse.mock.calls[0];
+        expect(answer.error).toBeUndefined();
+        expect(answer.content.filter(b => b.type === 'list-item')).toHaveLength(12);
+        expect(answer.text).toContain('Tip number 12');
+
+        document.body.innerHTML = '<article><pre><code>' + 'let a = 1; '.repeat(60) + '</code></pre></article>';
+        expect((await parseArticle(document)).text).toBeFalsy();
+    });
+
     test('should ignore promos', async () => {
         document.body.innerHTML = `
             <article>
@@ -732,18 +747,30 @@ describe('content.js parseArticle', () => {
         hear({ action: 'GET_PAGE' }, {}, answer);
         expect(answer).toHaveBeenCalledWith(
             { url: window.location.href, loadedAt: performance.timeOrigin });
-        const show = async (sessionId) => {
-            hear({ action: 'SHOW_PLAYER', mode: 'popup', sessionId }, {}, jest.fn());
+        const show = async (ids) => {
+            hear({ action: 'SHOW_PLAYER', mode: 'popup', ...ids }, {}, jest.fn());
             await new Promise(resolve => setTimeout(resolve));
             return document.querySelector('#kokoro-overlay-container iframe');
         };
-        const player = await show('abc');
-        expect(player.src).toBe('chrome-extension://kokoro-test/overlay.html?returnedSession=abc');
+        const address = 'chrome-extension://kokoro-test/overlay.html';
+        const player = await show({ sessionId: 'abc' });
+        expect(player.src).toBe(address + '?returnedSession=abc');
         const post = jest.spyOn(player.contentWindow, 'postMessage').mockImplementation(() => {});
-        expect(await show('def')).toBe(player); // it replaces no other player
-        expect(post).not.toHaveBeenCalledWith('RELOAD_DATA', expect.anything());
-        await show();
-        expect(post).toHaveBeenCalledWith('RELOAD_DATA', expect.anything());
+        const reloads = () => post.mock.calls.map(([message]) => message)
+            .filter(({ action }) => action === 'RELOAD_DATA').map(({ readingId }) => readingId);
+        expect(await show({ sessionId: 'def' })).toBe(player); // it replaces no other player
+        await show({ readingId: 'one' });
+        await show({ readingId: 'two' });
+        expect(reloads()).toEqual([]); // the player does not listen yet
+        player.dispatchEvent(new Event('load'));
+        expect(reloads()).toEqual(['two']);
+        await show({ readingId: 'three' });
+        expect(reloads()).toEqual(['two', 'three']);
         player.parentElement.remove();
+
+        void show({ readingId: 'four' });
+        const next = await show({ readingId: 'five' }); // while the first one is being created
+        expect(next.src).toBe(address + '?reading=five');
+        next.parentElement.remove();
     });
 });

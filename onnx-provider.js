@@ -202,7 +202,8 @@ export class OnnxKokoroProvider {
     }
 
     // Experimental US English dictionary mode. No invented OOV pronunciations
-    // (spellUnknownWords reads the letters of such a word), server fallback, or claim of coverage/quality parity with Kokoro's G2P.
+    // (spellUnknownWords reads the letters of such a word and leaves out
+    // symbols such as emoji), server fallback, or claim of coverage/quality parity with Kokoro's G2P.
     async synthesize(text, { speed = 1, spellUnknownWords = false } = {}) {
         if (typeof text !== 'string' || !text.trim() || text.length > 20000) {
             throw new TypeError('Bounded English text required');

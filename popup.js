@@ -1503,7 +1503,7 @@ async function testPronunciationWithActiveBackend() {
             voice: POPUP_SYNC_DEFAULTS.voice,
         });
         const apiUrl = normalizeApiUrl(sync.apiUrl || POPUP_SYNC_DEFAULTS.apiUrl);
-        await browser.storage.local.set({
+        const reading = {
             pendingText: sample,
             pendingContent: [{ type: 'text', content: sample }],
             pendingVoice: sync.voice,
@@ -1517,9 +1517,9 @@ async function testPronunciationWithActiveBackend() {
             pendingCustomPronunciations: PronunciationDict.serializeForStorage(pronunciationRules),
             pendingSiteSettings: null,
             pendingAutoplay: true,
-        });
+        };
         const opened = await browser.runtime.sendMessage({
-            action: 'SHOW_PLAYER_IN_TAB', tabId: tab.id,
+            action: 'SHOW_PLAYER_IN_TAB', tabId: tab.id, reading,
         });
         if (!opened?.success) {
             showStatus('Could not open the player on this tab (try a normal http(s) page). ' +

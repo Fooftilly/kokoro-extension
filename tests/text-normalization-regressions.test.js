@@ -241,4 +241,63 @@ describe('text normalization regressions', () => {
         expect(text).toBe('Façade, Zürich, Milošević and Život.');
         expect(speak(content)).toBe('Fachade, Zuerich, Miloshevitsh and Zhivot.');
     });
+
+    /** Rows are "written => spoken", or only the text if it does not change. */
+    const table = (name, rows) => test.each(rows)(`${name}: %s`, (row) => {
+        const [input, expected = input] = row.split(' => ');
+        expect(speak(input)).toBe(expected);
+    });
+
+    table('fractions, ratings and addresses are not dates (#349)', [
+        'About 2/3 of voters agreed. => About 2 thirds of voters agreed.',
+        'Add 1/3 cup of sugar and 3/8 teaspoon of salt. => Add 1 third cup of sugar and 3 eighths teaspoon of salt.',
+        'She rated it 8/10. => She rated it 8 out of 10.',
+        'He gave 10/10, not 4/5. => He gave 10 out of 10, not 4 fifths.',
+        'The tests passed 5/5 times. => The tests passed 5 out of 5 times.',
+        'Only 7/10 of them scored 85/100. => Only 7 tenths of them scored 85 out of 100.',
+        'A 9/10ths mile. => A 9 tenths mile.',
+        'It took 99/100ths of a second. => It took 99 hundredths of a second.',
+        'Cook until 3/4 full. => Cook until 3 quarters full.',
+        'On 2/3 of all days it rained. => On 2 thirds of all days it rained.',
+        'A 1/16 inch bolt, or 11/16 inch. => A 1/16 inch bolt, or 11/16 inch.',
+        'See https://example.com/2024/05/12/post now. => See https://example.com/2024/05/12/post now.',
+    ]);
+
+    table('dates with a slash are still dates (#349)', [
+        'It is due 02/05 or 12/25. => It is due February fifth or December twenty fifth.',
+        'Open until 7/4. => Open until July fourth.',
+        'Open until 4/15 this year. => Open until April fifteenth this year.',
+        'Closed till 1/5 at noon. => Closed till January fifth at noon.',
+        'On 5/6 we met. => On May sixth we met.',
+        'The world after 9/11 changed. => The world after September eleventh changed.',
+        '12/25-12/31/2023 => December twenty fifth to the thirty first of December, 2023',
+        '1/5-1/10/2024 => January fifth to the tenth of January, 2024',
+    ]);
+
+    table('phone numbers and codes are not ranges (#352)', [
+        'Call 555-123-4567. => Call 555 123 4567.',
+        '1-800-555-0199 => 1 800 555 0199',
+        'The CVE-2024-3094 bug. => The CVE 2024 3094 bug.',
+        'ISBN 978-3-16-148410-0 => ISBN 978 3 16 148410 0',
+    ]);
+
+    table('ranges are still ranges (#352)', [
+        '10-12 => 10 to 12',
+        '1914-1918 => 1914 to 1918',
+        'See pages 5–10. => See pages 5 to 10.',
+        'c. 1550-1620 => circa 1550 to 1620',
+        '350-250 BC => 350 to 250 BC',
+        '350 bc - 250 bc => 350 bc to 250 bc',
+        'the mid-1914-1918 years => the mid 1914 to 1918 years',
+    ]);
+
+    table('the verbs "may" and "march" are not months (#355)', [
+        'Up to 20 may attend.', 'At least 12 may have died.', 'Figure 2 may help.', 'Protesters march 5 miles today.',
+    ]);
+
+    table('months next to a number are still dates (#355)', [
+        'March 15th and May 5 => March fifteenth and May fifth',
+        '5 May and february 5 => the fifth of May and February fifth',
+        '5 of may and 12 march 2019 => the fifth of May and the twelfth of March, 2019',
+    ]);
 });

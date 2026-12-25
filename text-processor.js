@@ -24,6 +24,10 @@ export function expandContractionsSafely(text, nlp = (typeof window !== 'undefin
     if (!nlp || typeof text !== 'string' || !text) return text;
 
     const placeholders = [];
+    const protect = (match) => {
+        placeholders.push(match);
+        return `\uE000POS${placeholders.length - 1}\uE001`;
+    };
     // Unicode-aware word boundaries so accented bases (Renée's) are protected too.
     // ALLCAPS initialisms (IT's, LLM's) are always protected — even if the lowercase
     // form is a safe contraction base — so later initialism formatting still runs.
@@ -32,12 +36,10 @@ export function expandContractionsSafely(text, nlp = (typeof window !== 'undefin
         (match, word) => {
             const isSafeContraction =
                 SAFE_CONTRACTION_S_BASES.has(word.toLowerCase()) && !/^[A-Z]{2,}$/.test(word);
-            if (isSafeContraction) return match;
-            const key = `\uE000POS${placeholders.length}\uE001`;
-            placeholders.push(match);
-            return key;
+            return isSafeContraction ? match : protect(match);
         }
-    );
+        // Compromise reads the numbers of "CVE-2024-3094" as a range (#352).
+    ).replace(/(?<![\p{L}\p{N}-])\p{Lu}[\p{Lu}\p{N}]*(?:-\d+){2,}(?![\p{L}\p{N}-])/gu, protect);
 
     try {
         const doc = nlp(protectedText);
@@ -121,6 +123,27 @@ const SHORT_AMOUNT = new RegExp(String.raw`([$€£¥]\s?${AMOUNT}(?:(?:[kmbt]|[
     String.raw`(?:([kmbt]|[mbt]n)|\s(m|[mbt]n))(?![\p{L}\p{N}²³&])`, 'giu');
 const SHORT_BILLIONS = new RegExp(String.raw`(?<![\d.,]|\p{L})(${AMOUNT})\s?(bn)(?![\p{L}\p{N}])`, 'giu');
 
+const EUROPEAN_AMOUNT = String.raw`\d{1,3}(?:[\u0020\u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?|\d[\d.,]*(?<![.,])`;
+/** "5 €", "5m €", "5-10 €" and "2,5 Mio. €": the sign after the number (#341). */
+const AMOUNT_BEFORE_SIGN = new RegExp(String.raw`(?<![\p{L}\d.,$€£¥]|[$€£¥][\s\u00a0])((?:${EUROPEAN_AMOUNT})\s?[-–]\s?)?(${EUROPEAN_AMOUNT})` +
+    String.raw`(?:\s?(k|m|mn|mio\.?|b|bn|mrd\.?|t|tn|thousand|million|billion|trillion))?\s?([$€£¥])(?![\p{L}\p{N}])`, 'giu');
+
+/** "1.234,50" and "10 000" as "1234.50" and "10000"; "1,234.50" does not change. */
+function plainAmount(amount) {
+    const digits = amount.replace(/(?<=\d)[\u0020\u00a0\u202f](?=\d)/g, '');
+    if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(digits)) return digits.replaceAll('.', '').replace(',', '.');
+    return digits.replace(/^(\d+),(\d{1,2})$/, '$1.$2');
+}
+
+/** Writes "5m €" as "€5m", which every voice reads as an amount. */
+function moveSignToFront(text) {
+    return text.replace(AMOUNT_BEFORE_SIGN, (_match, from, amount, scale, sign) => {
+        const start = from ? plainAmount(from.replace(/\s?[-–]\s?$/, '')) + '-' : '';
+        const letters = (scale || '').toLowerCase().replace(/^mio\.?$/, 'million').replace(/^mrd\.?$/, 'billion');
+        return sign + start + plainAmount(amount) + (letters.length > 2 ? ' ' : '') + letters;
+    });
+}
+
 /** Writes "$2.5m" as "$2.5 million", which every voice reads as an amount. */
 function expandShortScales(text) {
     const scale = (letters) => ' ' + SHORT_SCALES[letters.toLowerCase()];
@@ -160,6 +183,11 @@ function expandAccents(text) {
         .replace(/å/g, 'aa').replace(/Å/g, 'Aa')
         .replace(/æ/g, 'ae').replace(/Æ/g, 'Ae');
 }
+
+const DENOMINATORS = Object.freeze({
+    1: 'whole', 2: 'half', 3: 'third', 4: 'quarter', 5: 'fifth', 8: 'eighth', 9: 'ninth',
+    10: 'tenth', 12: 'twelfth', 100: 'hundredth',
+});
 
 /**
  * @param {object[]} blocks
@@ -335,7 +363,7 @@ export function processContent(blocks, segmenter, {
                     /(?:(?<![\p{L}\d_])|(?<=\d(?:in)?x))(\d+)(?:in(?=x\d|\b)|-in\b(?!-))\.?/giu, '$1 inches');
 
                 // Before "3m" is taken for meters and "3bn" is split into letters.
-                spokenText = expandShortScales(spokenText);
+                spokenText = expandShortScales(moveSignToFront(spokenText));
 
                 // --- Compromise Normalization (contractions before acronyms/plurals) ---
                 // Expand unambiguous contractions only; protect ambiguous bare 's possessives (#7).
@@ -373,7 +401,7 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(/—/g, ', ');
 
                 spokenText = spokenText.replace(/>\s*(\d)/g, 'greater than $1');
-                spokenText = spokenText.replace(/<\s*(\d)/g, 'less than $1');
+                spokenText = spokenText.replace(/(?<=\S)(?=<\s*\d)/g, ' ').replace(/<\s*(\d)/g, 'less than $1');
 
                 // --- Ordinal Normalization ---
                 const ordinalMap = {
@@ -543,24 +571,27 @@ export function processContent(blocks, segmenter, {
 
                 // 3. Fix Cubic Meters
                 spokenText = spokenText.replace(/kg\/m[3³]/gi, 'kilograms per cubic meter');
-                spokenText = spokenText.replace(/\bm³/g, 'cubic meters');
+                spokenText = spokenText.replace(/\/m³/g, ' per cubic meter').replace(/\bm³/g, 'cubic meters');
                 spokenText = spokenText.replace(/\b(\d+)\s*m3\b/gi, '$1 cubic meters');
                 spokenText = spokenText.replace(/\bcfm\b/gi, 'cubic feet per minute');
 
                 // 4. Fix Square Meters and Power
-                spokenText = spokenText.replace(/MW\/m[2²]/g, 'megawatts per square meter');
-                spokenText = spokenText.replace(/mW\/m[2²]/g, 'milliwatts per square meter');
-                spokenText = spokenText.replace(/W\/m[2²]/g, 'watts per square meter');
+                // The whole unit or nothing: not "kwatts per square meter" for "kW/m²" (#354).
+                const prefixes = { G: 'giga', M: 'mega', k: 'kilo', c: 'centi', m: 'milli' };
+                spokenText = spokenText.replace(/(?<!\p{L})([GMkm]?)W\/m[2²]/gu,
+                    (_match, prefix) => `${prefixes[prefix] || ''}watts per square meter`);
                 spokenText = spokenText.replace(/kg\/m[2²]/g, 'kilograms per square meter');
-                spokenText = spokenText.replace(/\bm²/g, 'square meters');
+                spokenText = spokenText.replace(/\/m²/g, ' per square meter').replace(/\bm²/g, 'square meters');
                 spokenText = spokenText.replace(/\b(\d+)\s*m2\b/gi, '$1 square meters');
 
                 // 5. Velocity
-                spokenText = spokenText.replace(/m\/s\b/g, 'meters per second');
+                spokenText = spokenText.replace(/(?<!\p{L})([kcm]?)m\/s\b/gu,
+                    (_match, prefix) => `${prefixes[prefix] || ''}meters per second`);
 
                 // Math Power (Refined): handle x2, y3 etc AFTER specialized units
-                spokenText = spokenText.replace(/\b([xyzabc])2\b/gi, '$1 squared');
-                spokenText = spokenText.replace(/\b([xyzabc])3\b/gi, '$1 cubed');
+                // Small letters only: "B2" and "A3" are names (#353).
+                spokenText = spokenText.replace(/\b([xyzabc])2\b/g, '$1 squared');
+                spokenText = spokenText.replace(/\b([xyzabc])3\b/g, '$1 cubed');
                 spokenText = spokenText.replace(/([xyzabc])\s*²\b/gi, '$1 squared');
                 spokenText = spokenText.replace(/([xyzabc])\s*³\b/gi, '$1 cubed');
 
@@ -618,7 +649,10 @@ export function processContent(blocks, segmenter, {
                 // Regex matches 11-19 followed by 0 followed by 1-9.
                 spokenText = spokenText.replace(/\b(1[1-9])0([1-9])\b/g, '$1 o $2');
 
-                const dateRangeRegex = /\b((?:c\.|ca\.)?\s*\d{1,4}(?:\s*(?:AD|BC|BCE|CE))?)\s*[-–—]\s*((?:c\.|ca\.)?\s*\d{1,4}(?:\s*(?:AD|BC|BCE|CE))?)\b/gi;
+                // Not a part of a phone number or a code: "555-123-4567", "CVE-2024-3094" (#352).
+                const era = String.raw`(?:\s*(?:[Aa][Dd]|[Bb][Cc][Ee]?|[Cc][Ee]))?`;
+                const rangeEnd = String.raw`((?:[Cc]a?\.)?\s*\d{1,4}${era})\b`;
+                const dateRangeRegex = new RegExp(String.raw`(?<![\p{Lu}\d][-–])\b${rangeEnd}\s*[-–—]\s*${rangeEnd}(?![-–]\d)`, 'gu');
 
                 spokenText = spokenText.replace(dateRangeRegex, (match, p1, p2) => {
                     const n1 = p1.match(/\d+/);
@@ -660,14 +694,16 @@ export function processContent(blocks, segmenter, {
                 const nonRegnalTriggers = new Set([
                     "Chapter", "Vol", "Volume", "Part", "Bk", "Book", "Level", "Stage", "Grade", "Phase",
                     "Section", "Class", "Type", "Model", "Mark", "Case", "Plate", "Fig", "Figure",
-                    "No", "Number", "World", "War", "Apollo", "Saturn"
+                    "No", "Number", "World", "War", "Apollo", "Saturn",
+                    "Act", "Scene", "Article", "Title", "Table"
                 ]);
-                const pronounNames = new Set([
-                    "How", "May", "As", "If", "It", "When", "Where", "Why", "What", "Which", "Who", "Whom", "Whose",
-                    "This", "That", "These", "Those", "He", "She", "We", "They", "Your", "My", "Our", "Their",
-                    "But", "And", "Or", "So", "Thus", "Then", "Also", "Though", "Although", "Since", "Because",
-                    "Unless", "Until", "While", "Wherefore", "Therefore", "Moreover", "Furthermore", "However",
-                    "Indeed", "Maybe", "Perhaps", "Often", "Never", "Always", "Sometimes"
+                // Before a single letter, any other word leaves it alone: "Yesterday I", "Malcolm X" (#346).
+                const rulerNames = new Set([
+                    "Alexander", "Alfonso", "Benedict", "Catherine", "Charles", "Clement", "Constantine", "Darius",
+                    "Edward", "Elizabeth", "Ferdinand", "Francis", "Frederick", "Friedrich", "George", "Gregory",
+                    "Henry", "Innocent", "Ivan", "James", "Justinian", "Leo", "Leopold", "Louis", "Ludwig",
+                    "Maximilian", "Napoleon", "Nicholas", "Otto", "Philip", "Pius", "Ptolemy", "Ramesses", "Rudolf",
+                    "Wilhelm", "William", "Xerxes"
                 ]);
                 const regnalTitles = new Set([
                     "King", "Queen", "Pope", "Tsar", "Emperor", "Empress", "Prince", "Princess", "Saint",
@@ -702,41 +738,22 @@ export function processContent(blocks, segmenter, {
                     const cleanName = name.replace(/\.$/, '');
                     const isNonRegnal = nonRegnalTriggers.has(cleanName) || nonRegnalTriggers.has(cleanName.replace(/s$/, '')); // Check singular too for "Chapters"
 
-                    // romSequence contains "IV, V and VI"
-                    // We need to split it carefully to preserve separators for the output, 
-                    // OR we can just replace the Roman numerals within the sequence.
-
-                    // First check the PRIMARY match ("IV" or "IV, V...") against "I" safety checks if it STARTS with "I" and is length 1?
-                    // The sequence might be just "I". 
-                    // Or "I, II"
-
-                    // If the sequence STARTS with "I" and is essentially "I" (or "I" followed by separators), let's do the check.
-                    // But if it's a list, it's highly likely to be numerals. "Charles I, II and III".
-                    // The "I" pronoun safety is mostly for "Charles I knew".
-                    // If matches "I" exactly (no list parts), do the check.
-
-                    if (romSequence === 'I') {
-                        // Skip if name is actually a common starting word that precedes the pronoun "I"
-                        if (pronounNames.has(name)) return match;
-
-                        const preceding = fullText.substring(0, offset).trim();
-                        const precedingWord = preceding.split(/\s+/).pop();
-                        const isPrecededByTitle = regnalTitles.has(precedingWord) || regnalTitles.has(name);
-
-                        if (!suffix && !isNonRegnal) {
-                            if (/\b(?:the|a|an)\s*$/i.test(preceding)) return match;
-                            const following = fullText.substring(offset + match.length).trim();
-                            const pronounVerbs = /^(?:am|know|knew|think|thought|saw|see|say|said|went|go|believe|believed|felt|feel|hope|hoped|wish|wished)\b/i;
-
-                            // If it's a known pronoun verb following, and it's NOT explicitly preceded by a TITLE (other than the name itself being one)
-                            // or even if it IS preceded by a title, "King I am" is almost always a pronoun usage.
-                            if (pronounVerbs.test(following)) {
-                                const precedingWord = preceding.split(/\s+/).pop();
-                                const isExplicitTitlePreceding = regnalTitles.has(precedingWord);
-                                if (!isExplicitTitlePreceding) return match;
-                            }
-                        }
+                    const preceding = fullText.substring(0, offset).trim();
+                    const following = fullText.substring(offset + match.length).trim();
+                    const [twoBefore, oneBefore] = [' ', ...preceding.split(/\s+/)].slice(-2);
+                    const hasTitle = regnalTitles.has(oneBefore);
+                    // "Emperor Franz Joseph I", "Peter I of Russia"
+                    const isRuler = hasTitle || rulerNames.has(cleanName) || /^of (?:the )?[A-Z]/.test(following) ||
+                        (regnalTitles.has(twoBefore) && /^[A-Z][a-z]+$/.test(oneBefore));
+                    // A list ("Charles I, II and III") and longer numerals ("Henry VIII") are never words.
+                    if (romSequence.length === 1 && !isNonRegnal && !isRuler) return match;
+                    if (romSequence === 'I' && !suffix && !isNonRegnal && !hasTitle) {
+                        if (/\b(?:the|a|an)$/i.test(preceding)) return match;
+                        // "Charles I know well": the pronoun, also after a name of rulers.
+                        if (/^(?:am|know|knew|think|thought|saw|see|say|said|went|go|believe|believed|felt|feel|hope|hoped|wish|wished)\b/i.test(following)) return match;
                     }
+                    // "No I don't" and "No. I don't" have no abbreviation of "number".
+                    if (romSequence === 'I' && cleanName === 'No' && (name === 'No' || /^['’a-z]/i.test(following))) return match;
 
                     // Process the sequence. Replace only the Roman numerals in the sequence.
                     // Also normalize '&' to 'and' within the sequence
@@ -778,20 +795,18 @@ export function processContent(blocks, segmenter, {
                     (match, acronym, suffix) => formatInitialismWithSuffix(acronym, suffix)
                 );
 
-                // Numeric Month Day: MM/DD
-                // We use a boundary check to avoid catching simple fractions like 1/2 or versions like 1.2
-                // We typically expect this in context or at least formatted with leading zeros or in a way that suggests a date.
-                // But following the user's request for coverage, we'll try a common pattern.
-                // Limited to cases where it's explicitly not part of a fraction (no leading number)
-                spokenText = spokenText.replace(/(^|[^0-9])(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\b/g, (match, prefix, mStr, dStr) => {
-                    const m = parseInt(mStr, 10);
-                    const d = parseInt(dStr, 10);
-                    // Heuristic: only if it's 01/05 or 12/25 etc. (common dates)
-                    // If it's 1/2, it might be a fraction. We'll skip if it's common fractions.
-                    if (mStr === '1' && dStr === '2') return match;
-                    if (mStr === '1' && dStr === '4') return match;
-                    if (mStr === '3' && dStr === '4') return match;
-                    return `${prefix}${months[m - 1]} ${numberToOrdinal(d)}`;
+                // Numeric Month Day: MM/DD. "2/3" and "8/10" are fractions and ratings (#349), so it takes two
+                // digits on both sides ("02/05"), a date word, the other end of a range of dates, or "9/11".
+                // Not a part of an address ("/2024/05/12/").
+                spokenText = spokenText.replace(/(?<![\d/])(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\b(?!\/|\s*(?:of|inch(?:es)?)\b|\s?["″])/g, (match, month, day, offset, fullText) => {
+                    const before = fullText.slice(0, offset);
+                    const after = fullText.slice(offset + match.length);
+                    // "until 3/4 full", but "until 7/4" and "until 4/15"
+                    const isFraction = Number(month) < Number(day) && /^(?:[2-5]|8|10)$/.test(day) && /^ (?!(?:and|at|or)\b)[a-z]/.test(after);
+                    const isDate = match === '9/11' || (match.length === 5 && match !== '10/10') ||
+                        /\b(?:on|since|due|dated|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day),?\s$/i.test(before) ||
+                        (!isFraction && /\b(?:until|till)\s$/i.test(before)) || /^ to the [a-z ]+ of [A-Z]/.test(after);
+                    return isDate ? `${months[month - 1]} ${numberToOrdinal(Number(day))}` : match;
                 });
 
                 // Date normalization: 22 June 1915 or 22 Jan 1915
@@ -820,6 +835,7 @@ export function processContent(blocks, segmenter, {
                 // We use a fairly complex regex to capture lists.
                 const monthDayPlusRegex = new RegExp(`\\b(${fullMonthNames})\\.?\\s+(\\d{1,2})(?:(?:\\s*,\\s*(\\d{1,2}))*(?:\\s*,?\\s*(?:and|&)\\s*(\\d{1,2})))?\\b(?!\\s*,?\\s*\\d{4}\\b)`, 'gi');
                 spokenText = spokenText.replace(monthDayPlusRegex, (match, month, d1, ...rest) => {
+                    if (/^(?:may|march)$/.test(month)) return match; // "Protesters march 5 miles" (#355)
                     // Extract all days. The rest array contains captures for optional groups.
                     // Due to how regex captures work with groups (...)*, it's easier to just re-scan or split the match suffix.
                     const key = month.charAt(0).toUpperCase() + month.slice(1).toLowerCase();
@@ -844,6 +860,7 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(dayMonthRegex, (match, day, month) => {
                     const d = parseInt(day, 10);
                     if (d < 1 || d > 31) return match;
+                    if (/^(?:may|march)$/.test(month) && !/\sof\s/i.test(match)) return match; // "Up to 20 may attend" (#355)
                     const key = month.charAt(0).toUpperCase() + month.slice(1).toLowerCase();
                     const fullMonth = monthMap[key] || key;
                     return `the ${numberToOrdinal(d)} of ${fullMonth}`;
@@ -855,6 +872,9 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(/\b(\d)000\b/g, '$1 thousand');
                 spokenText = spokenText.replace(/\b(\d{2})00\b/g, '$1 hundred');
 
+                // "fig", "c", "d" and "trans" can also end a sentence (#356). The numeral of "fig. IV" is a word by now.
+                const numeral = Object.values(cardinalRomanMap).join('|');
+                const dated = `\\d|(?:${fullMonthNames})\\b\\.?\\s+\\d`; // "1550", "March 1849"
                 const abbrevMap = [
                     { regex: /\be\.?g\./gi, replacement: "for example" },
                     { regex: /\bi\.?e\./gi, replacement: "that is" },
@@ -865,20 +885,23 @@ export function processContent(blocks, segmenter, {
                     { regex: /\bfl\./gi, replacement: "flourished" },
                     // Not the software names "VS"/"VSCode". "Vs" was expanded above.
                     { regex: /\bvs\b\.?|\bVS\./g, replacement: "versus" },
+                    // "SPAIN VS ITALY", but not "NEW VS CODE UPDATE" (#342).
+                    { regex: /(?<=\b[A-Z\d]+["”')]? )VS(?= ["“'(]?(?!CODE\b)(?:[A-Z]{2,}|[A-Z]\b))/g, replacement: "versus" },
                     { regex: /\bv\./g, replacement: "versus" }, // Lowercase v. only, avoids "John V. Smith"
                     { regex: /\betc\./gi, replacement: "et cetera" },
                     { regex: /\bapprox\./gi, replacement: "approximately" },
                     { regex: /\bvol\./gi, replacement: "Volume" },
                     { regex: /\bch\./gi, replacement: "Chapter" },
-                    { regex: /\bfig\./gi, replacement: "Figure" },
+                    { regex: new RegExp(`\\bF(?:ig|IG)\\.|\\bfig\\.(?=\\s*(?:\\d|[A-Z]\\s?\\d|(?:${numeral})\\b))`, 'g'), replacement: "Figure" },
                     { regex: /\beq\./gi, replacement: "Equation" },
                     { regex: /\bJr\b\.?/g, replacement: "Junior" },
                     { regex: /\bSr\b\.?/g, replacement: "Senior" },
-                    { regex: /\bc\./g, replacement: "circa" },
+                    { regex: new RegExp(`\\bc\\.(?=\\s*(?:${dated}|(?:AD|the|early|mid|late|[a-z]+(?:[ -][a-z]+)? century)\\b))`, 'g'), replacement: "circa" },
                     { regex: /\bca\./gi, replacement: "circa" },
-                    { regex: /\bd\./g, replacement: "died" },
+                    { regex: new RegExp(`\\bd\\.(?=\\s*(?:${dated}|(?:AD|the|circa|ca)\\b))|(?<=\\()d\\.(?=\\s*[A-Z])`, 'g'), replacement: "died" },
                     { regex: /\bed\./g, replacement: "edited by" },
-                    { regex: /\btrans\./gi, replacement: "translated by" },
+                    // "Trans." after a sentence stands in a bibliography.
+                    { regex: /(?:(?<=^|[([,;]\s*)[Tt]|(?<=[.!?]["”’)]?\s+)T)rans\.(?:\s+by\b)?(?=\s+[A-Z])/g, replacement: "translated by" },
                     { regex: /\brec\./gi, replacement: "recensuit" },
                     { regex: /\bsc\./gi, replacement: "namely" },
                     { regex: /\bn\./g, replacement: "note" },
@@ -905,7 +928,7 @@ export function processContent(blocks, segmenter, {
                     return monthMap[key] ? monthMap[key] : match;
                 });
 
-                spokenText = spokenText.replace(/\b(\d+)\s*[\/\u2044]\s*(\d+)(?:rds|ths|nds|st)?\b/gi, (match, n, d) => {
+                spokenText = spokenText.replace(/(?<![\d.]|\/)\b(\d+)\s*[\/\u2044]\s*([1-9]\d*)(?:rds|ths|nds|st)?\b(?!\/)/gi, (match, n, d, offset, fullText) => {
                     const num = parseInt(n, 10);
                     const den = parseInt(d, 10);
                     const isFractionSlash = match.includes('\u2044');
@@ -914,24 +937,14 @@ export function processContent(blocks, segmenter, {
                     if (!isFractionSlash && !hasSpaces) {
                         const safeDenoms = [2, 3, 4, 5, 8, 10, 100];
                         if (!safeDenoms.includes(den)) return match;
+                        const isPart = /^\s+of\b/i.test(fullText.slice(offset + match.length));
+                        const hasEnding = /[a-z]$/i.test(match); // "9/10ths"
+                        if (!hasEnding && (num === den || ((den === 10 || den === 100) && num !== 1 && !isPart))) return `${n} out of ${d}`;
                     }
 
-                    let ordinal = d + "th";
-                    if (den === 1) ordinal = "whole";
-                    else if (den === 2) ordinal = "half";
-                    else if (den === 3) ordinal = "third";
-                    else if (den === 4) ordinal = "quarter";
-                    else if (den === 5) ordinal = "fifth";
-                    else if (den === 8) ordinal = "eighth";
-                    else if (den === 9) ordinal = "ninth";
-                    else if (den === 12) ordinal = "twelfth";
-
-                    if (num !== 1) {
-                        if (ordinal === "half") ordinal = "halves";
-                        else ordinal += "s";
-                    }
-
-                    return `${n} ${ordinal}`;
+                    const ordinal = DENOMINATORS[den] || `${d}th`;
+                    if (num === 1) return `${n} ${ordinal}`;
+                    return `${n} ${den === 2 ? 'halves' : `${ordinal}s`}`;
                 });
 
                 const romanMap = {

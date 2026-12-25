@@ -18,6 +18,7 @@ let messages;
 let saved;
 let spoken;
 let provider;
+let waiting; // the text that the background script has for the player
 
 const element = id => document.getElementById(id);
 const status = () => element('status').textContent;
@@ -67,6 +68,8 @@ async function sendChapter(revision, sentences, data = {}) {
 }
 
 async function start(local) {
+    waiting = local;
+    if (!window.location.search) window.history.replaceState({}, '', '?reading=first');
     browser.storage.local.get.mockImplementation(async keys => Object.fromEntries(
         keys.filter(key => key in local).map(key => [key, local[key]])));
     const add = window.addEventListener;
@@ -100,7 +103,10 @@ beforeEach(() => {
         runtime: {
             getURL: () => 'chrome-extension://id/',
             onMessage: { addListener: jest.fn() },
-            sendMessage: jest.fn(async (message) => { messages.push(message.action); }),
+            sendMessage: jest.fn(async (message) => {
+                messages.push(message.action);
+                return message.action === 'TAKE_READING' ? { ...waiting } : undefined;
+            }),
         },
         extension: { inIncognitoContext: false },
     };

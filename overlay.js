@@ -13,7 +13,9 @@ import {
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
 import { createActivePlayer } from './active-player.js';
-import { goToPage, movedSession, moveToPage, moveToWindow, windowSessionId } from './player-window.js';
+import {
+    firstReadingId, goToPage, movedSession, moveToPage, moveToWindow, takeReading, windowSessionId,
+} from './player-window.js';
 
 const statusEl = document.getElementById('status');
 const skipNoticeEl = document.getElementById('skipNotice');
@@ -1421,12 +1423,7 @@ window.addEventListener('message', (event) => {
 window.addEventListener('message', (event) => {
     const sessionId = boundReaderSessionId();
     if (!sessionId) {
-        if (event.data === 'RELOAD_DATA') {
-            window.hasReceivedData = true;
-            // On a webpage this is another article; a reader changes chapters.
-            if (onOriginWebpage()) sleepTimer.cancel();
-            void initialize();
-        }
+        if (event.data?.action === 'RELOAD_DATA') void openReading(event.data.readingId);
         return;
     }
     if (event.data?.type !== 'KOKORO_READER_RELOAD' ||
@@ -1594,30 +1591,34 @@ async function readPlaybackPreferences() {
     }
 }
 
-/** Written by the reader. They mean nothing for the text of a webpage. */
-const READER_KEYS = [
-    'pendingStartIndex', 'pendingStartSentence', 'pendingContinuousReader',
-    'pendingReaderReloadRevision', 'pendingDocumentExportAvailable', 'pendingChapterStarts',
-    'pendingReaderSessionId',
-];
-
-async function readPendingPlaybackData({ preferencesOnly, isReader }) {
-    const keys = [...PREFERENCE_KEYS, 'pendingAcceptanceProbe'];
-    if (!preferencesOnly) {
-        keys.push(
-            'pendingText', 'pendingContent', 'pendingTitle',
-            'pendingCustomPronunciations', 'pendingSiteSettings', 'pendingAutoplay',
-            ...AUDIO_SETTINGS_KEYS,
-            ...(isReader ? READER_KEYS : []),
-        );
-    }
+async function readPreferences() {
     const [stored, synced] = await Promise.all([
-        browser.storage.local.get(keys), readPlaybackPreferences(),
+        browser.storage.local.get([...PREFERENCE_KEYS, 'pendingAcceptanceProbe']),
+        readPlaybackPreferences(),
     ]);
     return { ...stored, ...synced };
 }
 
-async function initialize({ retry = false } = {}) {
+let readingRequestId = 0;
+
+/**
+ * Read the text that the background script keeps for this player under this id. Without
+ * one, the player goes on with what it has.
+ */
+async function openReading(id) {
+    const requestId = ++readingRequestId;
+    const reading = await takeReading(id);
+    if (requestId !== readingRequestId) return;
+    if (reading) {
+        sleepTimer.cancel(); // it is another article
+        handedOver = null;
+        await initialize({ reading });
+    } else if (!ownPlaybackData) {
+        await initialize(); // says that there is nothing to read
+    }
+}
+
+async function initialize({ retry = false, reading = null } = {}) {
     const loadId = ++initializationRequestId;
     const wasPaused = isPaused;
     const scrollRevisionAtStart = autoScrollChangeRevision;
@@ -1656,11 +1657,8 @@ async function initialize({ retry = false } = {}) {
     const waitsForData = urlParams.get('waitForData') === 'true';
     const sessionId = waitsForData ? boundReaderSessionId() : null;
     const snapshot = readerSnapshot;
-    const takeSession = retry ? null : movedSession();
-    const stored = await readPendingPlaybackData({
-        preferencesOnly: Boolean(sessionId || retryData || takeSession || windowSessionId()),
-        isReader: waitsForData,
-    });
+    const takeSession = retry || reading ? null : movedSession();
+    const stored = await readPreferences();
     // A newer chapter can finish loading while an earlier storage read is
     // still pending. Never paint or start playback from a superseded read.
     if (loadId !== initializationRequestId) return;
@@ -1678,10 +1676,8 @@ async function initialize({ retry = false } = {}) {
         sourcePage = session.source;
         readingSkippedText = handedOver.readingSkippedText;
     }
-    const ownData = retryData || handedOver?.data || (sessionId ? snapshot : null);
-    if (waitsForData && (sessionId
-        ? ownData?.pendingReaderSessionId !== sessionId
-        : !window.hasReceivedData)) {
+    const ownData = retryData || reading || handedOver?.data || (sessionId ? snapshot : null);
+    if (waitsForData && (!sessionId || ownData?.pendingReaderSessionId !== sessionId)) {
         statusEl.textContent = "Waiting for document...";
         return;
     }
@@ -1724,7 +1720,7 @@ async function initialize({ retry = false } = {}) {
         ? data.pendingChapterStarts.filter(Number.isInteger) : [];
 
     if (!data.pendingText) {
-        statusEl.textContent = "Extracting article...";
+        statusEl.textContent = 'This reading has ended. Start it again from the page.';
         return;
     }
     ownPlaybackData = Object.fromEntries(Object.entries(data)
@@ -2450,4 +2446,5 @@ browser.storage.onChanged.addListener((changes, areaName) => {
     }
 });
 
-initialize();
+if (firstReadingId()) void openReading(firstReadingId());
+else void initialize();
