@@ -204,6 +204,11 @@ const initialPlayerCleanup = browser.storage.local.remove([
     console.warn('Cannot clear previous reader audio data', error);
 });
 
+// Nothing reads this copy after the reader has closed.
+window.addEventListener('pagehide', () => {
+    void browser.storage.local.remove(['pendingText', 'pendingContent', 'pendingTitle']);
+});
+
 function postPlayerSnapshot() {
     if (!playerSnapshot) return;
     playerFrame.contentWindow.postMessage({

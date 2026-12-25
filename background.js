@@ -36,6 +36,8 @@ const LocalModelReadiness = typeof require === 'function'
     : globalThis.KokoroLocalModelReadiness;
 
 browser.runtime.onInstalled.addListener(() => {
+    // Not used any more.
+    void browser.storage.local.remove(['pendingText', 'pendingContent', 'pendingTitle']);
     browser.contextMenus.create({
         id: "send-to-kokoro",
         title: "Send to Kokoro TTS",
@@ -380,8 +382,8 @@ async function ensureContentScript(tabId) {
 }
 
 /** Show the player in a tab, injecting the content script if it is missing. */
-async function showPlayerInTab(tabId, mode, sessionId) {
-    const message = { action: "SHOW_PLAYER", mode, ...(sessionId && { sessionId }) };
+async function showPlayerInTab(tabId, mode, ids) {
+    const message = { action: "SHOW_PLAYER", mode, ...ids };
     try {
         await browser.tabs.sendMessage(tabId, message);
     } catch (err) {
@@ -390,6 +392,31 @@ async function showPlayerInTab(tabId, mode, sessionId) {
         await browser.tabs.sendMessage(tabId, message);
     }
 }
+
+const readingKeyPrefix = (tabId) => `playerReading:${tabId}:`;
+
+/**
+ * Open a player in a tab with this text and its settings. They wait in memory-only
+ * storage under a random id, and the player in that tab that has the id takes them once.
+ */
+async function showReadingInTab(tabId, mode, reading) {
+    const readingId = crypto.randomUUID();
+    const key = readingKeyPrefix(tabId) + readingId;
+    await browser.storage.session.set({ [key]: reading });
+    try {
+        await showPlayerInTab(tabId, mode, { readingId });
+    } catch (error) {
+        await browser.storage.session.remove(key);
+        throw error;
+    }
+}
+
+/** Readings that no player took, such as the first of two quick ones, go with their tab. */
+browser.tabs.onRemoved?.addListener(async (tabId) => {
+    const stored = await browser.storage.session.get(null);
+    await browser.storage.session.remove(
+        Object.keys(stored).filter((key) => key.startsWith(readingKeyPrefix(tabId))));
+});
 
 /** What this page's own profile changes; nothing if it cannot be read (#205). */
 async function siteSettingsForPage(url) {
@@ -565,7 +592,7 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
 
         } else {
             // Stream mode: Trigger overlay in the content script
-            await browser.storage.local.set({
+            const reading = {
                 pendingText: text,
                 pendingContent: structuredContent || [{ type: 'text', content: text }],
                 pendingVoice: settings.voice,
@@ -579,11 +606,11 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
                 pendingCustomPronunciations: settings.customPronunciations,
                 pendingSiteSettings: SiteProfiles.playerSettings(siteSettings),
                 pendingAutoplay: true
-            });
+            };
 
             // Send message to the active tab to show the overlay
             try {
-                await showPlayerInTab(tab.id, isArticleMode ? 'full' : 'popup');
+                await showReadingInTab(tab.id, isArticleMode ? 'full' : 'popup', reading);
             } catch (finalErr) {
                 notify("Kokoro TTS Error", "Could not open player. Try refreshing the page.");
                 console.error(finalErr);
@@ -994,7 +1021,7 @@ async function movePlayerToPage({ session, source }, sender) {
     await showTab(tab); // first, because a hidden page may not start to play
     if (tab.discarded || tab.status === 'loading') await untilPageAnswers(tab.id);
     const result = await handOver(returnedSessionKey(tab.id, sessionId), session,
-        () => showPlayerInTab(tab.id, 'popup', sessionId));
+        () => showPlayerInTab(tab.id, 'popup', { sessionId }));
     // The window says what went wrong, so it has to be seen.
     if (!result.success) await showTab(sender.tab).catch(() => {});
     return result;
@@ -1003,12 +1030,11 @@ async function movePlayerToPage({ session, source }, sender) {
 const returnedSessionKey = (tabId, sessionId) => `playerInPage:${tabId}:${sessionId}`;
 
 /** In Firefox a player in a webpage cannot read session storage itself. */
-async function takeReturnedSession(id, sender) {
+async function takeForPlayer(key, sender) {
     if (!isPlayer(sender)) return null;
-    const key = returnedSessionKey(sender.tab.id, id);
-    const { [key]: session } = await browser.storage.session.get(key);
+    const { [key]: value } = await browser.storage.session.get(key);
     await browser.storage.session.remove(key);
-    return session || null;
+    return value || null;
 }
 
 /** What each message does. Its answer goes back to the sender. */
@@ -1023,7 +1049,7 @@ const MESSAGE_HANDLERS = {
     async SHOW_PLAYER_IN_TAB(request, sender) {
         if (sender?.tab) return undefined;
         try {
-            await showPlayerInTab(request.tabId, 'popup');
+            await showReadingInTab(request.tabId, 'popup', request.reading);
             return { success: true };
         } catch (error) {
             return { success: false, error: String(error?.message || error) };
@@ -1034,7 +1060,10 @@ const MESSAGE_HANDLERS = {
     PLAYER_STARTED: (request, sender) => (sender?.tab ? setActivePlayer(sender) : undefined),
     MOVE_PLAYER_TO_WINDOW: (request, sender) => movePlayerToWindow(request.session, sender),
     MOVE_PLAYER_TO_PAGE: (request, sender) => movePlayerToPage(request, sender),
-    TAKE_RETURNED_SESSION: (request, sender) => takeReturnedSession(request.id, sender),
+    TAKE_RETURNED_SESSION: (request, sender) =>
+        takeForPlayer(returnedSessionKey(sender.tab?.id, request.id), sender),
+    TAKE_READING: (request, sender) =>
+        takeForPlayer(readingKeyPrefix(sender.tab?.id) + request.id, sender),
     GO_TO_SOURCE_PAGE: (request, sender) => goToSourcePage(request.source, sender),
     GET_TTS_BACKEND_CAPABILITIES: (request) => ttsBackendCapabilitiesResponse(request),
     CANCEL_FETCH_TTS_AUDIO: (request) => cancelTtsFetch(request.requestId),
@@ -1236,8 +1265,6 @@ async function handleReadArticleShortcut() {
         console.log("Player already active, ignoring shortcut.");
         return;
     }
-    // Clear stale pending text to prevent "echo"
-    await browser.storage.local.remove(['pendingText', 'pendingContent', 'pendingVoice']);
     await handleTtsAction(tab, "read-article");
 }
 
