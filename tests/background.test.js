@@ -980,7 +980,16 @@ describe('background.js logic', () => {
         ['語'.repeat(300), '語'.repeat(80) + '.mp3'],
         ['𝗔'.repeat(300), '𝗔'.repeat(60) + '.mp3'],
         ['a'.repeat(300), 'a'.repeat(80) + '.mp3'],
-    ])('download filename for title "%s" (#265)', async (title, filename) => {
+        ['Con', 'con_.mp3'],
+        ['PRN', 'prn_.mp3'],
+        ['aux!', 'aux_.mp3'],
+        ['nul', 'nul_.mp3'],
+        ['COM1', 'com1_.mp3'],
+        ['Lpt9', 'lpt9_.mp3'],
+        ['Contact', 'contact.mp3'],
+        ['COM10', 'com10.mp3'],
+        ['Con Air', 'con_air.mp3'],
+    ])('download filename for title "%s" (#265, #345)', async (title, filename) => {
         const ua = jest.spyOn(navigator, 'userAgent', 'get')
             .mockReturnValue('Mozilla/5.0 Chrome/120.0.0.0');
         browser.downloads = { download: jest.fn(() => Promise.resolve(42)) };

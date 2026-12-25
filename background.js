@@ -71,6 +71,9 @@ const utf8Length = (char) => {
     return code < 0x10000 ? 3 : 4;
 };
 
+/** Windows keeps these names for devices, and Chromium refuses them on every system. */
+const RESERVED_FILENAME = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9])$/;
+
 /** Keep letters and digits of any script; everything else becomes one "_". */
 const sanitizeFilename = (name) => {
     const words = name.normalize('NFC').toLowerCase()
@@ -83,7 +86,8 @@ const sanitizeFilename = (name) => {
         if (bytes > MAX_FILENAME_BYTES) break;
         safe += char;
     }
-    return safe.replace(/_$/, '') || 'audio';
+    const trimmed = safe.replace(/_$/, '') || 'audio';
+    return RESERVED_FILENAME.test(trimmed) ? trimmed + '_' : trimmed;
 };
 
 const notify = (title, message) => {
