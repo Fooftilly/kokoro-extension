@@ -212,4 +212,71 @@ describe('spoken article text is found again on the page', () => {
         const { renderData } = processContent((await parseArticle(document)).content, segmenter);
         expect(JSON.stringify(renderData)).toContain('shot.png');
     });
+
+    test.each([
+        ['paragraphs', '<ul><li id="a"><p>Alpha one.</p><p>Bravo two.</p></li><li id="b">Charlie three.</li></ul>',
+            ['Alpha one.', 'Bravo two.', 'Charlie three.']],
+        ['a heading and a paragraph', '<ol><li id="a"><h3>Alpha one</h3><p>Bravo two.</p></li></ol>',
+            ['Alpha one', 'Bravo two.']],
+        ['paragraphs around a list', '<ol><li id="a"><p>Alpha one.</p><p>Bravo two.</p>' +
+            '<ul><li id="b">Charlie three.</li></ul><p>Delta four.</p></li></ol>',
+        ['Alpha one.', 'Bravo two.', 'Charlie three.', 'Delta four.']],
+        ['a wrapper', '<ul><li id="a"><div><p>Alpha one.</p><p>Bravo two.</p></div></li></ul>',
+            ['Alpha one.', 'Bravo two.']],
+        ['one paragraph', '<ul><li id="a"><p>Alpha one. Bravo two.</p></li></ul>', ['Alpha one. Bravo two.']],
+    ])('reads and finds each part of a list item with %s (#343)', async (_name, html, expected) => {
+        mount(html);
+        const { content, sentences } = await readSentences();
+        const items = content.filter(b => b.type === 'list-item');
+        expect(items.map(b => b.content)).toEqual(expected);
+        expect(new Set(items.map(b => b.listType)).has(html.slice(1, 3))).toBe(true);
+        const spoken = sentences.filter(s => expected.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
+    });
+
+    describe('numeric links (#347)', () => {
+        const long = 'This part has enough words, commas, and clauses to be kept as readable text. ';
+
+        test('sections, figures and equations that a number links to stay', async () => {
+            mount(`<section id="S1"><h2>1 Introduction</h2><p id="target">We describe this in Section
+                <a href="#S2" class="ltx_ref">2</a>, Figure <a href="#F1">1</a>, equation (<a href="#E1">3</a>)
+                and Section <a href="#H4">4</a>.<sup><a href="#fn1">1</a></sup></p></section>
+                <section id="S2"><h2>2 Method</h2><p>${long.repeat(2)}</p>
+                <div id="F1"><h6>Figure 1</h6><p>A drawing of the pump.</p></div>
+                <div id="E1"><math><mi>x</mi></math> is the answer.</div></section>
+                <h2 id="H4">4 Results</h2><p>${long.repeat(2)}</p>
+                <ol><li id="fn1">See the regional survey.</li></ol>`);
+            const { content, sentences } = await readSentences();
+            const texts = content.map(b => b.content);
+            expect(texts).toEqual(expect.arrayContaining(['1 Introduction', '2 Method', '4 Results',
+                'We describe this in Section 2, Figure 1, equation (3) and Section 4.']));
+            expect(texts.join(' ')).toContain('A drawing of the pump.');
+            expect(texts.join(' ')).not.toContain('regional survey');
+            expect([...globalThis.kokoroFootnoteIds]).toEqual(['fn1']);
+            expect(highlight(sentences.find(s => s.text.startsWith('We describe')))?.id).toBe('target');
+        });
+
+        test.each([
+            ['li', '<ol><li id="fn1">A short note.</li></ol>'],
+            ['li with a formula', '<ol><li id="fn1">A <math><mi>short</mi></math> note.</li></ol>'],
+            ['p', '<p id="fn1">A short note.</p>'],
+            ['div', '<div id="fn1"><p>A short</p><p>note.</p></div>'],
+        ])('a note in a %s leaves the text', async (_tag, note) => {
+            mount(`<p id="target">It is short.<sup><a href="http://localhost/#fn1">1</a></sup></p>${note}`);
+            const { content } = await readSentences();
+            expect(content.map(b => b.content)).toContain('It is short.');
+            expect(content.map(b => b.content).join(' ')).not.toContain('note.');
+            expect(content.find(b => b.content === 'It is short.').html).toMatch(/data-content="A short ?note\."/);
+        });
+
+        test('text before the link and links to other pages are left alone', async () => {
+            mount(`<p id="p5">Rule five is about noise.</p><p id="target">Rule <a href="#p5">5</a> and page
+                <a href="https://example.com/other#p6">6</a>, or <a href="?page=2#p6">6</a> apply.</p><p id="p6">Rule six is about light.</p>`);
+            const { content, sentences } = await readSentences();
+            const texts = content.map(b => b.content);
+            expect(texts).toEqual(expect.arrayContaining(
+                ['Rule five is about noise.', 'Rule 5 and page 6, or 6 apply.', 'Rule six is about light.']));
+            expect(highlight(sentences.find(s => s.text.startsWith('Rule 5')))?.id).toBe('target');
+        });
+    });
 });

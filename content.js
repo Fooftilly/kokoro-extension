@@ -2,25 +2,48 @@
 var LIST_REST_ATTR = 'data-kokoro-list-rest';
 
 /**
- * Wrap what follows a nested list in its item, so it is read after that list.
- * Uses ranges, because the list and the text can be in different wrappers.
+ * Wrap each further paragraph of a list item, and what follows a nested list in
+ * it, so that they are read on their own and in order.
+ * Uses ranges, because the parts can be in different wrappers.
  */
-function separateTextAfterNestedLists(articleDoc) {
+function separateListItemParts(articleDoc) {
     articleDoc.querySelectorAll('li').forEach(item => {
-        const lists = [...item.querySelectorAll('ul, ol')].filter(list =>
-            list.querySelector('li') && list.parentElement.closest('li') === item);
-        lists.forEach((list, i) => {
+        const parts = [...item.querySelectorAll('ul, ol, p')].filter(part =>
+            (part.tagName === 'P' ? part.textContent.trim() : part.querySelector('li')) &&
+            part.parentElement.closest('li') === item && !part.closest('table, figure'));
+        parts.forEach((part, i) => {
             const range = articleDoc.createRange();
-            range.setStartAfter(list);
-            if (lists[i + 1]) range.setEndBefore(lists[i + 1]);
+            if (part.tagName === 'P') {
+                range.setStart(item, 0);
+                range.setEndBefore(part);
+                if (!range.toString().trim()) return; // the first text of the item
+                range.setStartBefore(part);
+            } else {
+                range.setStartAfter(part);
+            }
+            if (parts[i + 1]) range.setEndBefore(parts[i + 1]);
             else range.setEndAfter(item.lastChild);
             if (!range.toString().trim()) return;
             const rest = articleDoc.createElement('div');
             rest.setAttribute(LIST_REST_ATTR, '');
             rest.append(range.extractContents());
-            list.after(rest);
+            range.insertNode(rest);
         });
     });
+}
+
+/**
+ * Whether the target of a numeric link is a note, which can leave the text. A
+ * number can also link to a section, a figure or an equation (#347).
+ */
+function isFootnote(note, link) {
+    // The title of a reference in a list can have a formula.
+    const other = 'h1, h2, h3, h4, h5, h6, section, article, figure, table' + (note.tagName === 'LI' ? '' : ', math');
+    return Boolean(link.compareDocumentPosition(note) & 4) && // the note follows the link
+        !note.contains(link) && !note.closest('h1, h2, h3, h4, h5, h6, figure, table, math') &&
+        !note.matches(other) && !note.querySelector(other) &&
+        (/^(?:LI|P|ASIDE)$/.test(note.tagName) ||
+            (note.textContent.length <= 1000 && !note.querySelector('img')));
 }
 
 /** Block for a list item without its nested items, which are blocks of their own. */
@@ -66,14 +89,12 @@ function parseArticle(doc, win = window) {
                     const footnoteCache = new Map();
                     const footnoteIds = new Set();
                     const allLinks = articleDoc.querySelectorAll('a');
+                    const { footnoteTargetId } = globalThis.KokoroPageSpokenHighlight;
                     allLinks.forEach(link => {
                         const text = link.textContent.trim();
-                        if (!/^\[?\(?\d+\)?\]?$/.test(text)) return;
-                        const href = link.getAttribute('href');
-                        if (!href) return;
-                        const hashIndex = href.indexOf('#');
-                        if (hashIndex === -1 || hashIndex === href.length - 1) return;
-                        const id = href.substring(hashIndex + 1);
+                        const id = footnoteTargetId(link, win.location.href);
+                        // The links of a removed note are still in this list.
+                        if (!id || !link.isConnected) return;
                         let noteText = null;
                         if (footnoteCache.has(id)) {
                             noteText = footnoteCache.get(id);
@@ -91,6 +112,7 @@ function parseArticle(doc, win = window) {
                                 }
                                 noteText = contentEl.textContent.trim();
                                 noteText = noteText.replace(/[↩↑^]/g, '').replace(/^\d+\.?\s*/, '').trim();
+                                if (!noteText || !isFootnote(contentEl, link)) return;
                                 footnoteCache.set(id, noteText);
                                 contentEl.remove();
                             }
@@ -118,7 +140,7 @@ function parseArticle(doc, win = window) {
                 const captionSelector = 'figcaption, .caption, .wp-caption-text, .image-caption, .figure-caption, .figcaption-text, .credit, .legacy-caption';
                 const promoSelector = '.newsletter, .promo, .subscribe, .subscription, .cta, .advertisement';
                 const promoRegex = /(?:subscribe|sign up|join).{0,60}(?:newsletter|mailing list|community|updates?)|(?:support|donate).{0,60}(?:us|our work|patreon)|(?:follow|connect with).{0,60}(?:us|on social)/i;
-                separateTextAfterNestedLists(articleDoc);
+                separateListItemParts(articleDoc);
                 const nodes = articleDoc.body.querySelectorAll(`p, h1, h2, h3, h4, h5, h6, li, [${LIST_REST_ATTR}], img, table, figure, pre, ${captionSelector}, ${promoSelector}`);
 
                 function getSanitizedHtml(node) {
@@ -263,7 +285,7 @@ function parseArticle(doc, win = window) {
                     }
                 });
 
-                const cleanText = blocks.filter(b => b.type === 'text').map(b => b.content).join('\n\n');
+                const cleanText = blocks.filter(b => /^(?:text|list-item|h[1-6])$/.test(b.type)).map(b => b.content).join('\n\n');
                 resolve({ text: cleanText, content: blocks });
             } else {
                 resolve({ text: null });

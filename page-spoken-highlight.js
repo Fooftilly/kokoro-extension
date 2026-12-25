@@ -57,12 +57,22 @@
 
     const FOOTNOTE_LABEL = /^\[?\(?\d+\)?\]?$/;
 
-    /** Fragment id of a numeric in-text footnote link such as "1" or "[1]". */
-    function footnoteTargetId(link) {
+    /** A link can leave out the query of the page, but not have another one. */
+    function isSamePage(target, page) {
+        const pathOf = ({ host, pathname }) => host + pathname.replace(/\/$/, '');
+        return pathOf(target) === pathOf(page) && (!target.search || target.search === page.search);
+    }
+
+    /** Fragment id of a numeric footnote link such as "1" or "[1]" to the same page. */
+    function footnoteTargetId(link, pageUrl = link.ownerDocument.location?.href) {
         if (!FOOTNOTE_LABEL.test(link.textContent.trim())) return '';
         const href = link.getAttribute('href') || '';
         const hashIndex = href.indexOf('#');
-        return hashIndex === -1 ? '' : href.slice(hashIndex + 1);
+        if (hashIndex === -1) return '';
+        try {
+            if (hashIndex > 0 && !isSamePage(new URL(href, pageUrl), new URL(pageUrl))) return '';
+        } catch { return ''; }
+        return href.slice(hashIndex + 1);
     }
 
     /** Stands for a <br> among the text nodes of a block. */
