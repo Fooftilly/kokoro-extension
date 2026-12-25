@@ -1227,20 +1227,26 @@ def accept_local_benchmark_ui(driver, origin, provider):
 
 
 
+def _open_firefox_player(driver, origin, reading):
+    """Open the player in this tab with a text, kept as background.js does it."""
+    driver.get(origin + "/overlay.html")
+    kept = driver.execute_async_script("""
+        const [reading, done] = arguments;
+        browser.tabs.getCurrent().then(({ id }) => browser.storage.session.set(
+            { [`playerReading:${id}:test`]: reading })).then(
+            () => done({success: true}),
+            e => done({success: false, error: String(e)}));
+    """, reading)
+    if not kept.get("success"):
+        raise RuntimeError("Cannot open the Firefox player: " + str(kept))
+    driver.get(origin + "/overlay.html?reading=test")
+
+
 def run_offline_overlay_controls_acceptance(driver, origin, backend):
     """#57: real overlay controls for ONNX (Retry) and MediaPipe (nav/play-pause)."""
     include_retry = backend == "onnx"
     seed = overlay_seed_for_backend(backend, include_unsupported=include_retry)
-    saved = driver.execute_async_script("""
-        const [seed, done] = arguments;
-        browser.storage.local.set(seed).then(
-            () => done({success: true}),
-            e => done({success: false, error: String(e)}));
-    """, seed)
-    if not saved.get("success"):
-        raise RuntimeError(
-            "Cannot seed Firefox " + backend + " overlay: " + str(saved))
-    driver.get(origin + "/overlay.html")
+    _open_firefox_player(driver, origin, seed)
 
     def overlay_ready(index):
         return driver.execute_script("""
@@ -4273,7 +4279,7 @@ def _seed_firefox_long_form_overlay(driver, origin, storage):
     if not seeded.get("success"):
         raise RuntimeError(
             "Cannot seed Firefox long-form overlay: " + str(seeded))
-    driver.get(origin + "/overlay.html")
+    _open_firefox_player(driver, origin, storage)
     _wait_firefox_long_form_overlay_ready(
         driver, 0, timeout_s=240)
 
@@ -5303,7 +5309,7 @@ def main():
                             manager.setSentences([
                                 {text:'Hello world.'},
                                 {text:'zzzzqwertyword.'},
-                                {text:'Hello 😀.'},
+                                {text:'Hello 大阪.'},
                             ]);
                             const url=await manager.getAudio(0);
                             if(!url.startsWith('blob:'))throw Error('ONNX did not create a local WAV Blob');
@@ -5321,7 +5327,7 @@ def main():
                                 bytes.length!==44+audioBytes)
                                 throw Error('Invalid generated ONNX WAV header/data');
                             // The player spells an unknown word (#213). Without that option
-                            // it is rejected, and a symbol is rejected in the player too.
+                            // it is rejected, and another script is rejected in the player too.
                             if(!(await manager.getAudio(1)).startsWith('blob:'))
                                 throw Error('ONNX unknown word was not spelled');
                             const failure=async run=>{

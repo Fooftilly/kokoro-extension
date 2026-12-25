@@ -85,7 +85,7 @@ describe('regular forms of dictionary words (#213)', () => {
         expect(phonemizeEnglish('rea-dy', dictionary)).toBe(phonemizeEnglish('ready', dictionary));
         // The parts come first when the dictionary has them all.
         const own = new Map([...dictionary, ['re', 'R IY1'], ['sign', 'S AY1 N'], ['resign', 'R IH0 Z AY1 N']]);
-        expect(phonemizeEnglish('re-sign', own)).toBe('ɹˈi sˈaɪn');
+        expect(phonemizeEnglish('re-sign', own)).toBe('ɹi sˈaɪn');
     });
 
     test('the entry of the dictionary wins over a rule', () => {

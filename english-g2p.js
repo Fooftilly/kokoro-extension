@@ -21,9 +21,40 @@ const INITIALISM = /[A-Z](?:\s+[A-Z])*\s+[A-Z]s?(?!'?[A-Za-z]|-)/y;
 const CLOSING = '.,!?;:)”—…';
 const OPENING = '(“';
 /** Marks that Kokoro does not know, but that sound like one that it knows. */
-const SAME_MARKS = Object.freeze({ '[': '(', ']': ')', '–': '—', '•': ',', '·': ',' });
+const SAME_MARKS = Object.freeze({
+    '[': '(', ']': ')', '{': '(', '}': ')', '«': '“', '»': '”', '–': '—',
+    '•': ',', '·': ',', '◦': ',', '▪': ',', '■': ',', '●': ',', '|': ',', '→': ',', '>': ',',
+});
+const FRACTION_WORDS = Object.freeze({
+    '½': 'a half', '⅓': 'a third', '⅔': 'two thirds', '¼': 'a quarter', '¾': 'three quarters',
+    '⅕': 'a fifth', '⅖': 'two fifths', '⅗': 'three fifths', '⅘': 'four fifths', '⅙': 'a sixth', '⅚': 'five sixths',
+    '⅐': 'a seventh', '⅛': 'an eighth', '⅜': 'three eighths', '⅝': 'five eighths', '⅞': 'seven eighths',
+    '⅑': 'a ninth', '⅒': 'a tenth',
+});
 const SYMBOL_WORDS = Object.freeze({
     '&': 'and', '+': 'plus', '=': 'equals', '%': 'percent', '/': 'slash', '−': 'minus',
+    '@': 'at', '°': 'degrees', '§': 'section', '$': 'dollars', '€': 'euros', '£': 'pounds',
+    '±': 'plus or minus', '×': 'times', '÷': 'divided by', '√': 'square root of', '∞': 'infinity',
+    '≈': 'about', '≠': 'not equal to', '≤': 'at most', '≥': 'at least',
+    '¢': 'cents', '¥': 'yen', '₹': 'rupees', '₽': 'rubles', ...FRACTION_WORDS, '½': 'half',
+});
+const AMOUNT = /^\s?[-−]?\p{Sc}?[\d½⅓⅔¼¾⅛]/u;
+// After any other word or remark in brackets ("is²", "(WHO)²"), or after a year,
+// it is the number of a footnote.
+const POWER_BASE = /(?:^|[^a-z'])(?:[a-z]|[cdkm]m|ft|mi)$|(?<!(?:^|\D)(?:1\d|20)\d\d\s?)(?<=\d\s?)$|\((?:\d+|[a-z])\)$|(?:meters|feet)$/i;
+/** Words for a symbol only after the first pattern and before the second one. */
+const SYMBOL_WORDS_IN_PLACE = Object.freeze({
+    // Elsewhere they are part of a menu path ("File > Open") or of code.
+    '<': [/$/, AMOUNT, 'less than'],
+    '>': [/$/, AMOUNT, 'greater than'],
+    '~': [/$/, AMOUNT, 'about'],
+    '*': [/\d\s?$/, /^\s?\d/, 'times'],
+    '^': [/[a-z\d)]$/i, /^[-−]?\d/, 'to the power of'],
+    '#': [/(?:^|[^a-z])[a-g]$/i, /^(?![a-z\d])/i, 'sharp'],
+    '²': [POWER_BASE, /^/, 'squared'],
+    '³': [POWER_BASE, /^/, 'cubed'],
+    ...Object.fromEntries(Object.entries(FRACTION_WORDS).map(([sign, words]) =>
+        [sign, [/\d\s?$/, /^/, 'and ' + words]])),
 });
 
 // Letter names, kept apart from the dictionary: there "a" is the article and
@@ -35,6 +66,13 @@ const LETTER_NAMES = Object.freeze({
     S: 'EH1 S', T: 'T IY1', U: 'Y UW1', V: 'V IY1',
     W: 'D AH1 B AH0 L Y UW0', X: 'EH1 K S', Y: 'W AY1', Z: 'Z IY1',
 });
+
+/** Abbreviations that the dictionary has only as another word ("un", "id") or with a wrong letter ("gdp"). */
+const SPELLED = new Set(['AI', 'ALS', 'CT', 'ER', 'EV', 'GDP', 'GPS', 'ID', 'NGO', 'SOS', 'UN']);
+/** The same, but among other words in capitals ("TELL US NOW") they are that word. */
+const SPELLED_UNLESS_CAPITALS = new Set(['IT', 'LA', 'LED', 'UPS', 'US', 'WHO']);
+// "re" alone is the note in "do re mi".
+const PREFIX_RE = 'R IY0';
 
 export function parseEnglishLexicon(data) {
     if (typeof data !== 'string' || !data) throw new TypeError('Pronunciation data required');
@@ -104,7 +142,7 @@ function matchInitialism(input, offset) {
 
 /** Whether the character at the offset has a boundary before it. */
 function startsToken(scan) {
-    return /[\s("“'—]/.test(scan.input[scan.offset - 1] || ' ');
+    return /[\s("“'—^]/.test(scan.input[scan.offset - 1] || ' ');
 }
 
 function readInitialism(scan) {
@@ -152,15 +190,53 @@ function readElidedWord(scan, dictionary) {
     return true;
 }
 
-/** Pronunciations of the parts of "ready-made" or "X-ray", or null if one is unknown. */
-function hyphenParts(word, dictionary) {
-    const parts = word.split('-').map((part, index) => {
-        const name = index === 0 && part.length === 1 && LETTER_NAMES[part.toUpperCase()];
+/** Read as words, also in a text that is not in capitals. */
+const WORD_ACRONYMS = new Set(['AIDS', 'ICE', 'NASA', 'NASDAQ', 'NATO', 'OPEC', 'UNESCO', 'UNICEF']);
+
+const letterTokens = (letters) => [...letters.toUpperCase()].map((letter) => (
+    { type: 'word', text: letter, phones: LETTER_NAMES[letter] }));
+
+/** Whether a word is an ordinary one in capitals, and not one that is read as letters ("EU", "WTO"). */
+function isShouted(word, dictionary) {
+    if (!/^[A-Z]{2,}$/.test(word) || SPELLED.has(word) || SPELLED_UNLESS_CAPITALS.has(word) ||
+        WORD_ACRONYMS.has(word)) return false;
+    const names = [...word].map((letter) => LETTER_NAMES[letter]).join(' ');
+    const phones = dictionary.get(word.toLowerCase());
+    return phones !== undefined && phones.replace(/\d/g, '') !== names.replace(/\d/g, '');
+}
+
+/** Whether the word from `start` to `end` is part of a text in capitals ("TELL US NOW"). */
+function isInCapitals({ input }, start, end, dictionary) {
+    const word = input.slice(start, end);
+    if (/[a-z]/.test(word)) return false;
+    const before = /([a-z]+)\s+$/i.exec(input.slice(Math.max(0, start - 40), start))?.[1];
+    const after = /^\s+([a-z]+)/i.exec(input.slice(end, end + 40))?.[1];
+    const parts = word.split('-');
+    // The pronoun follows a verb ("TELL US"), so what follows "US" says nothing ("US SWAT teams").
+    const near = parts.includes('US') ? [before, ...parts.slice(0, parts.indexOf('US'))] : [before, after, ...parts];
+    const words = /[a-z]/.test(input) ? near : input.split(/[^A-Z]+/);
+    return words.some((other) => other && isShouted(other, dictionary));
+}
+
+/** The letters of "US" or "UN" as tokens, or null for any other word. */
+function abbreviationTokens(word, inCapitals) {
+    return SPELLED.has(word) || (SPELLED_UNLESS_CAPITALS.has(word) && !inCapitals)
+        ? letterTokens(word) : null;
+}
+
+/** Pronunciations of the parts of "ready-made", "US-led" or "X-ray", or null if one is unknown. */
+function hyphenParts(word, inCapitals, dictionary) {
+    const parts = word.split('-').flatMap((part, index, { length }) => {
+        // "X-ray" and "grade-A", but not "one-a-day".
+        const isLetter = part.length === 1 && (index === 0 || (/[A-Z]/.test(part) &&
+            (index === length - 1 || /[a-z]/.test(word))));
         const key = part.toLowerCase();
-        return { type: 'word', text: part,
-            phones: name || dictionary.get(key) || pronounceWordForm(key, dictionary) };
+        return abbreviationTokens(part, inCapitals) || { type: 'word', text: part,
+            phones: (isLetter && LETTER_NAMES[part.toUpperCase()]) ||
+                (index === 0 && key === 're' && PREFIX_RE) ||
+                dictionary.get(key) || pronounceWordForm(key, dictionary) };
     });
-    return parts.length > 1 && parts.every(({ phones }) => phones) ? parts : null;
+    return word.includes('-') && parts.every(({ phones }) => phones) ? parts : null;
 }
 
 /** Adds the words, or nothing if one of them is not in the dictionary. */
@@ -194,33 +270,46 @@ function readNumberOrCode(scan, dictionary) {
     return true;
 }
 
-/** The A of "Q&A", "Q&As" and "A&E" is the letter, not the article. */
-function letterBesideAnd(word, { input, offset }) {
+/** The A of "Q&A", "Q&As", "A&E" and "Vitamin A" is the letter, not the article. */
+function letterA(word, { input, offset }) {
     if (!/^As?$/.test(word)) return null;
-    if (input[offset - word.length - 1] !== '&' && input[offset] !== '&') return null;
-    return word === 'A' ? LETTER_NAMES.A : withSuffixS(LETTER_NAMES.A);
+    const start = offset - word.length;
+    const besideAnd = input[start - 1] === '&' || input[offset] === '&';
+    if (word === 'As') return besideAnd ? withSuffixS(LETTER_NAMES.A) : null;
+    // The article has a small letter inside a sentence. In a title ("A Man and
+    // A Plan") the next word has a capital too.
+    const inSentence = /[a-z\d],?\s+$/i.test(input.slice(Math.max(0, start - 4), start)) &&
+        /^(?:\s+[a-z]|\s*(?:[.,!?;:)"”]|$))/.test(input.slice(offset, offset + 4));
+    return besideAnd || inSentence ? LETTER_NAMES.A : null;
 }
 
 function readWord(scan, dictionary) {
     WORD.lastIndex = scan.offset;
     const word = WORD.exec(scan.input)?.[0];
     if (!word) return false;
+    const start = scan.offset;
     scan.offset += word.length;
+    const inCapitals = isInCapitals(scan, start, scan.offset, dictionary);
+    const letters = abbreviationTokens(word, inCapitals);
+    if (letters) {
+        scan.tokens.push(...letters);
+        return true;
+    }
     const key = word.toLowerCase();
-    let phones = letterBesideAnd(word, scan) || dictionary.get(key);
+    let phones = letterA(word, scan) || dictionary.get(key);
     // A plural possessive ("students'"), unless the mark closes a quotation.
     if (scan.input[scan.offset] === "'" && dictionary.has(key + "'") &&
         !(scan.singleOpen && phones)) {
         phones = dictionary.get(key + "'");
         scan.offset++;
     }
-    const parts = phones ? null : hyphenParts(word, dictionary);
+    const parts = phones ? null : hyphenParts(word, inCapitals, dictionary);
     if (parts) scan.tokens.push(...parts);
     else {
         // "com-piler" is a word that was split at the end of a line.
         const whole = key.replaceAll('-', '');
         phones ||= dictionary.get(whole) || pronounceWordForm(whole, dictionary);
-        scan.tokens.push({ type: 'word', text: word, phones });
+        scan.tokens.push({ type: 'word', text: word, phones, inCapitals });
     }
     return true;
 }
@@ -240,9 +329,30 @@ function readSingleQuote(scan, opens) {
     }
 }
 
+/** "≥" as "at least", and "²" as "squared" after "5 m", but not after a word. */
+function readSymbolWords(scan, dictionary) {
+    const symbol = scan.input[scan.offset];
+    const [before, after, inPlace] = SYMBOL_WORDS_IN_PLACE[symbol] || [];
+    const words = inPlace && before.test(scan.input.slice(Math.max(0, scan.offset - 12), scan.offset)) &&
+        after.test(scan.input.slice(scan.offset + 1, scan.offset + 4)) ? inPlace : SYMBOL_WORDS[symbol];
+    if (!words || !pushKnownWords(scan, words.split(' '), dictionary)) return false;
+    scan.offset++;
+    return true;
+}
+
+/** Letters and digits of other scripts and amounts of money carry the text; emoji and signs can be left out. */
+function readUnsupported(scan) {
+    const text = String.fromCodePoint(scan.input.codePointAt(scan.offset));
+    scan.tokens.push({ type: 'unsupported', offset: scan.offset, silent: /[^\p{L}\p{N}\p{Sc}]|[⁰¹²³⁴-⁹]/u.test(text) });
+    scan.offset += text.length;
+}
+
 function readMark(scan, dictionary) {
+    if (readSymbolWords(scan, dictionary)) return;
     const source = scan.input[scan.offset];
-    const isDash = source === '-' && startsToken(scan) && /^-\s/.test(scan.input.slice(scan.offset));
+    const hyphens = /^-*/.exec(scan.input.slice(scan.offset))[0].length;
+    const isDash = hyphens > 1 || (hyphens === 1 && startsToken(scan) &&
+        /\s/.test(scan.input[scan.offset + 1]));
     const character = isDash ? '—' : SAME_MARKS[source] || source;
     const starts = startsToken(scan);
     const opens = starts && /\S/.test(scan.input[scan.offset + 1] || ' ');
@@ -256,11 +366,11 @@ function readMark(scan, dictionary) {
         scan.tokens.push({ type: 'close', text: character });
     } else if (OPENING.includes(character)) {
         scan.tokens.push({ type: 'open', text: character });
-    } else if (!SYMBOL_WORDS[character] ||
-        !pushKnownWords(scan, [SYMBOL_WORDS[character]], dictionary)) {
-        scan.tokens.push({ type: 'unsupported', offset: scan.offset });
+    } else {
+        readUnsupported(scan);
+        return;
     }
-    scan.offset++;
+    scan.offset += hyphens || 1;
 }
 
 // Letters that Unicode does not take apart into a base letter and a mark.
@@ -279,6 +389,17 @@ function withoutAccents(text) {
         .normalize('NFC');
 }
 
+/** Another way to write the same: "ﬁrst", "H₂O", "well‑known", "hy\u00ADphen", "10⁻³" and "< .05". */
+function plainCharacters(text) {
+    return text.replace(/[\p{Cf}\uFE0E\uFE0F]/gu, '')
+        .replace(/[\u2010\u2011]/g, '-')
+        // "²" and "³" have words of their own. A year has a footnote, and "¹" is always one.
+        .replace(/(?<=\d|(?<![\p{L}'’])[a-z])(?<!(?:^|\D)(?:1\d|20)\d\d)\s?(?![²³¹](?![⁰¹²³⁴-⁹]))(⁻?[⁰¹²³⁴-⁹]+)(?![⁺⁻])/giu,
+            (_match, power) => '^' + power.normalize('NFKD'))
+        .replace(/(?<=[<>~=≈≤≥]\s?)\.(?=\d)/g, '0.')
+        .replace(/(?![a-z])\p{L}|[₀-₉]/giu, (character) => character.normalize('NFKD'));
+}
+
 /**
  * Split English text into pronounced words and punctuation. Words that are neither in
  * the dictionary nor a regular form of its words have no `phones`; unsupported characters are reported as such,
@@ -286,7 +407,7 @@ function withoutAccents(text) {
  */
 function tokenizeEnglish(text, dictionary) {
     const scan = {
-        input: withoutAccents(text).replace(/[‘’]/g, "'"),
+        input: withoutAccents(plainCharacters(text)).replace(/[‘’]/g, "'"),
         offset: 0, tokens: [], singleOpen: false, doubleOpen: false,
     };
     while (scan.offset < scan.input.length) {
@@ -317,15 +438,14 @@ export function listUnsupportedEnglishWords(text, dictionary) {
  * An unknown word as the names of its letters, which nobody can take for a guessed
  * pronunciation. The known parts of "Zzgadget-like" are read as words.
  */
-function spellWord({ text }, dictionary) {
+function spellWord({ text, inCapitals }, dictionary) {
     const [, name, possessive] = /^(.*?)('s)?$/i.exec(text);
-    const tokens = name.split(/['-]/).flatMap((part) => {
+    const tokens = name.split(/['-]/).flatMap((part, index) => {
         const key = part.toLowerCase();
-        const phones = part.length > 1 &&
-            (dictionary.get(key) || pronounceWordForm(key, dictionary));
-        return phones ? [{ type: 'word', text: part, phones }]
-            : [...part.toUpperCase()].map((letter) => (
-                { type: 'word', text: letter, phones: LETTER_NAMES[letter] }));
+        const phones = (index === 0 && /^re-/i.test(name) && PREFIX_RE) || (part.length > 1 &&
+            (dictionary.get(key) || pronounceWordForm(key, dictionary)));
+        return abbreviationTokens(part, inCapitals) ||
+            (phones ? { type: 'word', text: part, phones } : letterTokens(part));
     });
     if (possessive) tokens.push({ type: 'word', text, phones: withSuffixS(tokens.pop().phones) });
     return tokens;
@@ -349,8 +469,10 @@ function renderEnglishPhonemes(text, dictionary, spellUnknownWords) {
     let output = '';
     let attachNext = true;
     let tokens = tokenizeEnglish(text, dictionary);
-    if (spellUnknownWords && !isOtherLanguage(tokens)) {
-        tokens = tokens.flatMap((token) => (
+    // Only symbols: nothing would be left to read.
+    const hasWords = tokens.some(({ type }) => type === 'word');
+    if (spellUnknownWords && hasWords && !isOtherLanguage(tokens)) {
+        tokens = tokens.filter(({ silent }) => !silent).flatMap((token) => (
             token.type === 'word' && !token.phones ? spellWord(token, dictionary) : token));
     }
     for (const token of tokens) {
@@ -368,6 +490,7 @@ function renderEnglishPhonemes(text, dictionary, spellUnknownWords) {
     return output;
 }
 
+/** spellUnknownWords: read on; spell unknown words and leave out symbols without words. */
 export function phonemizeEnglish(text, dictionary, { spellUnknownWords = false } = {}) {
     const phonemes = renderEnglishPhonemes(text, dictionary, spellUnknownWords);
     tokenizePhonemes(phonemes); // fail rather than discard unsupported symbols

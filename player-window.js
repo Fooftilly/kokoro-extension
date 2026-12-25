@@ -39,6 +39,21 @@ export function movedSession() {
     return () => browser.runtime.sendMessage({ action: 'TAKE_RETURNED_SESSION', id });
 }
 
+/** The text that this player was opened for, or null. */
+export async function takeReading(id) {
+    try {
+        return await browser.runtime.sendMessage({ action: 'TAKE_READING', id });
+    } catch (error) {
+        console.warn('Cannot get the text to read', error);
+        return null;
+    }
+}
+
+/** The id of that text. Set by content.js. */
+export function firstReadingId() {
+    return parameter('reading');
+}
+
 /**
  * Open a window that goes on with this session. Without `success` it did not take
  * over: then the caller still has it.

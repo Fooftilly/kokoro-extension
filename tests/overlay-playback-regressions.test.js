@@ -20,6 +20,7 @@ const article = (title, ...sentences) => ({
 
 describe('overlay playback with the real audio manager', () => {
     let local;
+    let waiting; // the text that the background script or the reader has for the player
     let sync;
     let requests;
     let cancelled;
@@ -48,6 +49,7 @@ describe('overlay playback with the real audio manager', () => {
     beforeEach(() => {
         jest.resetModules();
         local = {};
+        waiting = {};
         sync = {};
         requests = [];
         cancelled = [];
@@ -71,6 +73,7 @@ describe('overlay playback with the real audio manager', () => {
                         starts++;
                         return Promise.resolve();
                     }
+                    if (message.action === 'TAKE_READING') return Promise.resolve({ ...waiting });
                     if (message.action !== 'FETCH_TTS_AUDIO') {
                         cancelled.push(message.requestId);
                         return Promise.resolve();
@@ -124,18 +127,39 @@ describe('overlay playback with the real audio manager', () => {
     afterEach(() => {
         for (const args of listeners) window.removeEventListener(...args);
         window.history.replaceState({}, '', window.location.pathname);
-        delete window.hasReceivedData;
     });
 
     /** As the reader does it, with a place to start at. */
     async function openInReader(data) {
-        window.history.replaceState({}, '', '?waitForData=true');
-        window.hasReceivedData = true;
-        await open(data);
+        window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
+        await open({});
+        await sendChapter({ pendingReaderReloadRevision: 1, ...data });
+    }
+
+    /** The reader sends the chapter; what it does not change is as before. */
+    async function sendChapter(data) {
+        Object.assign(waiting, data);
+        window.dispatchEvent(new MessageEvent('message', {
+            source: window.parent, origin: window.location.origin,
+            data: { type: 'KOKORO_READER_RELOAD', snapshot: {
+                ...waiting, pendingReaderSessionId: 'tab',
+            } },
+        }));
+        await flush();
+    }
+
+    /** The page has another text for the player. */
+    async function reload(data = {}) {
+        Object.assign(waiting, data);
+        window.dispatchEvent(new MessageEvent('message', {
+            data: { action: 'RELOAD_DATA', readingId: 'next' },
+        }));
+        await flush();
     }
 
     async function open(data) {
-        Object.assign(local, data);
+        Object.assign(waiting, data);
+        if (!window.location.search) window.history.replaceState({}, '', '?reading=first');
         const add = window.addEventListener;
         window.addEventListener = function (...args) {
             listeners.push(args);
@@ -279,8 +303,7 @@ describe('overlay playback with the real audio manager', () => {
             await open(article('Story', 'Sentence one is here.'));
             expect(button('sleepTimer').querySelector('[value="chapter"]')).toBeNull();
             setSleep('30');
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-            await flush();
+            await reload();
             expect(button('sleepTimer').value).toBe('off');
             expect(button('sleepRemaining').textContent).toBe('');
             expect(audio.paused).toBe(false);
@@ -421,7 +444,7 @@ describe('overlay playback with the real audio manager', () => {
             expect(await command('NAV_NEXT')).toBe(false);
             post.mockClear();
             button('playPause').click();
-            window.history.replaceState({}, '', '?waitForData=true');
+            window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
             expect(await command('CLOSE')).toBe(false);
             expect(post).not.toHaveBeenCalledWith('CLOSE_KOKORO_PLAYER', expect.anything());
             window.history.replaceState({}, '', window.location.pathname);
@@ -463,9 +486,10 @@ describe('overlay playback with the real audio manager', () => {
         });
 
         test('a webpage starts at its beginning, wherever the reader was', async () => {
-            await open({
-                ...chapter, pendingStartIndex: 1, pendingStartSentence: 1, pendingChapterStarts: [2],
+            Object.assign(local, {
+                pendingStartIndex: 1, pendingStartSentence: 1, pendingChapterStarts: [2],
             });
+            await open(chapter);
             expect(highlighted()).toBe('First one here.');
         });
     });
@@ -570,8 +594,7 @@ describe('overlay playback with the real audio manager', () => {
         test('another reading that the page starts meanwhile is not closed', async () => {
             await open(story);
             button('moveToWindow').click();
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-            await flush();
+            await reload();
             answerMove.resolve({ success: true });
             await flush();
             expect(posted()).not.toContain('CLOSE_KOKORO_PLAYER');
@@ -716,8 +739,7 @@ describe('overlay playback with the real audio manager', () => {
                 expect(starts).toBe(1);
                 expect(button('goToPage').hidden).toBe(true);
                 expect(button('moveToWindow').hidden).toBe(false);
-                window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-                await flush();
+                await reload();
                 expect(button('text-display').textContent).toContain('Something else entirely.');
                 expect(status()).toBe('Playing sentence 1/1');
             });
@@ -802,8 +824,7 @@ describe('overlay playback with the real audio manager', () => {
 
             button('skipRuleToggle').click();
             await flush();
-            window.dispatchEvent(new MessageEvent('message', { data: 'RELOAD_DATA' }));
-            await flush();
+            await reload();
             expect(skippedShown()).toHaveLength(3);
         });
 
@@ -857,16 +878,15 @@ describe('overlay playback with the real audio manager', () => {
             .filter(([message]) => message?.type === 'KOKORO_READER_CHAPTER_ENDED');
 
         async function openChapter(revision, text) {
-            Object.assign(local, article('Chapter ' + revision, text), {
+            await sendChapter({
+                ...article('Chapter ' + revision, text),
                 pendingAutoplay: true, pendingContinuousReader: true,
                 pendingReaderReloadRevision: revision,
             });
-            fromReader('RELOAD_DATA');
-            await flush();
         }
 
         beforeEach(async () => {
-            window.history.replaceState({}, '', '?waitForData=true');
+            window.history.replaceState({}, '', '?waitForData=true&readerSessionId=tab');
             jest.spyOn(window, 'postMessage').mockImplementation(() => {});
             await open({});
             await openChapter(1, 'Chapter one text.');
@@ -878,7 +898,6 @@ describe('overlay playback with the real audio manager', () => {
         afterEach(() => {
             window.postMessage.mockRestore();
             window.history.replaceState({}, '', window.location.pathname);
-            delete window.hasReceivedData;
         });
 
         test('the reader hears about a failure during playback, not while paused (#201)', async () => {
@@ -888,9 +907,7 @@ describe('overlay playback with the real audio manager', () => {
             failSynthesis = true;
             await openChapter(2, 'Chapter two text.');
             expect(failures()).toEqual([2]);
-            Object.assign(local, { pendingAutoplay: false, pendingReaderReloadRevision: 3 });
-            fromReader('RELOAD_DATA');
-            await flush();
+            await sendChapter({ pendingAutoplay: false, pendingReaderReloadRevision: 3 });
             expect(failures()).toEqual([2]);
         });
 
@@ -912,13 +929,11 @@ describe('overlay playback with the real audio manager', () => {
         test('a skipped chapter that shares its file with the one before passes on (#203)', async () => {
             sync.skipRules = { references: true };
             const before = requests.length;
-            Object.assign(local, { pendingStartIndex: 1, pendingContent: [
+            await sendChapter({ pendingStartIndex: 1, pendingContent: [
                 { type: 'text', content: 'Chapter one text.' },
                 { type: 'h2', content: 'References' },
                 { type: 'text', content: 'Doe wrote a book.' },
             ], pendingReaderReloadRevision: 2 });
-            fromReader('RELOAD_DATA');
-            await flush();
             expect(requests).toHaveLength(before);
             expect(endedMessages()).toHaveLength(2);
         });
@@ -948,20 +963,18 @@ describe('overlay playback with the real audio manager', () => {
             sync.skipRules = { links: true };
             const links = [1, 2].map(n => (
                 { type: 'text', content: 'https://example.com/' + n }));
-            Object.assign(local, article('Links', 'x'), {
+            await sendChapter({
+                ...article('Links', 'x'),
                 pendingContent: links, pendingReaderReloadRevision: 2,
             });
-            fromReader('RELOAD_DATA');
-            await flush();
             expect(endedMessages().map(([message]) => message.revision)).toEqual([1, 2]);
 
             // Chosen from the chapter list, it stays open.
             await openChapter(3, 'Chapter three text.');
-            Object.assign(local, article('Links', 'x'), {
+            await sendChapter({
+                ...article('Links', 'x'),
                 pendingContent: links, pendingReaderReloadRevision: 4,
             });
-            fromReader('RELOAD_DATA');
-            await flush();
             expect(endedMessages()).toHaveLength(2);
             expect(status()).toBe('Your skip settings leave nothing to read here.');
         });
@@ -972,12 +985,11 @@ describe('overlay playback with the real audio manager', () => {
             const russian = [{ type: 'text', content: 'Привет, мир.' }];
 
             async function openEmpty(revision, content, more = {}) {
-                Object.assign(local, article('Plate', 'x'), {
+                await sendChapter({
+                    ...article('Plate', 'x'),
                     pendingContent: content, pendingAutoplay: true, pendingContinuousReader: true,
                     pendingReaderReloadRevision: revision, ...more,
                 });
-                fromReader('RELOAD_DATA');
-                await flush();
             }
 
             test('several in a row, up to the end of the book', async () => {
@@ -1153,10 +1165,7 @@ describe('overlay playback with the real audio manager', () => {
             button('skipRuleToggle').click();
             await flush();
             expect(chosen()).toEqual([1.5, '1.5', 0.4, '0.4']);
-            window.dispatchEvent(new MessageEvent('message', {
-                data: 'RELOAD_DATA', source: window.parent, origin: window.location.origin,
-            }));
-            await flush();
+            await reload();
             expect(chosen()).toEqual([1, '1.0', 1, '1']);
         });
     });
@@ -1167,7 +1176,7 @@ describe('overlay playback with the real audio manager', () => {
             failSynthesis = true;
             await open(article('Tab A', 'Tab A article text here.'));
             expect(status()).toMatch(/^Error playing audio/);
-            Object.assign(local, article('Tab B', 'Tab B private text here.'),
+            Object.assign(waiting, article('Tab B', 'Tab B private text here.'),
                 { pendingStartIndex: 4, pendingAutoplay: false });
             failSynthesis = false;
             button('retry').click();

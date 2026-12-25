@@ -73,7 +73,7 @@ describe('overlay controls acceptance', () => {
         const snap = JSON.parse(child.stdout.trim());
         expect(snap.allowed).toEqual(['onnx', 'mediapipe']);
         expect(snap.onnxSeed.pendingTtsBackend).toBe('onnx');
-        expect(snap.onnxSeed.pendingContent[2].content).toBe('Hello 😀.');
+        expect(snap.onnxSeed.pendingContent[2].content).toBe('Hello 大阪.');
         expect(snap.mpSeed.pendingTtsBackend).toBe('mediapipe');
         expect(snap.mpSeed.pendingContent[2].content).toBe('Hello again.');
         expect(snap.playingStatus).toBe('Playing sentence 1/3');
@@ -111,14 +111,12 @@ describe('overlay controls acceptance', () => {
         expect(chromium).toContain("addEventListener('playing'");
         expect(chromium).toContain("page.context().newPage()");
         expect(chromium).toContain("waitForSelector('#audio', { state: 'attached'");
-        // Seed must use the existing extension page, not the blank overlay tab.
+        // Storage is unavailable on a blank tab: open the player first, then seed it.
+        const openIdx = chromium.indexOf('await overlayPage.goto(\'chrome-extension://');
         const seedIdx = chromium.indexOf(
-            'await page.evaluate(async storage => {\n' +
-            '        await chrome.storage.local.set(storage);\n' +
-            '    }, seed);');
-        const newPageIdx = chromium.indexOf('page.context().newPage()');
-        expect(seedIdx).toBeGreaterThan(0);
-        expect(newPageIdx).toBeGreaterThan(seedIdx);
+            'await overlayPage.goto(await overlayPage.evaluate(keepReading, seed));');
+        expect(openIdx).toBeGreaterThan(chromium.indexOf('page.context().newPage()'));
+        expect(seedIdx).toBeGreaterThan(openIdx);
         expect(firefox).toContain('firefox_overlay_controls_acceptance');
         expect(firefox).toContain('assert_overlay_playback_confirmed');
         expect(firefox).toContain('__kokoroPlayProof');

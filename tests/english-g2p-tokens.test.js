@@ -118,11 +118,45 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['He left – 5 - 3 [4] • 5', 'hˈi lˈɛft— fˈaɪv— θɹˈi (fˈɔɹ), fˈaɪv'],
         ])('%s', (text, expected) => { expect(say(text)).toBe(expected); });
 
+        test.each([
+            ['5 × 4 ≥ 3', 'five times four at least three'],
+            ['x < 5, x > -5, files > x', 'x less than five, x greater than minus five, files, x'],
+            ['x², 5 m³, (5)², feet²', 'x squared, five m cubed, (five) squared, feet squared'],
+            ['3½ files, ½ x, 5 ¾', 'three and a half files, half x, five and three quarters'],
+            ['~5 files @ C#', 'about five files at c sharp'],
+            ['files | {x} → «x»', 'files, (x), “x”'],
+            ['±5°', 'plus or minus five degrees'],
+            ['5 * 3, 5⁴, 5⁻³ and x^3', 'five times three, five to the power of four, ' +
+                'five to the power of minus three and x to the power of three'],
+            ['x <$5, x ~ $5, x < .5', 'x less than five dollars, x about five dollars, x less than zero point five'],
+            ['x > ½, ⅓ files, 5⅔ files', 'x greater than half, a third files, five and two thirds files'],
+            ['5¢, 5 ¥, <₹5', 'five cents, five yen, less than rupees five'],
+            ['x⁴ + 5 ³', 'x to the power of four plus five cubed'],
+        ])('reads the symbols of "%s" like "%s"', (text, words) => {
+            const symbols = parseEnglishLexicon([
+                'five F AY1 V', 'four F AO1 R', 'three TH R IY1', 'times T AY1 M Z', 'at AE1 T',
+                'least L IY1 S T', 'x EH1 K S', 'files F AY1 L Z', 'less L EH1 S', 'than DH AE1 N',
+                'greater G R EY1 T ER0', 'minus M AY1 N AH0 S', 'squared S K W EH1 R D', 'm EH1 M',
+                'cubed K Y UW1 B D', 'and AH0 N D', 'a AH0', 'half HH AE1 F', 'quarters K W AO1 R T ER0 Z',
+                'about AH0 B AW1 T', 'c S IY1', 'sharp SH AA1 R P', 'plus P L AH1 S', 'or AO1 R',
+                'degrees D IH0 G R IY1 Z', 'feet F IY1 T',
+                'to T UW1', 'the DH AH0', 'power P AW1 ER0', 'of AH1 V', 'dollars D AA1 L ER0 Z', 'zero Z IY1 R OW0',
+                'point P OY1 N T', 'third TH ER1 D', 'two T UW1', 'thirds TH ER1 D Z', 'cents S EH1 N T S',
+                'yen Y EH1 N', 'rupees R UW0 P IY1 Z',
+            ].join('\n'));
+            expect(phonemizeEnglish(text, symbols)).toBe(phonemizeEnglish(words, symbols));
+        });
+
         test('a number with a word that the dictionary lacks fails closed', () => {
             expect(() => say('He left 6')).toThrow(/Unsupported English text at offset 8/);
             expect(() => say('COVID19')).toThrow(/Missing English pronunciation for "COVID"/);
             expect(() => say('He left #5')).toThrow(/Unsupported English text at offset 8/);
         });
+    });
+
+    test('other ways to write the same letters', () => {
+        expect(ipa('hel\u00ADlo\uFE0F b\u2011books')).toBe(ipa('hello b-books'));
+        expect(ipa('𝑎 vita\u200Bmin, \uFB06udents')).toBe(ipa('a vitamin, students'));
     });
 
     test('unknown words and symbols still fail closed', () => {
@@ -145,12 +179,33 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['ZVI, "zvi" (zvi)?', 'zˈi vˈi ˈaɪ, "zˈi vˈi ˈaɪ" (zˈi vˈi ˈaɪ)?'],
         ])('%s', (text, expected) => { expect(spell(text)).toBe(expected); });
 
-        test('known words, symbols and the chunks do not change', () => {
+        test('known words, their punctuation and the chunks do not change', () => {
             const text = "He said the big books are the students' books.";
             expect(spell(text)).toBe(ipa(text));
-            expect(() => spell('Zvi #')).toThrow(/Unsupported English text at offset 4/);
             const options = { spellUnknownWords: true };
             expect(phonemizeEnglishChunks('Zvi left', dictionary, 12, options)).toEqual(['zˈi vˈi ˈaɪ', 'lˈɛft']);
+        });
+
+        test.each([
+            ['Hello 😀, he said 👍🏽.', 'həlˈoʊ, hˈi sˈɛd.'],
+            ['**Hello** then_left #', 'həlˈoʊ ðˈɛn lˈɛft'],
+            ['Vitamin™ © books', 'vˈaɪtəmən bˈʊks'],
+            ['He said the books.² Then² he left', 'hˈi sˈɛd ðə bˈʊks. ðˈɛn hˈi lˈɛft'],
+            ['He² is³ left', 'hˈi ˈɪz lˈɛft'],
+            ["The students'³ budget, O'Brien's³ and man's⁴ books",
+                'ðə stˈudənts bˈʌʤɪt, oʊbɹˈaɪənz ənd mˈænz bˈʊks'],
+            ["Man’s⁴ books, man’s² books", 'mˈænz bˈʊks, mˈænz bˈʊks'],
+            ['The budget (he said)³ is² (US)² big', 'ðə bˈʌʤɪt (hˈi sˈɛd) ˈɪz (jˈu ˈɛs) bˈɪɡ'],
+        ])('leaves out symbols without words: %s', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+            expect(() => ipa(text)).toThrow(/Unsupported English text/);
+        });
+
+        test('letters and digits of other scripts are not left out', () => {
+            expect(() => spell('He said 大阪.')).toThrow(/Unsupported English text at offset 8/);
+            expect(() => spell('He left ٣.')).toThrow(/Unsupported English text at offset 8/);
+            // Nothing would be left to read.
+            expect(() => spell('😀 #')).toThrow(/Unsupported English text at offset 0/);
         });
 
         test('a sentence in another language is refused', () => {
@@ -158,6 +213,87 @@ describe('ONNX English G2P punctuation and letters', () => {
             // Many names are not another language, and neither are a few words in a long sentence.
             expect(spell('Zvi, Danas, Idemo and Zvezda left.')).toMatch(/lˈɛft\.$/);
             expect(spell('zvi and danas and idemo are the big books, he said and then he left.')).toMatch(/lˈɛft\.$/);
+        });
+    });
+
+    describe('abbreviations, prefixes, the letter A and dashes', () => {
+        const words = parseEnglishLexicon([
+            'us AH1 S', 'un AH1 N', 'it IH1 T', 'who HH UW1', 'id IH1 D', 'uk Y UW2 K EY1', 'the DH AH0', 'met M EH1 T',
+            'led L EH1 D', 'tell T EH1 L', 'now N AW1', 'he HH IY1', 'is IH1 Z', 'left L EH1 F T', 'and AE1 N D',
+            're R EY1', 'do D UW1', 'mi M IY1', 'enter EH1 N T ER0', 'research R IY0 S ER1 CH', 'a AH0', 'grade G R EY1 D',
+            'plan P L AE1 N', 'man M AE1 N', 'one W AH1 N', 'day D EY1', 'known N OW1 N', 'well W EH1 L',
+            'nato N EY1 T OW0', 'ice AY1 S', 'minus M AY1 N AH0 S', 'five F AY1 V', 'an AE1 N', "'s EH1 S",
+        ].join('\n'));
+        const spell = (text) => phonemizeEnglish(text, words, { spellUnknownWords: true });
+        const [US, UN, WHO, IT] = ['jˈu ˈɛs', 'jˈu ˈɛn', 'dˈʌbəlju ˈeɪʧ ˈoʊ', 'ˈaɪ tˈi'];
+
+        test.each([
+            ['The US met.', `ðə ${US} mˈɛt.`],
+            ['The UN met.', `ðə ${UN} mˈɛt.`],
+            ['The WHO met.', `ðə ${WHO} mˈɛt.`],
+            ['The IT man met.', `ðə ${IT} mˈæn mˈɛt.`],
+            ['The US-led and UN-led plan.', `ðə ${US} lˈɛd ˈænd ${UN} lˈɛd plˈæn.`],
+            ['The UK-US plan', `ðə jˌukˈeɪ ${US} plˈæn`],
+            ['The UK US plan', `ðə jˌukˈeɪ ${US} plˈæn`],
+            ['The US WTO plan', `ðə ${US} dˈʌbəlju tˈi ˈoʊ plˈæn`],
+            // Beside an acronym that is a word.
+            ['The US NATO plan', `ðə ${US} nˈeɪtoʊ plˈæn`],
+            ['The NATO-US plan', `ðə nˈeɪtoʊ ${US} plˈæn`],
+            ['The NATO US plan', `ðə nˈeɪtoʊ ${US} plˈæn`],
+            ['The US ICE plan', `ðə ${US} ˈaɪs plˈæn`],
+            ['The US-LEFT plan', `ðə ${US} lˈɛft plˈæn`],
+            ['US', US],
+            ['THE UN ID', `ðə ${UN} ˈaɪ dˈi`],
+            ['A US-Zvi plan', `ə ${US} zˈi vˈi ˈaɪ plˈæn`],
+            // The same letters as words.
+            ['Who met us? It is he.', 'hˈu mˈɛt ˈʌs? ˈɪt ˈɪz hˈi.'],
+            ['TELL US NOW', 'tˈɛl ˈʌs nˈaʊ'],
+            ['He left: TELL US and he left', 'hˈi lˈɛft: tˈɛl ˈʌs ˈænd hˈi lˈɛft'],
+            ['WHO MET US?', 'hˈu mˈɛt ˈʌs?'],
+            ['TELL-US-NOW', 'tˈɛl ˈʌs nˈaʊ'],
+        ])('capitals as letters or as a word: %s (#337)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test.each([
+            ['re-enter', 'ɹi ˈɛntɚ'],
+            ['Re-enter', 'ɹi ˈɛntɚ'],
+            ['re-zvi', 'ɹi zˈi vˈi ˈaɪ'],
+            ['do re mi', 'dˈu ɹˈeɪ mˈi'],
+            ['do-re-mi', 'dˈu ɹˈeɪ mˈi'],
+            ['research', 'ɹisˈɚʧ'],
+        ])('"re-" at the start of a word: %s (#338)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test('a word with "re-" that has its own entry keeps it (#338)', () => {
+            const own = new Map([...words, ['re-enter', 'EH1 N']]);
+            expect(phonemizeEnglish('re-enter', own)).toBe('ˈɛn');
+        });
+
+        test.each([
+            ['A grade-A man', 'ə ɡɹˈeɪd ˈeɪ mˈæn'],
+            ['GRADE-A', 'ɡɹˈeɪd ˈeɪ'],
+            ['Plan A met.', 'plˈæn ˈeɪ mˈɛt.'],
+            ['He met plan A.', 'hˈi mˈɛt plˈæn ˈeɪ.'],
+            ['Plan five, A and one', 'plˈæn fˈaɪv, ˈeɪ ˈænd wˈʌn'],
+            // The article.
+            ['A man left', 'ə mˈæn lˈɛft'],
+            ['He left. A man met us.', 'hˈi lˈɛft. ə mˈæn mˈɛt ˈʌs.'],
+            ['He left (A man met us).', 'hˈi lˈɛft (ə mˈæn mˈɛt ˈʌs).'],
+            ['A Man and A Plan', 'ə mˈæn ˈænd ə plˈæn'],
+            ['one-a-day', 'wˈʌn ə dˈeɪ'],
+            ['ONE-A-DAY', 'wˈʌn ə dˈeɪ'],
+        ])('the letter A or the article: %s (#339)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test.each(['--', '---', ' -- ', ' --- ', ' --', '-----'])('%j is a dash with a pause (#340)', (dash) => {
+            expect(spell(`He left${dash}and met us.`)).toBe('hˈi lˈɛft— ˈænd mˈɛt ˈʌs.');
+        });
+
+        test('one hyphen in a word or before a number does not change (#340)', () => {
+            expect(spell('Well-known -5')).toBe('wˈɛl nˈoʊn mˈaɪnəs fˈaɪv');
         });
     });
 
