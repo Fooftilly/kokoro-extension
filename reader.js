@@ -2204,6 +2204,25 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 } = {}) {
     if (!bodyElement) return [];
 
+    // Reading systems do not show elements with the hidden attribute, such as
+    // the landmarks and page-list of an EPUB 3 navigation document in the spine.
+    // Leave them out before the text and its HTML are taken, so they are neither
+    // shown in the player nor read. "until-found" content can still be revealed.
+    // Empty marks keep their IDs, so links to them still reach the next block.
+    for (const element of bodyElement.querySelectorAll('[hidden]')) {
+        if (!bodyElement.contains(element) ||
+            element.getAttribute('hidden').trim().toLowerCase() === 'until-found') continue;
+        const marks = [element, ...element.querySelectorAll('[id], [name]')]
+            .map((node) => node.id || node.getAttribute('name'))
+            .filter(Boolean)
+            .map((id) => {
+                const mark = element.ownerDocument.createElementNS(bodyElement.namespaceURI, 'span');
+                mark.id = id;
+                return mark;
+            });
+        element.replaceWith(...marks);
+    }
+
     // Sanitizing the block HTML later keeps role, but not epub:type.
     for (const link of bodyElement.querySelectorAll('a')) {
         if (/(?:^|\s)noteref(?:\s|$)/.test(link.getAttribute('epub:type') || '')) {
