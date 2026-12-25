@@ -802,6 +802,7 @@ async function collectWavParts({
             message: 'Generating ' + (i + 1) + '/' + total,
         });
         const chunk = await fetchAudioBytes(indices[i]);
+        if (!chunk) continue; // the voice cannot read this sentence
         const release = chunk.release || (() => {});
         try {
             ensureExportSession(signal, isSessionValid);
@@ -828,6 +829,7 @@ async function collectWavParts({
             throw error;
         }
     }
+    if (!wavParts.length) throw new Error("The chosen voice can't read this text");
     return wavParts;
 }
 
