@@ -32,6 +32,8 @@ Reading by parts covers 1,309 words with hyphens. For this voice, `text-processo
 
 In the player and in exported audio, a word that is still unknown is spelled with the names of its letters, "Jinping's" as "J I N P I N G's". So one name no longer stops the reading, and nobody can take the letters for a guessed pronunciation. Accents are left out before the lookup, because the dictionary has none: "Beyoncé" has the entry "beyonce", but "résumé" is read like "resume". For this voice, `text-processor.js` does not write accents as sounds ("façade" as "fachade"), as it does for the others.
 
+Some abbreviations are in the dictionary only as another word ("un", "id") or with a wrong letter ("gdp"). `SPELLED` in `english-g2p.js` lists those that are read as letters. "US", "IT", "WHO", "LA", "LED" and "UPS" stay words in a text in capitals ("TELL US NOW"). "re-" before a hyphen is read as in "return". A capital "A" is the letter after a hyphen ("grade-A") and, inside a sentence, before a small letter or a mark ("Vitamin A is"). Before another capital it stays the article, because the text may be a title. Two or more hyphens are a dash.
+
 A sentence in another language is still refused. It counts as one if at least three unknown words start with a small letter and they are at least a quarter of all words.
 
 Sentences that the voice reads, after the text step of the player (2026-12-24, text from [NLTK data](https://github.com/nltk/nltk_data)):

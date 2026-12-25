@@ -30,3 +30,9 @@ test('powers of numbers reach the ONNX voice, and the footnote of a year does no
     expect(read('10³ + 5² now')).toBe(read('ten cubed plus five squared now'));
     expect(read('In 1999² now')).toBe(read('In nineteen ninety nine now'));
 });
+
+test('a line of hyphens is not a sentence, and "--" stays in one (#340)', () => {
+    const { sentences } = processContent(['-----', 'He left -- and came back.', '---']
+        .map((content) => ({ type: 'text', content })), segmenter, { latinOnly: true, keepWordHyphens: true });
+    expect(sentences.map(({ text }) => text)).toEqual(['He left -- and came back.']);
+});
