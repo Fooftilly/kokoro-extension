@@ -76,10 +76,11 @@ Verified against the current source (not aspirational):
 - Settings (API URL, voices, playback options, etc.) are stored primarily via **`browser.storage.sync`** (some values are also kept in `storage.local`). If browser sync is enabled, Chrome/Firefox may sync those settings through your browser account across devices; the extension does not run its own sync backend.
 - Articles in the **reading list** (text, title and web address) are stored in `storage.local`, which is not synced, until you remove them, or until they are finished and a full list needs the space. Reading positions and bookmarks of documents are stored there too.
 - The text and title of a **webpage reading** wait in memory-only `storage.session` until the player has taken them over, or until you close the tab. When you move the player to its own window or back, a copy, with the address of the page, waits there too until the player there has taken it over, or for at most 10 seconds.
-- There is **no** built-in telemetry or analytics in this extension.
+- Voice models are downloaded from `huggingface.co`, and the English dictionary from `raw.githubusercontent.com`, only when you ask for it. These services can see your IP address, but get no text or settings.
+- There is **no** built-in telemetry or analytics in this extension. The MediaPipe library would send usage data to Google; the extension blocks that.
 - See [`PrivacyPolicy.md`](./PrivacyPolicy.md) for the store-facing policy text.
 
-Default host permissions cover localhost; non-local URLs prompt for optional host permission at runtime.
+Default host permissions cover localhost; non-local URLs and the two download hosts prompt for optional host permission at runtime.
 
 ## Prerequisites
 

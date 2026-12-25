@@ -35,8 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Settings
 
-- **New:** Pronunciation dictionary with import and export ([#200](https://github.com/Fooftilly/kokoro-extension/issues/200)), voice presets and voice preview ([#206](https://github.com/Fooftilly/kokoro-extension/issues/206)), and settings per website ([#205](https://github.com/Fooftilly/kokoro-extension/issues/205)).
-- **New:** Popup with tabs, a list of shortcuts, and an About tab with links to the project and support ([#194](https://github.com/Fooftilly/kokoro-extension/issues/194), [#211](https://github.com/Fooftilly/kokoro-extension/issues/211)).
+- **New:** Pronunciation dictionary with import and export, in its own tab of the popup ([#200](https://github.com/Fooftilly/kokoro-extension/issues/200)), voice presets and voice preview ([#206](https://github.com/Fooftilly/kokoro-extension/issues/206)), and settings per website ([#205](https://github.com/Fooftilly/kokoro-extension/issues/205)).
+- **New:** A list of shortcuts in the popup, and an About tab with links to the project and support ([#194](https://github.com/Fooftilly/kokoro-extension/issues/194), [#211](https://github.com/Fooftilly/kokoro-extension/issues/211)).
 
 ### Text of webpages and normalization
 
@@ -47,9 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Compatibility and permissions
 
-- Browser targets are the same as in 1.4.0 (Firefox **142.0** or newer), and there are no new permissions. A server on another computer still needs your permission.
+- Browser targets are the same as in 1.4.0 (Firefox **142.0** or newer), and there are no new permissions. A server on another computer still needs your permission, and so does the download of voice data from `huggingface.co` and `raw.githubusercontent.com`.
 - The Content Security Policy of the extension's pages now also has `'wasm-unsafe-eval'`, which the voice engines on this device need. Code from the internet is still not allowed.
-- No telemetry added.
+- No telemetry added. The MediaPipe library would send usage data to Google; the extension blocks that.
+- The privacy policy now describes the voice engines on this device and their downloads.
 
 ## [1.4.0] - 2026-09-26
 
