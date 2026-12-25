@@ -2768,6 +2768,98 @@ describe('EPUB file read/parse lifecycle', () => {
         }
     });
 
+    describe('EPUB text outside paragraphs (#348)', () => {
+        /** Opens a one-chapter book and gives the blocks of the player and of the whole-document export. */
+        async function readChapter(markup) {
+            const page = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">' +
+                '<body>' + markup + '</body></html>';
+            const section = {
+                href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
+                load: jest.fn(async () => new DOMParser().parseFromString(page, 'application/xhtml+xml')),
+                unload: jest.fn(),
+            };
+            const book = createBookFromSections([section], [{ label: 'One', href: 'c1.xhtml' }]);
+            const zip = new (require('jszip'))();
+            zip.file('OPS/c1.xhtml', page);
+            const archive = new (require('epubjs/lib/archive').default)();
+            await archive.open(await zip.generateAsync({ type: 'arraybuffer' }));
+            book.resolve = href => '/OPS/' + href;
+            book.archive = archive;
+            books.push(book);
+            selectFile('loose.epub').succeed();
+            for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
+            const revision = acknowledgeCurrentChapter();
+            const played = latestPlayerReloadWrite().pendingContent;
+            const { responses } = installDocumentExportListener();
+            await requestDocumentExport('loose', revision, responses);
+            expect(responses[0]).toMatchObject({ ok: true });
+            return { played, exported: responses[0].chapters[0].blocks };
+        }
+
+        // Blocks without an end mark are joined with the next one, as paragraphs always were.
+        const contents = blocks => blocks.map(block => block.content);
+
+        /** What the player reads: the text of the block's HTML, with a space for a line break. */
+        const spokenText = ({ html }) => {
+            const { body } = new DOMParser().parseFromString(html, 'text/html');
+            for (const br of body.querySelectorAll('br')) br.replaceWith(' ');
+            return body.textContent;
+        };
+
+        test.each([
+            ['paragraphs made with div', '<div>First one.</div><div>Second <i>one</i>.</div>',
+                ['First one.', 'Second one.']],
+            ['a table', '<table><tr><th>Name</th><th>Age</th></tr><tr><td>Ann</td><td><p>Ten</p></td></tr></table>',
+                ['Name Age Ann Ten']],
+            ['a definition list', '<dl><dt>Cat</dt><dd>A small animal.</dd></dl>', ['Cat A small animal.']],
+            ['text around a paragraph', '<div>Before. <p>Inside.</p> After <b>it</b>.</div>',
+                ['Before.', 'Inside.', 'After it.']],
+            ['verse', '<div>Roses are red,<br/>violets are blue.</div>', ['Roses are red, violets are blue.']],
+            ['text directly in the body', 'Start <em>here</em>.<p>Middle.</p>The end.',
+                ['Start here.', 'Middle.', 'The end.']],
+            ['a word with a part in italics', '<div>Read<em>er</em>.</div>', ['Reader.']],
+            ['a word with a page break in it', '<div>An exam<span epub:type="pagebreak" id="p12"/>ple.</div>',
+                ['An example.']],
+            ['preformatted text and a caption',
+                '<pre>One line.</pre><figure><figcaption>A map.</figcaption></figure>', ['One line.', 'A map.']],
+            ['special characters', '<div>Tom &amp; Ann, 3 &lt; 5.</div>', ['Tom & Ann, 3 < 5.']],
+            ['the text inside a widget',
+                '<object type="application/x-quiz"><h2>Moon</h2><p>It is new.</p><ul><li>True.</li></ul></object><p>End.</p>',
+                ['Moon', 'It is new.', 'True.', 'End.']],
+        ])('reads %s once and in order', async (_name, markup, expected) => {
+            const { played, exported } = await readChapter(markup);
+            expect(contents(played)).toEqual(expected);
+            expect(contents(exported)).toEqual(expected);
+            expect(played.map(spokenText)).toEqual(expected);
+        });
+
+        test('leaves out page numbers, scripts and messages for old readers', async () => {
+            const { played, exported } = await readChapter(
+                '<div>One <span epub:type="pagebreak">12</span>two.<script>x()</script></div>' +
+                '<div role="doc-pagebreak">13</div><style>p{}</style>' +
+                '<video>Your reader has no video.</video><object><p>Nor <b>objects</b>.</p></object>' +
+                '<div role="doc-pagebreak"><p>14</p></div><p>Last.</p>');
+            expect(contents(played).join(' ')).toBe('One two. Last.');
+            expect(contents(exported).join(' ')).toBe('One two. Last.');
+        });
+
+        test('keeps the blocks inside a quote or a list item apart', async () => {
+            const { played, exported } = await readChapter(
+                '<blockquote><p>First.</p><p>Second.</p></blockquote><ul><li>Outer<ul><li>Inner</li></ul></li></ul>');
+            expect(contents(played)).toEqual(['First. Second.', 'Outer Inner']);
+            expect(contents(exported)).toEqual(['First. Second.', 'Outer Inner']);
+            expect(played[0].html).toContain('</p><p');
+            expect(spokenText(played[0])).toBe('First. Second.');
+        });
+
+        test('keeps the ids of loose text and its container', async () => {
+            const { played } = await readChapter(
+                '<div id="part"><a id="mark"></a>Text <span id="word">here</span>.</div>');
+            expect(played).toHaveLength(1);
+            expect(played[0].ids).toEqual(['part', 'mark', 'word']);
+        });
+    });
+
     test('document export drops EPUB fragment identifiers from payload blocks', async () => {
         const hugeId = 'x'.repeat(80_000);
         const sections = [{
