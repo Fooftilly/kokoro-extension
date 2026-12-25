@@ -706,9 +706,13 @@ export function processContent(blocks, segmenter, {
 
                     const preceding = fullText.substring(0, offset).trim();
                     const following = fullText.substring(offset + match.length).trim();
-                    const hasTitle = regnalTitles.has(preceding.split(/\s+/).pop());
+                    const [twoBefore, oneBefore] = [' ', ...preceding.split(/\s+/)].slice(-2);
+                    const hasTitle = regnalTitles.has(oneBefore);
+                    // "Emperor Franz Joseph I", "Peter I of Russia"
+                    const isRuler = hasTitle || rulerNames.has(cleanName) || /^of (?:the )?[A-Z]/.test(following) ||
+                        (regnalTitles.has(twoBefore) && /^[A-Z][a-z]+$/.test(oneBefore));
                     // A list ("Charles I, II and III") and longer numerals ("Henry VIII") are never words.
-                    if (romSequence.length === 1 && !isNonRegnal && !hasTitle && !rulerNames.has(cleanName)) return match;
+                    if (romSequence.length === 1 && !isNonRegnal && !isRuler) return match;
                     if (romSequence === 'I' && !suffix && !isNonRegnal && !hasTitle) {
                         if (/\b(?:the|a|an)$/i.test(preceding)) return match;
                         // "Charles I know well": the pronoun, also after a name of rulers.

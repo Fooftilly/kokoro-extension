@@ -504,6 +504,8 @@ describe('processContent Regressions', () => {
                 'Can I ask a question?', 'Did I miss it?', 'Should I stay?', 'On Monday I called him.',
                 'In July I moved to Paris.', 'Later I would go home.', 'Malcolm X spoke in Harlem.',
                 'People of Generation X remember it.', 'No I do not think so.', 'No. I do not agree.',
+                'Yesterday I of course went.', 'The Prince of Wales I met.', 'He met the King. Yesterday I left.',
+                'The Lord Jesus Christ I know.',
             ])('a single letter after any other word stays: %s (#346)', (text) => {
                 expect(runProcessor(text)).toBe(text);
             });
@@ -511,6 +513,10 @@ describe('processContent Regressions', () => {
             test.each([
                 ['Queen Margaret I ruled.', 'Queen Margaret the first ruled.'],
                 ['Pope John X died.', 'Pope John the tenth died.'],
+                ['Emperor Franz Joseph I ruled.', 'Emperor Franz Joseph the first ruled.'],
+                ['Peter I of Russia', 'Peter the first of Russia'],
+                ['Haakon V of Norway', 'Haakon the fifth of Norway'],
+                ['Zog I of the Albanians', 'Zog the first of the Albanians'],
                 ['Henry IV, V and VI', 'Henry the fourth, the fifth and the sixth'],
                 ['Act V, Scene I', 'Act five, Scene one'],
                 ['World War I ended.', 'World War one ended.'],
