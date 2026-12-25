@@ -222,7 +222,7 @@ describe('ONNX English G2P punctuation and letters', () => {
             'led L EH1 D', 'tell T EH1 L', 'now N AW1', 'he HH IY1', 'is IH1 Z', 'left L EH1 F T', 'and AE1 N D',
             're R EY1', 'do D UW1', 'mi M IY1', 'enter EH1 N T ER0', 'research R IY0 S ER1 CH', 'a AH0', 'grade G R EY1 D',
             'plan P L AE1 N', 'man M AE1 N', 'one W AH1 N', 'day D EY1', 'known N OW1 N', 'well W EH1 L',
-            'minus M AY1 N AH0 S', 'five F AY1 V', 'an AE1 N', "'s EH1 S",
+            'nato N EY1 T OW0', 'ice AY1 S', 'minus M AY1 N AH0 S', 'five F AY1 V', 'an AE1 N', "'s EH1 S",
         ].join('\n'));
         const spell = (text) => phonemizeEnglish(text, words, { spellUnknownWords: true });
         const [US, UN, WHO, IT] = ['jˈu ˈɛs', 'jˈu ˈɛn', 'dˈʌbəlju ˈeɪʧ ˈoʊ', 'ˈaɪ tˈi'];
@@ -236,6 +236,12 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['The UK-US plan', `ðə jˌukˈeɪ ${US} plˈæn`],
             ['The UK US plan', `ðə jˌukˈeɪ ${US} plˈæn`],
             ['The US WTO plan', `ðə ${US} dˈʌbəlju tˈi ˈoʊ plˈæn`],
+            // Beside an acronym that is a word.
+            ['The US NATO plan', `ðə ${US} nˈeɪtoʊ plˈæn`],
+            ['The NATO-US plan', `ðə nˈeɪtoʊ ${US} plˈæn`],
+            ['The NATO US plan', `ðə nˈeɪtoʊ ${US} plˈæn`],
+            ['The US ICE plan', `ðə ${US} ˈaɪs plˈæn`],
+            ['The US-LEFT plan', `ðə ${US} lˈɛft plˈæn`],
             ['US', US],
             ['THE UN ID', `ðə ${UN} ˈaɪ dˈi`],
             ['A US-Zvi plan', `ə ${US} zˈi vˈi ˈaɪ plˈæn`],

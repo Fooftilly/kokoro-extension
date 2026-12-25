@@ -190,12 +190,16 @@ function readElidedWord(scan, dictionary) {
     return true;
 }
 
+/** Read as words, also in a text that is not in capitals. */
+const WORD_ACRONYMS = new Set(['AIDS', 'ICE', 'NASA', 'NASDAQ', 'NATO', 'OPEC', 'UNESCO', 'UNICEF']);
+
 const letterTokens = (letters) => [...letters.toUpperCase()].map((letter) => (
     { type: 'word', text: letter, phones: LETTER_NAMES[letter] }));
 
 /** Whether a word is an ordinary one in capitals, and not one that is read as letters ("EU", "WTO"). */
 function isShouted(word, dictionary) {
-    if (!/^[A-Z]{2,}$/.test(word) || SPELLED.has(word) || SPELLED_UNLESS_CAPITALS.has(word)) return false;
+    if (!/^[A-Z]{2,}$/.test(word) || SPELLED.has(word) || SPELLED_UNLESS_CAPITALS.has(word) ||
+        WORD_ACRONYMS.has(word)) return false;
     const names = [...word].map((letter) => LETTER_NAMES[letter]).join(' ');
     const phones = dictionary.get(word.toLowerCase());
     return phones !== undefined && phones.replace(/\d/g, '') !== names.replace(/\d/g, '');
@@ -207,7 +211,9 @@ function isInCapitals({ input }, start, end, dictionary) {
     if (/[a-z]/.test(word)) return false;
     const before = /([a-z]+)\s+$/i.exec(input.slice(Math.max(0, start - 40), start))?.[1];
     const after = /^\s+([a-z]+)/i.exec(input.slice(end, end + 40))?.[1];
-    const near = [before, after, ...word.split('-')];
+    const parts = word.split('-');
+    // The pronoun follows a verb ("TELL US"), so what follows "US" says nothing ("US SWAT teams").
+    const near = parts.includes('US') ? [before, ...parts.slice(0, parts.indexOf('US'))] : [before, after, ...parts];
     const words = /[a-z]/.test(input) ? near : input.split(/[^A-Z]+/);
     return words.some((other) => other && isShouted(other, dictionary));
 }
