@@ -8,6 +8,7 @@ const mockSDK = {
 };
 jest.mock('../runtimes/mediapipe/audio_bundle.mjs', () => mockSDK, { virtual: true });
 
+const mockFetch = jest.fn(async (resource) => 'response for ' + resource);
 const model = new Uint8Array(4);
 const integrity = 'sha256-' + createHash('sha256').update(model).digest('base64');
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 5); });
@@ -22,6 +23,8 @@ class FakeWorker extends EventTarget {
         this.terminate = jest.fn();
         workers.push(this);
         globalThis.self = {
+            fetch: mockFetch,
+            location: new URL('moz-extension://test/mediapipe-worker.js'),
             addEventListener: (_type, listener) => { this.receive = listener; },
             postMessage: (message) => {
                 const data = structuredClone(message);
@@ -81,6 +84,17 @@ test('speech is generated in the packaged worker', async () => {
     expect(audio).toMatchObject({ sampleRateHz: 24000, voiceId: 'bf_emma' });
     expect(audio.samples).toHaveLength(10);
     expect(audio.samples.buffer.byteLength).toBe(40); // Not the whole memory of the engine.
+});
+
+test('the SDK can fetch packaged files, but cannot send usage data', async () => {
+    mockFetch.mockClear();
+    await createProvider().synthesize('Hello');
+
+    const packaged = 'moz-extension://test/runtimes/mediapipe/wasm/audio_wasm_internal.wasm';
+    await expect(globalThis.self.fetch(packaged)).resolves.toBe('response for ' + packaged);
+    await expect(globalThis.self.fetch('https://odml.pa.googleapis.com/v1/log', { method: 'POST' }))
+        .rejects.toThrow('packaged files');
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([packaged]);
 });
 
 test('one worker is used until the engine is closed', async () => {

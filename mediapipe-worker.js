@@ -3,6 +3,16 @@
 // This is a classic worker because the SDK loads its WASM script with importScripts().
 let engine;
 
+// The SDK sends usage data to Google (odml.pa.googleapis.com). This extension has
+// no telemetry, so the SDK gets only the files that are packaged with it.
+const fetchPackaged = self.fetch.bind(self);
+const packageRoot = new URL('/', self.location.href).href;
+self.fetch = async (resource, options) => {
+    const { href } = new URL(resource.url ?? resource, self.location.href);
+    if (!href.startsWith(packageRoot)) throw new Error('The voice engine can only load packaged files');
+    return fetchPackaged(resource, options);
+};
+
 const methods = {
     async create(wasmPath, options, model) {
         const { FilesetResolver, TextToSpeech } = await import('./runtimes/mediapipe/audio_bundle.mjs');
