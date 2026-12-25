@@ -72,6 +72,9 @@ describe('units, amounts and abbreviations', () => {
         ['She ate a fig.'],
         ['I took the vitamin c. It helped.'],
         ['The answer is d.'],
+        ['The answer is d. London is nice.'],
+        ['She ate a fig. Then left.'],
+        ['He took vitamin c. March was cold.'],
     ]);
 
     table('abbreviations before a number or a name (#356)', [
@@ -80,6 +83,12 @@ describe('units, amounts and abbreviations', () => {
         ['He was a poet (d. 1849).', 'He was a poet (died 1849).'],
         ['Homer (trans. Smith) and Virgil (trans. by J. Lee).',
             'Homer (translated by Smith) and Virgil (translated by J. Lee).'],
+        ['It is from the c. 5th century BC.', 'It is from the circa fifth century BC.'],
+        ['It is from c. fourteenth century France.', 'It is from circa fourteenth century France.'],
+        ['It began c. March 1849.', 'It began circa March 1849.'],
+        ['He (d. March 1849) and she (d. London, 1849).', 'He (died March 1849) and she (died London, 1849).'],
+        ['See fig. S1.', 'See Figure S 1.'],
+        ['Homer. The Iliad. Trans. Robert Fagles.', 'Homer. The Iliad. translated by Robert Fagles.'],
         ['The Iliad, trans. J. Smith, 1990.', 'The Iliad, translated by J. Smith, 1990.'],
     ]);
 });

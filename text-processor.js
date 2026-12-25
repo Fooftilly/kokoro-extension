@@ -881,6 +881,7 @@ export function processContent(blocks, segmenter, {
 
                 // "fig", "c", "d" and "trans" can also end a sentence (#356). The numeral of "fig. IV" is a word by now.
                 const numeral = Object.values(cardinalRomanMap).join('|');
+                const dated = `\\d|(?:${fullMonthNames})\\b\\.?\\s+\\d`; // "1550", "March 1849"
                 const abbrevMap = [
                     { regex: /\be\.?g\./gi, replacement: "for example" },
                     { regex: /\bi\.?e\./gi, replacement: "that is" },
@@ -898,15 +899,16 @@ export function processContent(blocks, segmenter, {
                     { regex: /\bapprox\./gi, replacement: "approximately" },
                     { regex: /\bvol\./gi, replacement: "Volume" },
                     { regex: /\bch\./gi, replacement: "Chapter" },
-                    { regex: new RegExp(`\\bF(?:ig|IG)\\.|\\bfig\\.(?=\\s*(?:\\d|(?:${numeral})\\b))`, 'g'), replacement: "Figure" },
+                    { regex: new RegExp(`\\bF(?:ig|IG)\\.|\\bfig\\.(?=\\s*(?:\\d|[A-Z]\\s?\\d|(?:${numeral})\\b))`, 'g'), replacement: "Figure" },
                     { regex: /\beq\./gi, replacement: "Equation" },
                     { regex: /\bJr\b\.?/g, replacement: "Junior" },
                     { regex: /\bSr\b\.?/g, replacement: "Senior" },
-                    { regex: /\bc\.(?=\s*(?:\d|(?:AD|the|early|mid|late)\b))/g, replacement: "circa" },
+                    { regex: new RegExp(`\\bc\\.(?=\\s*(?:${dated}|(?:AD|the|early|mid|late|[a-z]+(?:[ -][a-z]+)? century)\\b))`, 'g'), replacement: "circa" },
                     { regex: /\bca\./gi, replacement: "circa" },
-                    { regex: /\bd\.(?=\s*(?:\d|(?:AD|the|circa|ca)\b))/g, replacement: "died" },
+                    { regex: new RegExp(`\\bd\\.(?=\\s*(?:${dated}|(?:AD|the|circa|ca)\\b))|(?<=\\()d\\.(?=\\s*[A-Z])`, 'g'), replacement: "died" },
                     { regex: /\bed\./g, replacement: "edited by" },
-                    { regex: /(?<=^|[([,;]\s*)[Tt]rans\.(?:\s+by\b)?(?=\s+[A-Z])/g, replacement: "translated by" },
+                    // "Trans." after a sentence stands in a bibliography.
+                    { regex: /(?:(?<=^|[([,;]\s*)[Tt]|(?<=[.!?]["”’)]?\s+)T)rans\.(?:\s+by\b)?(?=\s+[A-Z])/g, replacement: "translated by" },
                     { regex: /\brec\./gi, replacement: "recensuit" },
                     { regex: /\bsc\./gi, replacement: "namely" },
                     { regex: /\bn\./g, replacement: "note" },
