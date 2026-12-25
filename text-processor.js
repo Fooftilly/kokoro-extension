@@ -792,9 +792,13 @@ export function processContent(blocks, segmenter, {
                 // digits on both sides ("02/05"), a date word, the other end of a range of dates, or "9/11".
                 // Not a part of an address ("/2024/05/12/").
                 spokenText = spokenText.replace(/(?<![\d/])(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\b(?!\/|\s*(?:of|inch(?:es)?)\b|\s?["″])/g, (match, month, day, offset, fullText) => {
+                    const before = fullText.slice(0, offset);
+                    const after = fullText.slice(offset + match.length);
+                    // "until 3/4 full", but "until 7/4" and "until 4/15"
+                    const isFraction = Number(month) < Number(day) && /^(?:[2-5]|8|10)$/.test(day) && /^ (?!(?:and|at|or)\b)[a-z]/.test(after);
                     const isDate = match === '9/11' || (match.length === 5 && match !== '10/10') ||
-                        /\b(?:on|since|due|dated|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day),?\s$/i.test(fullText.slice(0, offset)) ||
-                        /^ to the [a-z ]+ of [A-Z]/.test(fullText.slice(offset + match.length));
+                        /\b(?:on|since|due|dated|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day),?\s$/i.test(before) ||
+                        (!isFraction && /\b(?:until|till)\s$/i.test(before)) || /^ to the [a-z ]+ of [A-Z]/.test(after);
                     return isDate ? `${months[month - 1]} ${numberToOrdinal(Number(day))}` : match;
                 });
 
@@ -921,7 +925,8 @@ export function processContent(blocks, segmenter, {
                         const safeDenoms = [2, 3, 4, 5, 8, 10, 100];
                         if (!safeDenoms.includes(den)) return match;
                         const isPart = /^\s+of\b/i.test(fullText.slice(offset + match.length));
-                        if (num === den || ((den === 10 || den === 100) && num !== 1 && !isPart)) return `${n} out of ${d}`;
+                        const hasEnding = /[a-z]$/i.test(match); // "9/10ths"
+                        if (!hasEnding && (num === den || ((den === 10 || den === 100) && num !== 1 && !isPart))) return `${n} out of ${d}`;
                     }
 
                     const ordinal = DENOMINATORS[den] || `${d}th`;

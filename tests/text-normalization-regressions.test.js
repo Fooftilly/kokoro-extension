@@ -255,6 +255,9 @@ describe('text normalization regressions', () => {
         'He gave 10/10, not 4/5. => He gave 10 out of 10, not 4 fifths.',
         'The tests passed 5/5 times. => The tests passed 5 out of 5 times.',
         'Only 7/10 of them scored 85/100. => Only 7 tenths of them scored 85 out of 100.',
+        'A 9/10ths mile. => A 9 tenths mile.',
+        'It took 99/100ths of a second. => It took 99 hundredths of a second.',
+        'Cook until 3/4 full. => Cook until 3 quarters full.',
         'On 2/3 of all days it rained. => On 2 thirds of all days it rained.',
         'A 1/16 inch bolt, or 11/16 inch. => A 1/16 inch bolt, or 11/16 inch.',
         'See https://example.com/2024/05/12/post now. => See https://example.com/2024/05/12/post now.',
@@ -262,6 +265,9 @@ describe('text normalization regressions', () => {
 
     table('dates with a slash are still dates (#349)', [
         'It is due 02/05 or 12/25. => It is due February fifth or December twenty fifth.',
+        'Open until 7/4. => Open until July fourth.',
+        'Open until 4/15 this year. => Open until April fifteenth this year.',
+        'Closed till 1/5 at noon. => Closed till January fifth at noon.',
         'On 5/6 we met. => On May sixth we met.',
         'The world after 9/11 changed. => The world after September eleventh changed.',
         '12/25-12/31/2023 => December twenty fifth to the thirty first of December, 2023',
