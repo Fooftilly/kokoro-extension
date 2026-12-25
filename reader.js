@@ -2142,6 +2142,9 @@ const EPUB_BLOCK_TAGS = new Set([
 ]);
 /** Their own text is a message for old readers, or not shown at all. */
 const EPUB_FALLBACK_TAGS = new Set(['audio', 'canvas', 'iframe', 'object', 'svg', 'template', 'video']);
+/** An object with structure is the text for readers without its widget, not a message. */
+const isEpubFallback = (element) => EPUB_FALLBACK_TAGS.has(element.localName.toLowerCase()) &&
+    !(element.localName.toLowerCase() === 'object' && element.querySelector('h1, h2, h3, h4, h5, h6, ul, ol, dl'));
 const EPUB_NOT_INLINE = [...EPUB_BLOCK_TAGS, ...EPUB_FALLBACK_TAGS, 'img'].join(', ');
 
 const isPageNumber = (element) => /(?:^|\s)(?:doc-)?pagebreak(?:\s|$)/.test(
@@ -2267,7 +2270,7 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
     /** Children of a container, with the text between its blocks as blocks of their own (#348). */
     function walkChildren(container) {
         if (container.namespaceURI !== SVG_NAMESPACE &&
-            (EPUB_FALLBACK_TAGS.has(container.localName.toLowerCase()) || isPageNumber(container))) {
+            (isEpubFallback(container) || isPageNumber(container))) {
             collectIds(container.querySelectorAll('[id], [name]'));
             container.querySelectorAll('img, svg').forEach(walk);
             return;

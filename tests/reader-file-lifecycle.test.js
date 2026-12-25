@@ -2823,6 +2823,9 @@ describe('EPUB file read/parse lifecycle', () => {
             ['preformatted text and a caption',
                 '<pre>One line.</pre><figure><figcaption>A map.</figcaption></figure>', ['One line.', 'A map.']],
             ['special characters', '<div>Tom &amp; Ann, 3 &lt; 5.</div>', ['Tom & Ann, 3 < 5.']],
+            ['the text inside a widget',
+                '<object type="application/x-quiz"><h2>Moon</h2><p>It is new.</p><ul><li>True.</li></ul></object><p>End.</p>',
+                ['Moon', 'It is new.', 'True.', 'End.']],
         ])('reads %s once and in order', async (_name, markup, expected) => {
             const { played, exported } = await readChapter(markup);
             expect(contents(played)).toEqual(expected);
