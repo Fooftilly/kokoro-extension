@@ -11,6 +11,7 @@ const filler = '<p>This introduction gives the article enough text to be ' +
 
 describe('spoken article text is found again on the page', () => {
     let parseArticle;
+    let selectionBlocks;
     let painted;
     let scrolled;
 
@@ -35,7 +36,7 @@ describe('spoken article text is found again on the page', () => {
         Element.prototype.scrollIntoView = function (options) {
             scrolled = { id: this.id, block: options.block };
         };
-        ({ parseArticle } = require('../content.js'));
+        ({ parseArticle, selectionBlocks } = require('../content.js'));
     });
 
     function mount(html) {
@@ -62,7 +63,7 @@ describe('spoken article text is found again on the page', () => {
     const highlight = sentence => {
         send('KOKORO_HIGHLIGHT_ON_PAGE', sentence);
         return painted && {
-            id: painted.startContainer.parentElement.closest('[id]').id,
+            id: painted.startContainer.parentElement.closest('[id]')?.id,
             text: painted.toString().replace(/\s+/g, ' '),
         };
     };
@@ -232,6 +233,251 @@ describe('spoken article text is found again on the page', () => {
         expect(new Set(items.map(b => b.listType)).has(html.slice(1, 3))).toBe(true);
         const spoken = sentences.filter(s => expected.includes(s.sourceBlockText));
         expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
+    });
+
+    const words = 'has enough words, commas, and clauses, to be kept in the article by Readability.';
+    test.each([
+        ['a definition list', `<dl><dt>Term one</dt><dd>Alpha ${words}</dd><dt>Term two</dt><dd><p>Bravo ${words}</p></dd></dl>`,
+            ['Term one', `Alpha ${words}`, 'Term two', `Bravo ${words}`]],
+        ['a bare quotation', `<blockquote>Alpha <i>quote</i> ${words}</blockquote>`, [`Alpha quote ${words}`]],
+        ['a quotation with a source', `<blockquote><p>Alpha ${words}</p>Bravo the author</blockquote>`,
+            [`Alpha ${words}`, 'Bravo the author']],
+        ['details', `<details><summary>Alpha question?</summary>Bravo ${words}<ul><li>Charlie item.</li></ul>Delta end.</details>`,
+            ['Alpha question?', `Bravo ${words}`, 'Charlie item.', 'Delta end.']],
+        ['a section', `<section>Alpha ${words}</section>`, [`Alpha ${words}`]],
+        ['an address', `<address>Alpha ${words}</address>`, [`Alpha ${words}`]],
+        ['centered text', `<center>Alpha ${words}</center>`, [`Alpha ${words}`]],
+    ])('reads and finds the text of %s once and in order (#372)', async (_name, html, expected) => {
+        mount(html);
+        const { content, sentences } = await readSentences();
+        const start = content.findIndex(b => b.content === expected[0]);
+        expect(content.slice(start, start + expected.length).map(b => b.content)).toEqual(expected);
+        expect(content.filter(b => expected.includes(b.content))).toHaveLength(expected.length);
+        expect(content.some(b => b.isQuote)).toBe(html.startsWith('<blockquote'));
+        const spoken = sentences.filter(s => expected.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
+    });
+
+    test.each([
+        ['details', `<details><summary>Question one?</summary>Alpha ${words}</details>`],
+        ['a definition list', `Alpha ${words}<dl><dt>Term</dt><dd>Definition</dd></dl>`],
+        ['an address', `Office one: <address>Alpha ${words}</address>`],
+    ])('a list item with %s is found as a whole (#372)', async (_name, html) => {
+        mount(`<ul><li>${html}</li><li>Another item ${words}</li></ul>`);
+        const { sentences } = await readSentences();
+        const spoken = sentences.filter(s => s.sourceBlockText.includes('Alpha'));
+        expect(spoken.length).toBeGreaterThan(0);
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(spoken.map(s => s.sourceText));
+    });
+
+    test('text that Readability removes and controls stay out (#372)', async () => {
+        mount(`<dl><dt>Alpha term</dt><dd>Bravo ${words}<button>Copy it</button></dd></dl>
+            <div style="display:none">Hidden ${words}</div><nav><a href="/x">Menu</a> of the page</nav>`);
+        const text = (await readSentences()).content.map(b => b.content).join(' ');
+        expect(text).toContain('Alpha term Bravo');
+        expect(text).not.toMatch(/Copy it|Hidden|Menu/);
+    });
+
+    describe('parts of a paragraph that are not spoken (#399)', () => {
+        const sheet = '<style>.away { display: none; } .unseen { visibility: hidden; }</style>';
+        const formula = '<span class="mwe-math-element"><span style="display: none;"><math><mi>x</mi>' +
+            '<annotation>{\\displaystyle x}</annotation></math></span><img src="https://example.com/x.svg" ' +
+            'class="mwe-math-fallback-image-inline" aria-hidden="true" alt="x"></span>';
+        const first = `Alpha ${words}`;
+        const paragraph = part => `<p id="target">${first} Bravo ${part} is second. Charlie is third.</p>`;
+        const findAll = spoken => spoken.map(s => {
+            const found = highlight(s);
+            send('KOKORO_SCROLL_TO_BLOCK', s);
+            return [found?.id, scrolled?.id];
+        });
+        /** The player gets the text of a selection as one block. */
+        const select = (...texts) => texts.map(sourceText => ({ sourceText, sourceBlockText: texts.join(' ') }));
+        const allFound = Array(3).fill(['target', 'target']);
+
+        test.each([
+            // name, part, what an article speaks for it, what a selection does
+            ['a formula of Wikipedia', formula, '', ''],
+            ['a style element', '<style>.x { color: red; }</style>', '', ''],
+            ['a script', '<script>var y = 1;</script>', '', ''],
+            ['a noscript', '<noscript>No script</noscript>', '', ''],
+            ['an inline style', '<span style="display:none">secret</span>', '', ''],
+            ['a hidden attribute', '<span hidden>secret</span>', '', ''],
+            ['a button', '<button>Copy</button>', '', 'Copy '],
+            ['aria-hidden text', '<i aria-hidden="true">shown</i>', '', 'shown '],
+            ['text that a stylesheet hides', '<span class="away">print</span>', 'print ', ''],
+            ['text that a stylesheet makes invisible', '<span class="unseen">print</span>', 'print ', ''],
+        ])('%s', async (_name, part, inArticle, inSelection) => {
+            mount(sheet + paragraph(part));
+            const { sentences } = await readSentences();
+            const spoken = sentences.filter(s => s.sourceBlockText.startsWith('Alpha'));
+            expect(spoken.map(s => s.sourceText.replace(/\s+/g, ' ')))
+                .toEqual([first, `Bravo ${inArticle}is second.`, 'Charlie is third.']);
+            expect(findAll(spoken)).toEqual(allFound);
+            expect(findAll(select(first, `Bravo ${inSelection}is second.`, 'Charlie is third.'))).toEqual(allFound);
+        });
+
+        test('a copy without a box of its own can be seen', () => {
+            // jsdom does not have this function of the browsers.
+            Element.prototype.checkVisibility = function () {
+                for (let el = this; el; el = el.parentElement) {
+                    if (getComputedStyle(el).display === 'none') return false;
+                }
+                return getComputedStyle(this).display !== 'contents';
+            };
+            const copy = paragraph('').replace('id="target"', 'id="copy" style="display:contents"');
+            const spoken = select(first);
+            try {
+                mount(`${copy}${paragraph('')}`);
+                expect(findAll(spoken)).toEqual([[undefined, undefined]]);
+                mount(`${sheet}<div class="away">${copy}</div>${paragraph('')}`);
+                expect(findAll(spoken)).toEqual([['target', 'target']]);
+            } finally {
+                delete Element.prototype.checkVisibility;
+            }
+        });
+
+        test('a copy that is visible inside a hidden paragraph can be seen', () => {
+            const copy = `<p id="copy" class="unseen"><span style="visibility:visible">${first} Bravo  is second.</span></p>`;
+            mount(sheet + copy + paragraph(''));
+            expect(findAll(select(first))).toEqual([[undefined, undefined]]);
+            document.querySelector('#copy span').removeAttribute('style');
+            expect(findAll(select(first))).toEqual([['target', 'target']]);
+        });
+
+        test('text that another window width shows', () => {
+            const at = width => `<style id="width">.${width} { display: none; }</style>`;
+            mount(at('wide') + paragraph('<span class="wide">long</span><span class="narrow">short</span>'));
+            expect(findAll(select('Bravo short is second.'))).toEqual([['target', 'target']]);
+            // A media query changes styles without a change to the document.
+            document.getElementById('width').sheet.cssRules[0].selectorText = '.narrow';
+            window.dispatchEvent(new Event('resize'));
+            expect(findAll(select('Bravo long is second.'))).toEqual([['target', 'target']]);
+        });
+
+        test('text of a details element that is opened later', () => {
+            mount(`<ul><li id="target">Alpha <button>Copy</button><details><summary>More</summary>${words}</details></li></ul>`);
+            expect(findAll(select('Alpha CopyMore'))).toEqual([['target', 'target']]);
+            document.querySelector('details').open = true;
+            expect(findAll(select(`Alpha CopyMore${words}`))).toEqual([['target', 'target']]);
+        });
+
+        test('the title of a picture is spoken in an article', async () => {
+            mount(paragraph('<svg><title>arrow</title></svg>'));
+            const { sentences } = await readSentences();
+            const spoken = sentences.filter(s => s.sourceBlockText.startsWith('Alpha'));
+            expect(findAll(spoken)).toEqual(allFound);
+        });
+
+        test('hidden parts beside the blocks of a container', async () => {
+            mount(`<div id="target">Alpha ${words} <div style="display:none"><p>secret</p></div>Bravo is second.<p>Other.</p></div>`);
+            const { sentences } = await readSentences();
+            expect(sentences.map(s => s.sourceText)).toContain('Bravo is second.');
+            expect(select(first, 'Bravo is second.').map(s => highlight(s)?.id)).toEqual(['target', 'target']);
+        });
+
+        test.each([
+            ['inline style', 'style="display:none"'], ['stylesheet', 'class="away"'], ['hidden attribute', 'hidden'],
+        ])('a copy hidden by %s is not the spoken one', async (_name, hidden) => {
+            mount(`${sheet}<div ${hidden}>${paragraph('').replace('target', 'copy')}</div>${paragraph('')}`);
+            const spoken = select(first, 'Bravo is second.', 'Charlie is third.');
+            expect(findAll(spoken)).toEqual(allFound);
+            // Two that can be seen are still not guessed.
+            document.getElementById('copy').parentElement.outerHTML = document.getElementById('copy').outerHTML;
+            expect(findAll(spoken)).toEqual(Array(3).fill([undefined, undefined]));
+        });
+    });
+
+    describe('a selection (#398)', () => {
+        const select = (startId, start, endId, end) => {
+            const at = id => document.getElementById(id);
+            window.getSelection().setBaseAndExtent(at(startId), start, at(endId), end ?? at(endId).childNodes.length);
+            return selectionBlocks(window.getSelection());
+        };
+        const sentencesOf = blocks => processContent(blocks, segmenter).sentences;
+
+        // jsdom has no styles for MathML.
+        const { getComputedStyle } = window;
+        beforeAll(() => {
+            window.getComputedStyle = element => (element.namespaceURI.endsWith('MathML')
+                ? { display: 'block', visibility: 'visible' } : getComputedStyle(element));
+        });
+        afterAll(() => { window.getComputedStyle = getComputedStyle; });
+
+        test('has a block for each heading, paragraph and list item, and each sentence is found', () => {
+            mount(`<h2 id="a">Overview of it</h2><p id="b">The company was founded in Berlin. It <b>grew</b> quickly.</p>
+                <h3 id="c">Our products</h3><ul><li id="d">Red apples<ul><li id="e">Green pears</li></ul></li></ul>
+                <blockquote><p id="f">All of these are sold today.</p></blockquote>
+                <table><tr><td id="g">First cell</td><td id="h">Second cell</td></tr></table>`);
+            const blocks = select('a', 0, 'h');
+            expect(blocks.map(({ type, content, depth }) => [type, content, depth])).toEqual([
+                ['h2', 'Overview of it', undefined],
+                ['text', 'The company was founded in Berlin. It grew quickly.', undefined],
+                ['h3', 'Our products', undefined],
+                ['list-item', 'Red apples', 0], ['list-item', 'Green pears', 1],
+                ['text', 'All of these are sold today.', undefined],
+                ['text', 'First cell', undefined], ['text', 'Second cell', undefined],
+            ]);
+            expect(blocks.map(b => b.isQuote).indexOf(true)).toBe(5);
+            expect(sentencesOf(blocks).map(s => highlight(s)?.id))
+                .toEqual(['a', 'b', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+        });
+
+        test('keeps a line of only symbols, for a pronunciation rule', () => {
+            mount('<p id="a">Start</p><p> </p><p>→</p><p id="b">Finish</p>');
+            const blocks = select('a', 0, 'b');
+            expect(blocks.map(b => b.content)).toEqual(['Start', '→', 'Finish']);
+            // Without a rule, it is not read.
+            expect(sentencesOf(blocks).map(s => s.text)).toEqual(['Start', 'Finish']);
+        });
+
+        test('has only the selected part of the first and last paragraph', () => {
+            mount('<p id="a">One is here. Two is here.</p><p id="b">Three is here. Four is here.</p>');
+            const text = id => document.getElementById(id).firstChild;
+            window.getSelection().setBaseAndExtent(text('b'), 14, text('a'), 13); // backwards
+            const blocks = selectionBlocks(window.getSelection());
+            expect(blocks.map(b => b.content)).toEqual(['Two is here.', 'Three is here.']);
+            expect(sentencesOf(blocks).map(s => highlight(s)?.id)).toEqual(['a', 'b']);
+            window.getSelection().setBaseAndExtent(text('a'), 4, text('a'), 11);
+            expect(selectionBlocks(window.getSelection()).map(b => b.content)).toEqual(['is here']);
+        });
+
+        test.each([
+            ['a line break', 'One <br>two three.', ['One two three.']],
+            ['a formula', 'One <math display="block"><mi>x</mi><mo>+</mo><mn>1</mn></math> three.', ['One x+1 three.']],
+            ['a drop cap', '<span style="display:block;float:left">O</span>ne two three.', ['One two three.']],
+            ['hidden text', 'One <span style="display:none">secret</span>two <style>.x{}</style>three.', ['One two three.']],
+            ['signs of HTML', 'One &lt;b&gt; two &amp;amp; three.', ['One <b> two &amp; three.']],
+            ['parts shown as blocks', '<span style="display:block">One</span><span style="display:block">two three.</span>',
+                ['One', 'two three.']],
+        ])('%s', (_name, html, expected) => {
+            mount(`<p id="a">${html}</p>`);
+            const blocks = select('a', 0, 'a');
+            expect(blocks.map(b => b.content)).toEqual(expected);
+            const sentences = sentencesOf(blocks);
+            expect(sentences.map(s => s.sourceText)).toEqual(expected);
+            expect(sentences.map(s => highlight(s)?.id)).toEqual(expected.map(() => 'a'));
+        });
+
+        test('a hard line break in preformatted text does not cut the sentence', () => {
+            mount('<pre id="a">One two\nthree.</pre>');
+            expect(select('a', 0, 'a').map(b => [b.type, b.content])).toEqual([['text', 'One two three.']]);
+        });
+
+        test('the background gets the blocks only for the text it asks for', () => {
+            mount('<p id="a">One is here.</p><p id="b">Two is here.</p>');
+            select('a', 0, 'b');
+            const ask = text => {
+                const sendResponse = jest.fn();
+                const [listener] = browser.runtime.onMessage.addListener.mock.calls.at(-1);
+                listener({ action: 'GET_SELECTION', text }, {}, sendResponse);
+                return sendResponse.mock.calls[0][0].content.map(b => b.content);
+            };
+            expect(ask('One is here. Two is here.')).toEqual(['One is here.', 'Two is here.']);
+            expect(ask('Words in a text field')).toEqual([]);
+            expect(ask('One is')).toEqual([]);
+            window.getSelection().removeAllRanges();
+            expect(ask('One is here. Two is here.')).toEqual([]);
+        });
     });
 
     describe('numeric links (#347)', () => {

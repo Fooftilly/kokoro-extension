@@ -219,6 +219,49 @@ describe('background.js logic', () => {
         expect(files.indexOf('page-spoken-highlight.js')).toBeLessThan(files.indexOf('content.js'));
     });
 
+    describe('a selection of several paragraphs (#398)', () => {
+        const content = ['Overview', 'It grew.'].map(text => ({ type: 'text', content: text, isSelected: true }));
+        const choose = (info) => browser.contextMenus.onClicked.addListener.mock.calls[0][0](
+            { menuItemId: 'send-to-kokoro', selectionText: 'Overview It grew.', ...info }, { id: 7, title: 'Page' });
+        const asked = () => browser.tabs.sendMessage.mock.calls.filter(([, m]) => m.action === 'GET_SELECTION');
+
+        beforeEach(() => {
+            browser.storage.sync.get.mockResolvedValue({ ttsBackend: 'onnx', mode: 'stream', normalizationOptions: {} });
+            browser.tabs.sendMessage.mockImplementation(async (_id, m) =>
+                (m.action === 'GET_SELECTION' ? { content } : {}));
+        });
+        afterEach(() => browser.tabs.sendMessage.mockReset());
+
+        test('the context menu asks the page for its blocks', async () => {
+            await choose({ frameId: 0 });
+            expect(asked()).toEqual([[7, { action: 'GET_SELECTION', text: 'Overview It grew.' }, { frameId: 0 }]]);
+            expect(reading()).toMatchObject({ pendingText: 'Overview\n\nIt grew.', pendingContent: content });
+        });
+
+        test.each([
+            ['a frame', { frameId: 3 }, null],
+            ['a page without an answer', { frameId: 0 }, async (_id, m) => {
+                if (m.action === 'GET_SELECTION') throw new Error('no receiver');
+            }],
+            ['a text field', { frameId: 0 }, async () => ({ content: [] })],
+        ])('text in %s is read as before', async (_name, info, answer) => {
+            if (answer) browser.tabs.sendMessage.mockImplementation(answer);
+            await choose(info);
+            expect(asked()).toHaveLength(answer ? 1 : 0);
+            expect(reading()).toMatchObject({
+                pendingText: 'Overview It grew.', pendingContent: [{ type: 'text', content: 'Overview It grew.' }],
+            });
+        });
+
+        test('the floating button sends its blocks', async () => {
+            const [listener] = browser.runtime.onMessage.addListener.mock.calls[0];
+            await listener({ action: 'REQUEST_TTS', text: 'Overview\nIt grew.', content },
+                { tab: { id: 8, title: 'Page' }, url: 'https://example.com/' }, jest.fn());
+            for (let i = 0; i < 20 && !reading(); i++) await new Promise(r => setTimeout(r));
+            expect(reading()).toMatchObject({ pendingText: 'Overview\n\nIt grew.', pendingContent: content });
+        });
+    });
+
     test.each(['', 'not a valid server URL', undefined])(
         'ONNX selection routes to local overlay without a usable server (%s)', async apiUrl => {
             browser.storage.sync.get.mockResolvedValue({

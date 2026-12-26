@@ -38,13 +38,19 @@
      * caller supplied block context that no longer uniquely identifies a
      * location, refuse the sentence-only fallback so a repeated sentence in a
      * different paragraph is not painted (#199).
+     *
+     * With `options.isVisible`, a single visible hit counts as unique: pages can
+     * have hidden copies, such as one for small screens (#399).
      */
     function findUniqueTextEntry(entries, sourceText, blockText, options = {}) {
         const source = normalizePageText(sourceText);
         const block = normalizePageText(blockText);
         if (!source || !Array.isArray(entries)) return null;
-        const matches = (needle, exact = false) => entries.filter(({ text }) =>
-            exact ? text === needle : text.includes(needle));
+        const matches = (needle, exact = false) => {
+            const hits = entries.filter(({ text }) => (exact ? text === needle : text.includes(needle)));
+            const visible = hits.length > 1 && options.isVisible ? hits.filter(options.isVisible) : [];
+            return visible.length === 1 ? visible : hits;
+        };
         const requireBlock = options.requireBlockContext === true;
         if (block) {
             const blockHits = matches(block);
@@ -84,38 +90,110 @@
             !!node.parentElement?.closest('li') && !!node.querySelector('li');
     }
 
+    const NEVER_READ = 'style, script, noscript, template, select, textarea';
+    const NOT_IN_ARTICLE = `${NEVER_READ}, button, [hidden]`;
+
     /**
-     * Text nodes the article reader speaks for `root` itself. Leaves out nested
-     * list items and the footnote references the article parser removed, whose
-     * target ids are in `footnoteIds`. A null entry marks a removed list, which
-     * separates the text on either side of it. A line break separates words too.
+     * What an article is spoken without (#399): the footnote references in
+     * `footnoteIds`, and what Readability removes. It does not see stylesheets,
+     * so text that only these hide is spoken.
      */
-    function collectTextNodes(root, footnoteIds = null) {
+    function leftOutOfArticle(footnoteIds = null) {
+        return node => {
+            if (node.nodeType !== 1) return false;
+            if (node.matches(NOT_IN_ARTICLE)) return true;
+            if (node.style?.display === 'none' || node.style?.visibility === 'hidden') return true;
+            if (node.getAttribute('aria-hidden') === 'true' &&
+                !node.getAttribute('class')?.includes('fallback-image')) return true;
+            return !!footnoteIds?.size && node.tagName === 'A' && footnoteIds.has(footnoteTargetId(node));
+        };
+    }
+
+    function hasBox(element, style) {
+        if (style.display === 'contents') return true; // its text is shown
+        return typeof element.checkVisibility === 'function'
+            ? element.checkVisibility() : style.display !== 'none';
+    }
+
+    /** What a selection is spoken without: all that the browser does not show or let one select. */
+    function leftOutOfSelection(node) {
+        const element = node.nodeType === 1 ? node : node.parentElement;
+        const style = element?.ownerDocument.defaultView?.getComputedStyle(element);
+        if (!style) return false;
+        // A hidden element can have visible ones in it, so its text is looked at.
+        if (node.nodeType !== 1) return style.visibility !== 'visible' || element.matches('details:not([open])');
+        return element.matches(NEVER_READ) || style.userSelect === 'none' || !hasBox(element, style);
+    }
+
+    /** Whether the reader of the page can see `element`. */
+    function isShown(element) {
+        const view = element.ownerDocument.defaultView;
+        // A hidden element can have visible ones in it.
+        const isVisible = node => view.getComputedStyle(node).visibility === 'visible';
+        if (!isVisible(element) && ![...element.querySelectorAll('*')].some(isVisible)) return false;
+        if (typeof element.checkVisibility === 'function') {
+            // With display: contents, an element has no box, but its text is shown in that of its parent.
+            let boxed = element;
+            while (boxed.parentElement && view.getComputedStyle(boxed).display === 'contents') boxed = boxed.parentElement;
+            return boxed.checkVisibility();
+        }
+        for (let node = element; node; node = node.parentElement) {
+            if (view.getComputedStyle(node).display === 'none') return false;
+        }
+        return true;
+    }
+
+    /**
+     * Text nodes that are spoken for `root` itself. Leaves out nested list items
+     * and what `isLeftOut` names, see above. A null entry marks a removed list,
+     * which separates the text on either side of it. A line break separates
+     * words too.
+     */
+    function collectTextNodes(root, isLeftOut = () => false) {
         const nodes = [];
         const visit = (parent) => {
             for (const node of parent.childNodes) {
-                if (node.nodeType === 3) {
-                    nodes.push(node);
-                } else if (node.nodeType === 1) {
-                    if (isNestedItemList(node)) nodes.push(null);
-                    else if (node.tagName === 'BR') nodes.push(LINE_BREAK);
-                    else if (!(footnoteIds?.size && node.tagName === 'A' &&
-                        footnoteIds.has(footnoteTargetId(node)))) visit(node);
-                }
+                if ((node.nodeType !== 1 && node.nodeType !== 3) || isLeftOut(node)) continue;
+                if (node.nodeType === 3) nodes.push(node);
+                else if (isNestedItemList(node)) nodes.push(null);
+                else if (node.tagName === 'BR') nodes.push(LINE_BREAK);
+                else visit(node);
             }
         };
         if (root) visit(root);
         return nodes;
     }
 
-    /** Whitespace-normalized page text of `element` as the article reader has it. */
-    function readablePageText(element, footnoteIds = null) {
+    /** Whitespace-normalized page text of `element` without what `isLeftOut` names. */
+    function readablePageText(element, isLeftOut) {
         if (!element) return '';
-        const text = element.querySelector('li, br, a[href*="#"]')
-            ? collectTextNodes(element, footnoteIds)
+        const text = element.firstElementChild
+            ? collectTextNodes(element, isLeftOut)
                 .map(node => (node ? node.nodeValue : ' ')).join('')
             : element.textContent;
         return normalizePageText(text);
+    }
+
+    /**
+     * Text that stands directly in `element` before, between or after its blocks,
+     * as the article reader has it: one entry for each run (#372).
+     */
+    function looseTexts(element, blockSelector, isLeftOut = () => false) {
+        const texts = [];
+        let run = [];
+        const finishRun = () => {
+            const text = normalizePageText(collectTextNodes({ childNodes: run }, isLeftOut)
+                .map(node => (node ? node.nodeValue : ' ')).join(''));
+            if (/[\p{L}\p{N}]/u.test(text)) texts.push(text);
+            run = [];
+        };
+        for (const node of element.childNodes) {
+            if (node.nodeType === 1 && isLeftOut(node)) continue;
+            if (node.nodeType === 1 && (node.matches(blockSelector) || node.querySelector(blockSelector))) finishRun();
+            else run.push(node);
+        }
+        finishRun();
+        return texts;
     }
 
     /**
@@ -144,15 +222,15 @@
     /**
      * Build a Range for `needle` inside `element` using whitespace-normalized
      * search while preserving original DOM spelling/offsets. Refuses ambiguous
-     * duplicates inside the element. Pass the same `footnoteIds` that were used
+     * duplicates inside the element. Pass the same `isLeftOut` that was used
      * for the element's index text.
      */
-    function findSentenceRangeInElement(element, needle, footnoteIds = null) {
+    function findSentenceRangeInElement(element, needle, isLeftOut) {
         const target = normalizePageText(needle);
         if (!element || !target) return null;
 
         const { normalized, map, removedLists } =
-            mapNormalizedText(collectTextNodes(element, footnoteIds));
+            mapNormalizedText(collectTextNodes(element, isLeftOut));
 
         const first = normalized.indexOf(target);
         if (first < 0) return null;
@@ -487,7 +565,11 @@
         normalizePageText,
         footnoteTargetId,
         isNestedItemList,
+        leftOutOfArticle,
+        leftOutOfSelection,
+        isShown,
         readablePageText,
+        looseTexts,
         findUniqueTextEntry,
         findSentenceRangeInElement,
         cssHighlightApiAvailable,
