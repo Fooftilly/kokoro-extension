@@ -325,6 +325,13 @@ describe('spoken article text is found again on the page', () => {
             expect(findAll(select('Bravo long is second.'))).toEqual([['target', 'target']]);
         });
 
+        test('text of a details element that is opened later', () => {
+            mount(`<ul><li id="target">Alpha <button>Copy</button><details><summary>More</summary>${words}</details></li></ul>`);
+            expect(findAll(select('Alpha CopyMore'))).toEqual([['target', 'target']]);
+            document.querySelector('details').open = true;
+            expect(findAll(select(`Alpha CopyMore${words}`))).toEqual([['target', 'target']]);
+        });
+
         test('the title of a picture is spoken in an article', async () => {
             mount(paragraph('<svg><title>arrow</title></svg>'));
             const { sentences } = await readSentences();

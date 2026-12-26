@@ -958,7 +958,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                 // Accordion/tab hide/show and style reflow can move spoken text
                 // without childList/characterData churn (#199).
                 attributes: true,
-                attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'],
+                attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open'],
                 subtree: true,
             });
         }
