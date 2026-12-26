@@ -58,6 +58,7 @@
     "@stryker-mutator/jest-runner": "9.6.1",
     "adm-zip": "^0.6.1",
     "babel-jest": "^30.2.0",
+    "esbuild": "0.28.2",
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "jest": "^30.2.0",
