@@ -670,7 +670,8 @@ describe('overlay playback with the real audio manager', () => {
             button('seekFwd').click();
             await flush();
             audio.currentTime = 2.5;
-            audio.volume = 0.4;
+            button('volumeControl').value = '0.4';
+            button('volumeControl').dispatchEvent(new Event('input'));
             button('speed').value = '1.5';
             button('sleepTimer').value = '15';
             button('sleepTimer').dispatchEvent(new Event('change'));
@@ -1277,6 +1278,18 @@ describe('overlay playback with the real audio manager', () => {
 
         beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
         afterEach(() => console.error.mockRestore());
+
+        test('the volume goes up to 200%, and stays at 100% without Web Audio (#416)', async () => {
+            await open({ ...story, defaultVolume: '1.5' });
+            const shown = () => [audio.volume, button('volumeControl').value, button('volumeValue').textContent,
+                button('volumeControl').getAttribute('aria-valuetext')];
+            expect(shown()).toEqual([1, '1.5', '150%', '150%']);
+            await sendChapter(2, { pendingReaderSessionId: 'tab' });
+            expect(shown()).toEqual([1, '1.5', '150%', '150%']);
+            button('volumeControl').value = '0.7';
+            button('volumeControl').dispatchEvent(new Event('input'));
+            expect(shown()).toEqual([0.7, '0.7', '70%', '70%']);
+        });
 
         test('Retry plays, also in a reader that does not start by itself', async () => {
             failSynthesis = true;
