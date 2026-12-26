@@ -2204,6 +2204,42 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
 } = {}) {
     if (!bodyElement) return [];
 
+    // Reading systems do not show elements with the hidden attribute, such as
+    // the landmarks and page-list of an EPUB 3 navigation document in the spine.
+    // Leave them out before the text and its HTML are taken, so they are neither
+    // shown in the player nor read. "until-found" content can still be revealed.
+    // Empty marks keep their IDs and names, so links to them still reach the next block.
+    const isHidden = (element) => element.hasAttribute('hidden') &&
+        element.getAttribute('hidden').trim().toLowerCase() !== 'until-found';
+    const hiddenMarks = (elements) => {
+        const ownerDocument = bodyElement.ownerDocument || bodyElement;
+        const ids = new Set();
+        for (const node of elements) {
+            if (node.id) ids.add(node.id);
+            if (node.getAttribute('name')) ids.add(node.getAttribute('name'));
+        }
+        // One fragment, not one argument for each mark: a long hidden page-list
+        // can have more IDs than a call takes.
+        const marks = ownerDocument.createDocumentFragment();
+        for (const id of ids) {
+            const mark = ownerDocument.createElementNS(bodyElement.namespaceURI, 'span');
+            mark.id = id;
+            marks.append(mark);
+        }
+        return marks;
+    };
+    // The body itself, or its html element, can be hidden too.
+    for (let node = bodyElement; node?.nodeType === Node.ELEMENT_NODE; node = node.parentElement) {
+        if (isHidden(node)) {
+            bodyElement.replaceChildren(hiddenMarks(bodyElement.querySelectorAll('[id], [name]')));
+            break;
+        }
+    }
+    for (const element of bodyElement.querySelectorAll('[hidden]')) {
+        if (!bodyElement.contains(element) || !isHidden(element)) continue;
+        element.replaceWith(hiddenMarks([element, ...element.querySelectorAll('[id], [name]')]));
+    }
+
     // Sanitizing the block HTML later keeps role, but not epub:type.
     for (const link of bodyElement.querySelectorAll('a')) {
         if (/(?:^|\s)noteref(?:\s|$)/.test(link.getAttribute('epub:type') || '')) {

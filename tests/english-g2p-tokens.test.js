@@ -301,6 +301,47 @@ describe('ONNX English G2P punctuation and letters', () => {
             expect(spell('MET US AT ONE')).toBe('mˈɛt ˈʌs ˈæt wˈʌn');
         });
 
+        test.each([
+            ['The Zvi A 1 met us.', 'ðə zˈi vˈi ˈaɪ ˈeɪ wˈʌn mˈɛt ˈʌs.'],
+            ['He met Zvi A 1.', 'hˈi mˈɛt zˈi vˈi ˈaɪ ˈeɪ wˈʌn.'],
+            ['Who Left A 1-Man Plan', 'hˈu lˈɛft ə wˈʌn mˈæn plˈæn'],
+            ['Met A 5 Man Plan', 'mˈɛt ə fˈaɪv mˈæn plˈæn'],
+            ['AT & T met us.', 'ˈeɪ tˈi ˈænd tˈi mˈɛt ˈʌs.'],
+        ])('A before a separate number in a sentence or a title: %s (#386)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test('letters for A before a number, an initial, or AT before &', () => {
+            const more = new Map([...words, ...parseEnglishLexicon([
+                'she SH IY1', 'drives D R AY1 V Z', 'audi AO1 D IY0', 'prints P R IH1 N T S', 'on AA1 N',
+                'paper P EY1 P ER0', 'three TH R IY1', 'four F AO1 R', 'gate G EY1 T', 'twelve T W EH1 L V',
+                'road R OW1 D', 'landed L AE1 N D AH0 D', 'near N IH1 R', 'milne M IH1 L N', 'wrote R OW1 T',
+                'pooh P UW1', 'failed F EY1 L D', 'year Y IH1 R', 'by B AY1', 'rose R OW1 Z', 'q K Y UW1',
+                'hundred HH AH1 N D R AH0 D', 'twenty T W EH1 N T IY0', 'good G UH1 D', 'at AE1 T', 't T IY1',
+                'vitamin V AY1 T AH0 M AH0 N',
+            ].join('\n'))]);
+            const read = (text) => phonemizeEnglish(text, more, { spellUnknownWords: true });
+            const cases = [
+                // Text-processor.js writes "A4" as "A 4", and a number may follow the letter.
+                ['She drives an Audi A3 and prints on A4 paper.', 'ʃˈi dɹˈaɪvz ˈæn ˈɔdi ˈeɪ θɹˈi ˈænd pɹˈɪnts ˈɑn ˈeɪ fˈɔɹ pˈeɪpɚ.'],
+                ['She drives an Audi A 3 and prints on A 4 paper.', 'ʃˈi dɹˈaɪvz ˈæn ˈɔdi ˈeɪ θɹˈi ˈænd pɹˈɪnts ˈɑn ˈeɪ fˈɔɹ pˈeɪpɚ.'],
+                ['The A 320 landed at gate A 12 near the A 1 road.', 'ðə ˈeɪ θɹˈi hˈʌndɹəd twˈɛnti lˈændəd ˈæt ɡˈeɪt ˈeɪ twˈɛlv nˈɪɹ ðə ˈeɪ wˈʌn ɹˈoʊd.'],
+                // Initials, at the start of a sentence and after a word.
+                ['A. A. Milne wrote Pooh.', 'ˈeɪ. ˈeɪ. mˈɪln ɹˈoʊt pˈu.'],
+                ['by A. A. Milne wrote Pooh.', 'bˈaɪ ˈeɪ. ˈeɪ. mˈɪln ɹˈoʊt pˈu.'],
+                // AT before & is the letters, not the word "at".
+                ['AT&T rose.', 'ˈeɪ tˈi ˈænd tˈi ɹˈoʊz.'],
+                // The article stays where no letter is meant.
+                ['A 5-year plan failed.', 'ə fˈaɪv jˈɪɹ plˈæn fˈeɪld.'],
+                ['A man left.', 'ə mˈæn lˈɛft.'],
+                ['A Man and A Plan', 'ə mˈæn ˈænd ə plˈæn'],
+                // A letter that stays as before: "Vitamin A", and "Q&A" beside "&".
+                ['Vitamin A is good.', 'vˈaɪtəmən ˈeɪ ˈɪz ɡˈʊd.'],
+                ['Q&A rose.', 'kjˈu ˈænd ˈeɪ ɹˈoʊz.'],
+            ];
+            for (const [text, expected] of cases) expect(read(text)).toBe(expected);
+        });
+
         test.each(['--', '---', ' -- ', ' --- ', ' --', '-----'])('%j is a dash with a pause (#340)', (dash) => {
             expect(spell(`He left${dash}and met us.`)).toBe('hˈi lˈɛft— ˈænd mˈɛt ˈʌs.');
         });

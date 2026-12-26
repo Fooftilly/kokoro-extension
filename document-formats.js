@@ -349,10 +349,7 @@ function htmlBlocks(text) {
         'object', 'embed', 'head', 'canvas', 'link', 'meta',
     ]);
     const meaningful = new Set(['p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
-    const boundaries = new Set([
-        'p', 'div', 'section', 'article', 'blockquote', 'li', 'pre',
-        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'td',
-    ]);
+    const inlineMedia = new Set(['img', 'picture', 'source', 'video']);
 
     // Never use raw textContent on a recognized paragraph: its descendants
     // can contain scripts/styles, and <br>/nested paragraphs need separators.
@@ -364,12 +361,14 @@ function htmlBlocks(text) {
         if (ignored.has(name) || name === 'br' || name === 'hr') return ' ';
         const content = Array.from(node.childNodes, (child) => safeText(child, asHtml)).join('');
         if (asHtml && isNoteMark(node)) return `<sup role="doc-noteref">${content}</sup>`;
-        return boundaries.has(name) ? ' ' + content + ' ' : content;
+        // Words in two blocks, such as a <dt> and its <dd>, are never one word.
+        // Images and media sit inside a line: "Hello<img>!" stays "Hello!".
+        return BLOCK_HTML_TAGS.has(name) && !inlineMedia.has(name) ? ' ' + content + ' ' : content;
     }
 
     const containers = new Set([
         'div', 'section', 'article', 'main', 'header', 'footer', 'nav', 'aside',
-        'ul', 'ol', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
+        'ul', 'ol', 'dl', 'details', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
     ]);
 
     function visitChildren(container) {

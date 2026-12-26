@@ -282,9 +282,13 @@ function letterA(word, { input, offset }) {
     // A Plan") the next word has a capital too.
     const inSentence = /[a-z\d],?\s+$/i.test(input.slice(Math.max(0, start - 4), start)) &&
         /^(?:\s+[a-z]|\s*(?:[.,!?;:)"”]|$))/.test(input.slice(offset, offset + 4));
-    // "A-1" comes here as "A 1". The article has a small letter there too.
-    const beforeNumber = /(?:^|\s)[a-z]+\s+$/.test(input.slice(Math.max(0, start - 20), start)) &&
-        /^\s\d/.test(input.slice(offset, offset + 2));
+    // "A-1" comes here as "A 1". After a small word ("the A 1 road") it is the
+    // letter. After a capitalized one it is the letter if the sentence goes on in
+    // small letters ("an Audi A 3 and"), not in a title ("Why A 4-Day Week Works").
+    const beforeNumber = /(?:^|\s)[a-z]+\s+$/.test(input.slice(Math.max(0, start - 20), start)) ?
+        /^\s+\d/.test(input.slice(offset, offset + 4)) :
+        /[A-Za-z\d],?\s+$/.test(input.slice(Math.max(0, start - 4), start)) &&
+            /^\s+\d+(?:\s+[a-z]|\s*[.,!?;:)])/.test(input.slice(offset, offset + 16));
     return besideAnd || inSentence || beforeNumber ? LETTER_NAMES.A : null;
 }
 
