@@ -131,6 +131,7 @@ jobs:
                 'toolbar-status.js',
                 'model-catalog-lite.js',
                 'local-model-readiness.js',
+                'pronunciation-dictionary.js',
                 'background.js',
               ];
               if (!Array.isArray(bg.scripts) || bg.scripts.length !== expectedScripts.length
