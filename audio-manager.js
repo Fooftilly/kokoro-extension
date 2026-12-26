@@ -46,6 +46,19 @@ export function allocateRemoteRequestId() {
     return 'tts-' + remoteRequestSeq + '-' + hex;
 }
 
+/** What the server gets for a sentence. */
+function speechPayload(text, data, responseFormat = 'mp3', wantsWords = false) {
+    return {
+        model: 'kokoro',
+        input: text,
+        voice: data.pendingVoice,
+        response_format: responseFormat,
+        speed: 1.0,
+        normalization_options: data.pendingNormalizationOptions,
+        ...(wantsWords && { stream: true, return_timestamps: true }),
+    };
+}
+
 export class AudioManager {
     constructor({ localProviderIdleMs = 5 * 60 * 1000 } = {}) {
         if (!Number.isInteger(localProviderIdleMs) || localProviderIdleMs < 1 ||
@@ -598,22 +611,12 @@ export class AudioManager {
                 requestId,
                 endpoint,
                 ...(wantsWords && { wantsWords }),
-                payload: {
-                    model: 'kokoro',
-                    input: text,
-                    voice: data.pendingVoice,
-                    response_format: entry?.responseFormat || 'mp3',
-                    speed: 1.0,
-                    normalization_options: data.pendingNormalizationOptions,
-                    ...(wantsWords && { stream: true, return_timestamps: true }),
-                },
+                payload: speechPayload(text, data, entry?.responseFormat, wantsWords),
             });
             if (result?.aborted || entry?.evicted) {
                 throw new DOMException('Audio request cancelled', 'AbortError');
             }
-            if (!result || !result.success) {
-                throw new Error(result?.error || 'Background fetch failed');
-            }
+            if (!result?.success) throw new Error(result?.error || 'Background fetch failed');
             const url = result.dataUrl || this.completeClip(clip, result.sentBytes);
             if (wantsWords) entry.words = result.words || clip.words;
             return url;

@@ -860,6 +860,22 @@ async function joinPieces(reader) {
     return { dataUrl: await blobToDataUrl(new Blob(chunks, { type: 'audio/mpeg' })), words };
 }
 
+/** The audio of a response: in pieces if the player has a port for them, else as a data URL. */
+async function passOnAudio({ requestId, wantsWords }, response, started, signal) {
+    const port = clipPorts.get(requestId);
+    if (wantsWords) {
+        const pieces = captionedPieces(response.body);
+        return port ? sendClip(pieces, port, started, signal) : joinPieces(pieces);
+    }
+    if (port && response.body?.getReader &&
+        /^audio\/mpeg\b/i.test(response.headers.get('Content-Type') || '')) {
+        return sendClip(audioPieces(response.body), port, started, signal);
+    }
+    // Stream the body so firstBodyByteMs is time-to-first-byte, not
+    // full-buffer completion. This is TTFB, not decoded/playable TTFA.
+    return readTtsResponseAsDataUrl(response, started, signal);
+}
+
 async function fetchTtsAudio(request) {
     const fetchController = new AbortController();
     const requestId = request.requestId;
@@ -908,23 +924,7 @@ async function fetchTtsAudio(request) {
             const errText = await response.text();
             throw new Error(`API Error: ${response.status} ${errText}`);
         }
-        const port = clipPorts.get(requestId);
-        if (request.wantsWords) {
-            const pieces = captionedPieces(response.body);
-            const result = port ? await sendClip(pieces, port, started, fetchController.signal)
-                : await joinPieces(pieces);
-            return { success: true, ...result };
-        }
-        if (port && response.body?.getReader &&
-            /^audio\/mpeg\b/i.test(response.headers.get('Content-Type') || '')) {
-            return { success: true,
-                ...await sendClip(audioPieces(response.body), port, started, fetchController.signal) };
-        }
-        // Stream the body so firstBodyByteMs is time-to-first-byte, not
-        // full-buffer completion. This is TTFB, not decoded/playable TTFA.
-        const { dataUrl, firstBodyByteMs } =
-            await readTtsResponseAsDataUrl(response, started, fetchController.signal);
-        return { success: true, dataUrl, firstBodyByteMs };
+        return { success: true, ...await passOnAudio(request, response, started, fetchController.signal) };
     } catch (e) {
         if (e?.name === 'AbortError' || fetchController.signal.aborted) {
             return { success: false, aborted: true, error: 'Aborted' };
