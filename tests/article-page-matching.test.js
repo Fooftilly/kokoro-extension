@@ -316,6 +316,16 @@ describe('spoken article text is found again on the page', () => {
             expect(findAll(select(first, `Bravo ${inSelection}is second.`, 'Charlie is third.'))).toEqual(allFound);
         });
 
+        test('text that another window width shows', () => {
+            const at = width => `<style id="width">.${width} { display: none; }</style>`;
+            mount(at('wide') + paragraph('<span class="wide">long</span><span class="narrow">short</span>'));
+            expect(findAll(select('Bravo short is second.'))).toEqual([['target', 'target']]);
+            // A media query changes styles without a change to the document.
+            document.getElementById('width').sheet.cssRules[0].selectorText = '.narrow';
+            window.dispatchEvent(new Event('resize'));
+            expect(findAll(select('Bravo long is second.'))).toEqual([['target', 'target']]);
+        });
+
         test('the title of a picture is spoken in an article', async () => {
             mount(paragraph('<svg><title>arrow</title></svg>'));
             const { sentences } = await readSentences();
