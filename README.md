@@ -43,7 +43,7 @@ Read highlighted text or a whole article with an in-page overlay and playback co
 
 Verified against the current source (not aspirational):
 
-- **Kokoro-FastAPI TTS** — speech generation via the OpenAI-compatible `/v1/audio/speech` API on a **user-configured** endpoint (default `http://127.0.0.1:8880/v1/`; localhost, LAN, or remote). An optional **API key** can be stored with the URL and is sent to the server as a `Bearer` token; leave it empty for keyless servers. A key requires **HTTPS** on non-loopback hosts — Save refuses a plain-HTTP address while a key is set, so the key is never sent unencrypted to a remote machine.
+- **Kokoro-FastAPI TTS** — speech generation via the OpenAI-compatible `/v1/audio/speech` API on a **user-configured** endpoint (default `http://127.0.0.1:8880/v1/`; localhost, LAN, or remote). An optional **API key** can be stored with the URL and is sent to the server as a `Bearer` token; leave it empty for keyless servers. A key requires **HTTPS** on non-loopback hosts — Save refuses a plain-HTTP address while a key is set, and requests over plain HTTP to a remote machine never carry it. The key goes only to the saved server, so a player that was opened with another server does not send it there.
 - **Chrome & Firefox (MV3)** — separate builds under `dist/chrome` and `dist/firefox`.
 - **Selection or whole article** — context menus “Send to Kokoro TTS” (selection) and “Read Article with Kokoro TTS” (Readability-based article extract).
 - **Stream or download** — stream audio into the overlay player, or download a file. Server audio starts while the sentence still arrives; if the browser or the server's format does not allow that, it starts once the sentence is complete.

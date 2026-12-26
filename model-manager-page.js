@@ -1,5 +1,6 @@
 // Extension-owned local model manager and *real* opt-in test harness.
 // No model fetch occurs when this page loads, and local test inputs stay here.
+import './tts-providers.js';
 import { listModelVariants, listPinnedModelVariants, manifestForVariant,
     dictionaryManifest, modelDataProvenance, listOnnxVoiceAssets,
     manifestForOnnxVoiceAsset } from './model-catalog.js';
@@ -1402,7 +1403,9 @@ async function measureFastApiProgressiveMediaSourceTtfa(
     // progressive unavailable and keep playable-clip results.
     let selected;
     try {
-        selected = await browser.storage.sync.get({ ttsBackend: 'fastapi', apiKey: '' });
+        selected = await browser.storage.sync.get({
+            ttsBackend: 'fastapi', apiUrl: 'http://127.0.0.1:8880/v1/', apiKey: '',
+        });
     } catch (error) {
         return progressiveTtfaUnavailable({
             reason: 'Progressive settings read failed: ' +
@@ -1416,9 +1419,6 @@ async function measureFastApiProgressiveMediaSourceTtfa(
     }
     const startedAt = performance.now();
     const timeoutMs = DEFAULT_PROGRESSIVE_TTFA_TIMEOUT_MS;
-    // Same optional Bearer auth as every other FastAPI request.
-    const apiKey = typeof selected.apiKey === 'string' ? selected.apiKey.trim() : '';
-    const authHeaders = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
     const abortController = new AbortController();
     // Arm deadline before fetch so hung headers cannot stall the FastAPI card.
     let headerDeadlineTimer = null;
@@ -1432,7 +1432,11 @@ async function measureFastApiProgressiveMediaSourceTtfa(
         try {
             response = await fetch(endpoint, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...authHeaders },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...globalThis.KokoroTtsProviders.apiKeyHeaders(
+                        selected.apiKey, endpoint, selected.apiUrl),
+                },
                 body: JSON.stringify({
                     model: 'kokoro', input, voice,
                     response_format: 'mp3', speed: 1,

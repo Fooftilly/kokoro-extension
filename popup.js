@@ -83,14 +83,13 @@ function normalizeApiUrl(raw) {
 function apiKeyUrlProblem(apiUrl, apiKey) {
     const key = (apiKey || '').trim();
     if (!key) return null;
-    let protocol;
     try {
-        protocol = new URL(apiUrl).protocol;
+        new URL(apiUrl);
     } catch {
         // Malformed URL — let the probe surface that error instead.
         return null;
     }
-    if (protocol === 'https:' || isLocalhost(apiUrl)) return null;
+    if (globalThis.KokoroTtsProviders.canSendApiKey(apiUrl)) return null;
     return 'The API key needs HTTPS: use an https:// address for this server, ' +
         'or clear the API key for plain HTTP.';
 }
@@ -426,6 +425,8 @@ async function refreshBackendStatus(apiUrl, {
 } = {}) {
     const generation = ++refreshGeneration;
     const requestedUrl = apiUrl;
+    // Probes must use the same key as playback; default to the stored one.
+    let requestApiKey = apiKey;
 
     if (activeRefreshAbort) {
         try {
@@ -444,17 +445,20 @@ async function refreshBackendStatus(apiUrl, {
         const el = document.getElementById('apiUrl');
         return !!el && el.value === requestedUrl;
     };
+    /** False once the key field holds another key than the one that is checked. */
+    const keyMatchesRequest = () => requestApiKey === undefined ||
+        document.getElementById('apiKey').value.trim() === requestApiKey;
 
     /**
      * @returns {boolean} true if caller should discard results and return
      * - Superseded generation: discard silently (newer refresh owns UI)
-     * - Latest gen but URL edited without Save/Retry: clear stuck Checking, show Retry
+     * - Latest gen but URL or key edited without Save/Retry: clear stuck Checking, show Retry
      */
     const shouldDiscardResults = () => {
         if (!isLatestGeneration()) {
             return true;
         }
-        if (!urlMatchesRequest()) {
+        if (!urlMatchesRequest() || !keyMatchesRequest()) {
             setApiStatusUI('idle', '', { showRetry: true });
             return true;
         }
@@ -490,8 +494,6 @@ async function refreshBackendStatus(apiUrl, {
             }
         }
 
-        // Probes must use the same key as playback; default to the stored one.
-        let requestApiKey = apiKey;
         if (requestApiKey === undefined) {
             try {
                 requestApiKey = (await browser.storage.sync.get({ apiKey: '' })).apiKey;
@@ -2397,7 +2399,10 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('apiUrl').value = url;
         // Must call permissions.request before any await (Firefox user-action).
         const backend = document.querySelector('input[name="ttsBackend"]:checked')?.value;
-        const permissionRequestPromise = backend === 'fastapi' ? beginHostPermissionRequest(url) : null;
+        // A pair that Save refuses needs no permission.
+        const refused = apiKeyUrlProblem(url, document.getElementById('apiKey').value);
+        const permissionRequestPromise = backend === 'fastapi' && !refused
+            ? beginHostPermissionRequest(url) : null;
         const saveResult = await saveOptions(false, {
             permissionRequestPromise, commitApiUrl: true,
         });
@@ -2421,10 +2426,17 @@ document.addEventListener('DOMContentLoaded', () => {
             const { apiUrl: url, apiKey } = pair;
             // User gesture: start request synchronously before any await.
             const permissionRequestPromise = beginHostPermissionRequest(url);
-            // Playback must use the server and key that this status describes.
-            void persistPopupSettings({ apiUrl: url, apiKey }).catch(error => {
+            // Playback must use the server and key that this status describes, so
+            // without a save there is nothing to report about.
+            try {
+                await persistPopupSettings({ apiUrl: url, apiKey });
+            } catch (error) {
                 console.error('Error saving API URL', error);
-            });
+                announceStatusToast('Error: ' + (error?.message || error), {
+                    color: 'var(--status-error)',
+                });
+                return;
+            }
             await refreshBackendStatus(url, {
                 hideOkAfterMs: 3000,
                 permissionRequestPromise,

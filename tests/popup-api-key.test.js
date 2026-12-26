@@ -136,4 +136,41 @@ describe('popup API key', () => {
             expect(options.headers.Authorization).toBeUndefined();
         }
     });
+
+    test('Retry reports a failed save, and does not check the unsaved pair', async () => {
+        await openPopup({ apiKey: 'kok-1' });
+        browser.storage.sync.set.mockRejectedValue(new Error('quota exceeded'));
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        global.fetch = jest.fn();
+        byId('apiKey').value = 'kok-2';
+        byId('retryApi').click();
+        await flush();
+        expect(byId('status').textContent).toMatch(/quota exceeded/);
+        expect(byId('apiStatus').textContent).not.toMatch(/success/i);
+        expect(global.fetch).not.toHaveBeenCalled();
+        console.error.mockRestore();
+    });
+
+    test('a check with a key that was edited meanwhile is dropped', async () => {
+        await openPopup({ apiKey: 'kok-1' });
+        let answer;
+        global.fetch = jest.fn(() => new Promise((resolve) => { answer = resolve; }));
+        const check = popup.refreshBackendStatus('http://127.0.0.1:8880/v1/');
+        await flush();
+        byId('apiKey').value = 'kok-2';
+        answer({ ok: true, status: 200, json: async () => ({ status: 'ok' }) });
+        await check;
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(byId('apiStatus').textContent).toBe('');
+        expect(byId('retryApi').style.display).not.toBe('none');
+    });
+
+    test('Save asks for no site permission when it refuses the pair', async () => {
+        await openPopup();
+        byId('apiUrl').value = 'http://kokoro.example:8880/v1/';
+        byId('apiKey').value = 'kok-2';
+        byId('saveApiUrl').click();
+        await flush();
+        expect(browser.permissions.request).not.toHaveBeenCalled();
+    });
 });

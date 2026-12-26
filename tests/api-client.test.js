@@ -8,25 +8,11 @@ const {
     filterVoicesByPrefix,
     parseVoicesResponse,
     classifyApiFailure,
-    authHeaders,
     fetchNormalizedVoices,
     probeApiConnection,
     resolveBackendStatus,
     messageForKind,
 } = require('../api-client.js');
-
-describe('authHeaders (optional API key)', () => {
-    test('empty, missing, or non-string key sends no header', () => {
-        expect(authHeaders()).toEqual({});
-        expect(authHeaders('')).toEqual({});
-        expect(authHeaders('   ')).toEqual({});
-        expect(authHeaders(42)).toEqual({});
-    });
-
-    test('a key becomes a trimmed Bearer header', () => {
-        expect(authHeaders(' kok-123 ')).toEqual({ Authorization: 'Bearer kok-123' });
-    });
-});
 
 describe('normalizeVoiceEntry / normalizeVoiceIds (#6)', () => {
     test('legacy string voices pass through', () => {
@@ -240,9 +226,9 @@ describe('fetchNormalizedVoices (#6 + #4 error kinds)', () => {
         const fetchImpl = jest.fn().mockResolvedValue({
             ok: true, json: async () => ({ voices: ['af_alloy'] }),
         });
-        await fetchNormalizedVoices('http://x/v1/', fetchImpl, { apiKey: 'kok-1' });
+        await fetchNormalizedVoices('https://x/v1/', fetchImpl, { apiKey: 'kok-1' });
         expect(fetchImpl).toHaveBeenCalledWith(
-            'http://x/v1/audio/voices',
+            'https://x/v1/audio/voices',
             expect.objectContaining({
                 headers: { Authorization: 'Bearer kok-1' },
             })
@@ -325,11 +311,11 @@ describe('probeApiConnection (#4)', () => {
             }
             return { ok: false, status: 404 };
         });
-        const result = await probeApiConnection('http://x/v1/', fetchImpl, { apiKey: 'kok-1' });
+        const result = await probeApiConnection('https://x/v1/', fetchImpl, { apiKey: 'kok-1' });
         expect(result.ok).toBe(true);
         expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual([
-            'http://x/v1/test',
-            'http://x/health',
+            'https://x/v1/test',
+            'https://x/health',
         ]);
         for (const [, options] of fetchImpl.mock.calls) {
             expect(options.headers).toMatchObject({ Authorization: 'Bearer kok-1' });

@@ -167,12 +167,6 @@ async function probeLocalToolbarStatus(backend, settings) {
     }
 }
 
-/** Optional Kokoro API key as a Bearer authorization header (empty sends none). */
-function fastApiAuthHeaders(apiKey) {
-    const key = typeof apiKey === 'string' ? apiKey.trim() : '';
-    return key ? { Authorization: 'Bearer ' + key } : {};
-}
-
 async function probeFastApiToolbarStatus(apiUrl, apiKey) {
     let normalized = apiUrl;
     if (!normalized.endsWith('/')) normalized += '/';
@@ -183,7 +177,7 @@ async function probeFastApiToolbarStatus(apiUrl, apiKey) {
         try {
             return await fetch(url, {
                 signal: controller.signal,
-                headers: fastApiAuthHeaders(apiKey),
+                headers: TtsProviders.apiKeyHeaders(apiKey, url, normalized),
             });
         } finally {
             clearTimeout(timeoutId);
@@ -221,7 +215,7 @@ async function probeFastApiToolbarStatus(apiUrl, apiKey) {
             const modelsUrl = new URL('models', normalized).href;
             const resp = await fetch(modelsUrl, {
                 signal: controller.signal,
-                headers: fastApiAuthHeaders(apiKey),
+                headers: TtsProviders.apiKeyHeaders(apiKey, modelsUrl, normalized),
             });
             if (resp.ok) {
                 const json = await resp.json();
@@ -514,11 +508,12 @@ function downloadSelection(text, settings, apiUrl, title) {
     };
     return withWorkerAlive(async () => {
         notify("Kokoro TTS", "Generating audio...");
-        const response = await fetch(new URL('audio/speech', apiUrl).href, {
+        const endpoint = new URL('audio/speech', apiUrl).href;
+        const response = await fetch(endpoint, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                ...fastApiAuthHeaders(settings.apiKey),
+                ...TtsProviders.apiKeyHeaders(settings.apiKey, endpoint, apiUrl),
             },
             body: JSON.stringify(body)
         });
@@ -635,7 +630,7 @@ async function handleTtsAction(tab, actionType, selectionText = "", selectionCon
         try {
             const statusUrl = new URL('models', apiUrl).href;
             const statusResp = await fetch(statusUrl, {
-                headers: fastApiAuthHeaders(settings.apiKey),
+                headers: TtsProviders.apiKeyHeaders(settings.apiKey, statusUrl, apiUrl),
             });
             if (!statusResp.ok) {
                 console.warn("Status check returned " + statusResp.status);
@@ -809,6 +804,7 @@ async function fetchTtsAudio(request) {
     try {
         const selected = await browser.storage.sync.get({
             ttsBackend: TtsProviders.FASTAPI,
+            apiUrl: 'http://127.0.0.1:8880/v1/',
             apiKey: '',
         });
         const selectedBackend = TtsProviders.resolveBackend(selected.ttsBackend);
@@ -829,7 +825,9 @@ async function fetchTtsAudio(request) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                ...fastApiAuthHeaders(selected.apiKey),
+                // The player keeps the server it started with; the key is that of the saved one.
+                ...TtsProviders.apiKeyHeaders(
+                    selected.apiKey, request.endpoint, selected.apiUrl),
             },
             body: JSON.stringify(request.payload),
             signal: fetchController.signal,

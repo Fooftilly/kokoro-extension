@@ -10,16 +10,9 @@ const VOICE_PREFIXES = ['am_', 'af_', 'bm_', 'bf_'];
 /** Match background.js health-check timeout. */
 const DEFAULT_FETCH_TIMEOUT_MS = 3000;
 
-/**
- * Optional Kokoro API key as a Bearer authorization header.
- * An empty or missing key sends no header, so keyless servers behave as before.
- * @param {string} [apiKey]
- * @returns {Record<string, string>}
- */
-function authHeaders(apiKey) {
-    const key = typeof apiKey === 'string' ? apiKey.trim() : '';
-    return key ? { Authorization: `Bearer ${key}` } : {};
-}
+// Loaded via popup.html before this script.
+const { apiKeyHeaders } = typeof module !== 'undefined' && module.exports
+    ? require('./tts-providers.js') : globalThis.KokoroTtsProviders;
 
 function makeAbortError(message) {
     const err = new Error(message || 'The operation was aborted');
@@ -367,7 +360,7 @@ async function tryProbeHealth(apiUrl, fetchImpl, requestOpts, timeoutMs) {
 async function probeApiConnection(apiUrl, fetchImpl, options) {
     const opts = options || {};
     const timeoutMs = opts.timeoutMs;
-    const requestOpts = { signal: opts.signal, headers: authHeaders(opts.apiKey) };
+    const requestOpts = { signal: opts.signal, headers: apiKeyHeaders(opts.apiKey, apiUrl, apiUrl) };
     const baseUrl = apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`;
     let lastFailure = null;
 
@@ -415,7 +408,7 @@ async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
     try {
         return await fetchWithTimeout(
             `${baseUrl}audio/voices`,
-            { signal: opts.signal, headers: authHeaders(opts.apiKey) },
+            { signal: opts.signal, headers: apiKeyHeaders(opts.apiKey, apiUrl, apiUrl) },
             fetchImpl,
             timeoutMs,
             async (response) => {
@@ -474,7 +467,6 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         VOICE_PREFIXES,
         DEFAULT_FETCH_TIMEOUT_MS,
-        authHeaders,
         fetchWithTimeout,
         normalizeVoiceEntry,
         normalizeVoiceIds,

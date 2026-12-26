@@ -1261,7 +1261,7 @@ describe('background.js logic', () => {
 
     test('FETCH_TTS_AUDIO sends the stored API key as a Bearer header', async () => {
         browser.storage.sync.get.mockResolvedValue({
-            ttsBackend: 'fastapi', apiKey: 'kok-1',
+            ttsBackend: 'fastapi', apiUrl: 'http://localhost:8880/v1/', apiKey: 'kok-1',
         });
         const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
         const result = await onMessageListener({
@@ -1279,6 +1279,25 @@ describe('background.js logic', () => {
                 }),
             })
         );
+    });
+
+    test.each([
+        ['another server, such as that of a player opened earlier',
+            'https://old.example/v1/audio/speech', 'https://new.example/v1/'],
+        ['another server on plain HTTP',
+            'http://192.168.1.9:8880/v1/audio/speech', 'https://new.example/v1/'],
+        ['the saved server on plain HTTP',
+            'http://192.168.1.9:8880/v1/audio/speech', 'http://192.168.1.9:8880/v1/'],
+    ])('FETCH_TTS_AUDIO keeps the API key from %s', async (_name, endpoint, apiUrl) => {
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'fastapi', apiUrl, apiKey: 'kok-1',
+        });
+        const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        await onMessageListener({
+            action: 'FETCH_TTS_AUDIO', endpoint, payload: { input: 'Test' },
+        }, {});
+        const [, options] = global.fetch.mock.calls.find(([url]) => url === endpoint);
+        expect(options.headers).toEqual({ 'Content-Type': 'application/json' });
     });
 
     test('FETCH_TTS_AUDIO without a key sends no Authorization header', async () => {
