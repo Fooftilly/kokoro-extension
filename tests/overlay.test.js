@@ -1179,6 +1179,22 @@ describe('overlay.js logic', () => {
         }
     });
 
+    test('a numbered list goes on after code in one of its items (#404)', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const { processContent } = require('../text-processor.js');
+        const item = more => ({ type: 'list-item', listType: 'ol', depth: 0, sentences: [], ...more });
+        processContent.mockReturnValueOnce({
+            sentences: [],
+            renderData: [item({ number: 1 }), { type: 'code', content: 'npm install', html: 'npm install' },
+                item({ isContinued: true }), item({ number: 2 }), item({})],
+        });
+        await withDocumentReaderOverlay(9, async () => {
+            const items = [...document.querySelectorAll('#text-display li')];
+            expect(items.map(li => [li.getAttribute('value'), li.style.listStyleType]))
+                .toEqual([['1', ''], [null, 'none'], ['2', ''], [null, '']]);
+        });
+    });
+
     test('reader hides entire-document export when the source cannot export', async () => {
         await withDocumentReaderOverlay(4, async () => {
             const select = document.getElementById('exportScope');

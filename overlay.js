@@ -2074,6 +2074,9 @@ function createOverlayListItemContainer(block, listState) {
     }
     const container = document.createElement('li');
     container.style.marginBottom = '8px';
+    // Code between two items ends the list here, but not its numbers.
+    if (block.number !== undefined) container.value = block.number;
+    if (block.isContinued) container.style.listStyleType = 'none';
     listState.currentList.appendChild(container);
     return container;
 }
