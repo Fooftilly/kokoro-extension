@@ -497,8 +497,9 @@ describe('overlay playback with the real audio manager', () => {
     describe('a window of its own (#207)', () => {
         const story = article('Story', 'Sentence one is here.', 'Sentence two is here.');
         const posted = () => window.postMessage.mock.calls.map(([message]) => message);
+        const sentenceOne = { blockIndex: 0, sentence: 0, text: 'Sentence one is here.' };
         const session = {
-            data: story, index: 1, position: 2.5, isPlaying: true, speed: '1.5', volume: 0.4,
+            data: story, position: 2.5, place: { blockIndex: 0, sentence: 1, text: 'Sentence two is here.' }, isPlaying: true, speed: '1.5', volume: 0.4,
             sleep: ['off', null], readingSkippedText: false, isActive: true,
         };
         let answerMove;
@@ -588,7 +589,7 @@ describe('overlay playback with the real audio manager', () => {
             button('moveToWindow').click();
             await finish('Sentence one is here.');
             expect(audio.play).not.toHaveBeenCalled();
-            expect(moves[0]).toMatchObject({ index: 0, position: 0, isPlaying: true });
+            expect(moves[0]).toMatchObject({ place: sentenceOne, position: 0, isPlaying: true });
         });
 
         test('another reading that the page starts meanwhile is not closed', async () => {
@@ -619,6 +620,40 @@ describe('overlay playback with the real audio manager', () => {
             expect(posted()).toEqual([]);
         });
 
+        describe('keeps the text when the skip settings have changed (#378)', () => {
+            const link = 'https://example.com/a';
+            const mixed = {
+                ...article('Mixed', 'x'),
+                pendingContent: ['Sentence one is here. Sentence two is here.', link, link,
+                    'Sentence three is here. Sentence four is here.', link].map(content => ({ type: 'text', content })),
+            };
+
+            async function arrive(skipRules, blockIndex, sentence, text) {
+                sync.skipRules = skipRules;
+                await openWindow({ ...session, data: mixed, place: { blockIndex, sentence, text } });
+                return [document.querySelector('.sentence.highlight')?.textContent.trim(), status(), audio.currentTime];
+            }
+
+            test.each([
+                ['links are read', {}, [3, 1, 'Sentence four is here.'],
+                    ['Sentence four is here.', 'Playing sentence 6/7', 2.5]],
+                ['links are skipped', { links: true }, [3, 1, 'Sentence four is here.'],
+                    ['Sentence four is here.', 'Playing sentence 4/4', 2.5]],
+                ['the current link is skipped', { links: true }, [1, 0, link],
+                    ['Sentence three is here.', 'Playing sentence 3/4', 0]],
+            ])('%s in the new player', async (_name, skipRules, place, expected) => {
+                expect(await arrive(skipRules, ...place)).toEqual(expected);
+                expect(audio.paused).toBe(false);
+            });
+
+            test('nothing is left to read', async () => {
+                await arrive({ links: true }, 4, 0, link);
+                expect(status()).toBe('Your skip settings leave nothing to read here.');
+                expect(audio.play).not.toHaveBeenCalled();
+                expect(button('playPause').textContent).toBe('Play');
+            });
+        });
+
         test('the window plays from the middle only once the whole clip is there', async () => {
             const { AudioManager } = require('../audio-manager.js');
             const playEarly = jest.spyOn(AudioManager.prototype, 'getPlayback');
@@ -631,7 +666,7 @@ describe('overlay playback with the real audio manager', () => {
 
         test('Play while the sentence loads keeps the position, Next does not', async () => {
             holdSynthesis = true;
-            await openWindow({ ...session, index: 0, isPlaying: false });
+            await openWindow({ ...session, place: sentenceOne, isPlaying: false });
             button('playPause').click();
             await finish('Sentence one is here.');
             expect(audio.currentTime).toBe(2.5);
