@@ -82,9 +82,22 @@ export function dictionaryManifest() {
 
 const VOICE_AF = asset('onnx', 'voices/af.bin', 524288,
     'a4f11d9d055a12bfa0db2668a3e4f0ef8fd1f1ccca69494479718e44dbf9e41a');
-/** Second verified American-English voice for ONNX voice-change (#60). */
-const VOICE_AF_BELLA = asset('onnx', 'voices/af_bella.bin', 522240,
-    'f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b');
+/**
+ * American voices that are downloaded one by one, so that existing onnx-q8 installs stay
+ * ready (#60). Each passed the measurement in docs/onnx-model-measurements.md (#411).
+ * No British ones: the words come from CMUdict, which is American.
+ */
+const OPTIONAL_VOICES = Object.freeze([
+    ['af_bella', 'f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b'],
+    ['af_heart', 'd583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b'],
+    ['af_nicole', 'cd2191ab31b914ed7b318416b0e4440fdf392ddad9106a060819aa600a64f59a'],
+    ['am_fenrir', 'c27989f741f7ee34d273a39d8a595cc0837d35f5ced9a29b7cc162614616df43'],
+    ['am_michael', '1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1'],
+    ['am_puck', 'fcf73c989033e9233e0b98713eca600c8c74dcc1614b37009d5450ff4a2274a0'],
+].map(([name, sha256]) => Object.freeze({
+    name, variant: 'voice-' + name.replace('_', '-'),
+    asset: asset('onnx', `voices/${name}.bin`, 522240, sha256),
+})));
 
 /** Catalogued ONNX voice binaries offered for playback selection. */
 export function listOnnxVoiceAssets() {
@@ -93,11 +106,9 @@ export function listOnnxVoiceAssets() {
             // Bundled with onnx-q8 — not a separate download.
             path: VOICE_AF.path, bytes: VOICE_AF.bytes, label: 'af (pack)',
         }),
-        Object.freeze({
-            path: VOICE_AF_BELLA.path, bytes: VOICE_AF_BELLA.bytes, label: 'af_bella',
-            // Optional opt-in so existing onnx-q8 installs stay ready (#60).
-            voiceVariant: 'voice-af-bella',
-        }),
+        ...OPTIONAL_VOICES.map(({ name, variant, asset: { path, bytes } }) => Object.freeze({
+            path, bytes, label: name, voiceVariant: variant,
+        })),
     ]);
 }
 
@@ -141,11 +152,13 @@ const VARIANTS = Object.freeze({
     }),
     // Left out: q8f16 gives broken audio (NaN) for ordinary sentences, see
     // docs/onnx-model-measurements.md. "Remove obsolete" deletes installed copies.
-    'onnx-voice-af-bella': Object.freeze({
-        provider: 'onnx', variant: 'voice-af-bella',
-        label: 'ONNX voice: af_bella (optional)',
-        assets: Object.freeze([VOICE_AF_BELLA]),
-    }),
+    ...Object.fromEntries(OPTIONAL_VOICES.map(({ name, variant, asset: voice }) => [
+        'onnx-' + variant, Object.freeze({
+            provider: 'onnx', variant,
+            label: `ONNX voice: ${name} (optional)`,
+            assets: Object.freeze([voice]),
+        }),
+    ])),
 });
 
 function summarizeVariant(entry) {

@@ -30,6 +30,11 @@ describe('voice preview (#206)', () => {
                 audios.push(audio);
                 return audio;
             },
+            setVolume: (audio, volume) => {
+                audio.volume = volume;
+                audio.volumeControl = { close: jest.fn() };
+                return audio.volumeControl;
+            },
             onState: (state, message) => states.push(message ? [state, message] : state),
         });
     });
@@ -46,7 +51,9 @@ describe('voice preview (#206)', () => {
     test('plays at the chosen speed and volume, and ends', async () => {
         await previewVoice('af_sarah');
         expect(audios[0]).toMatchObject({ url: 'af_sarah', playbackRate: 1.5, volume: 0.4 });
+        expect(audios[0].volumeControl.close).not.toHaveBeenCalled();
         audios[0].dispatchEvent(new Event('ended'));
+        expect(audios[0].volumeControl.close).toHaveBeenCalledTimes(1);
         expect(states).toEqual(['loading', 'playing', 'idle']);
         expect(preview.isActive()).toBe(false);
     });

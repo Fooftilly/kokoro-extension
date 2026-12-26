@@ -3,7 +3,10 @@
  */
 'use strict';
 
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
 const LocalVoice = require('../local-voice-mixing.js');
+const { listOnnxVoiceAssets, manifestForOnnxVoiceAsset } = require('../model-catalog.js');
 
 describe('local voice mixing policy (#59)', () => {
     test('normalizes MediaPipe voice IDs and rejects mixes', () => {
@@ -54,7 +57,20 @@ describe('local voice mixing policy (#59)', () => {
         expect(LocalVoice.ONNX_FIXED_VOICE_ASSET).toBe('voices/af.bin');
         expect(LocalVoice.normalizeOnnxVoiceAsset('voices/af_bella.bin')).toBe('voices/af_bella.bin');
         expect(LocalVoice.normalizeOnnxVoiceAsset('voices/nope.bin')).toBe('voices/af.bin');
-        expect(LocalVoice.ONNX_VOICE_ASSETS).toEqual(['voices/af.bin', 'voices/af_bella.bin']);
+        expect(LocalVoice.normalizeOnnxVoiceAsset('voices/am_puck.bin')).toBe('voices/am_puck.bin');
+    });
+
+    test('the catalog, the settings and the popup have the same ONNX voices (#411)', () => {
+        const popup = document.createElement('div');
+        popup.innerHTML = readFileSync(path.join(__dirname, '../popup.html'), 'utf8');
+        const offered = [...popup.querySelectorAll('#onnxVoiceAsset option')].map(({ value }) => value);
+        const catalog = listOnnxVoiceAssets();
+        expect(catalog.map((voice) => voice.path)).toEqual(offered);
+        expect(LocalVoice.ONNX_VOICE_ASSETS).toEqual(offered);
+        // 510 styles of 256 numbers, as the limit for long sentences expects.
+        expect(catalog.slice(1).map(({ bytes }) => bytes / 4 / 256)).toEqual(Array(6).fill(510));
+        expect(new Set(catalog.slice(1).map(({ path: file }) => manifestForOnnxVoiceAsset(file).assets[0].integrity)).size)
+            .toBe(6);
     });
 
     test('MediaPipe curated catalog lists 54 Kokoro-82M voice IDs (#194 item 6)', () => {

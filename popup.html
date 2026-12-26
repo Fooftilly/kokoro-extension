@@ -158,7 +158,12 @@
                     <label for="onnxVoiceAsset" class="inline-label">ONNX voice asset</label>
                     <select id="onnxVoiceAsset" title="Catalogued ONNX voice binary for local playback">
                         <option value="voices/af.bin">voices/af.bin (American English pack)</option>
-                        <option value="voices/af_bella.bin">voices/af_bella.bin</option>
+                        <option value="voices/af_bella.bin">voices/af_bella.bin (female)</option>
+                        <option value="voices/af_heart.bin">voices/af_heart.bin (female)</option>
+                        <option value="voices/af_nicole.bin">voices/af_nicole.bin (female)</option>
+                        <option value="voices/am_fenrir.bin">voices/am_fenrir.bin (male)</option>
+                        <option value="voices/am_michael.bin">voices/am_michael.bin (male)</option>
+                        <option value="voices/am_puck.bin">voices/am_puck.bin (male)</option>
                     </select>
                 </div>
                 <label for="voicePreviewText" class="inline-label mt-10">Sample text</label>
@@ -202,8 +207,9 @@
                         </select>
                     </div>
                     <div>
-                        <label for="defaultVolume" class="mt-0">Volume</label>
-                        <input type="range" id="defaultVolume" min="0" max="1" step="0.1" value="1" class="mt-5 h-25">
+                        <label for="defaultVolume" class="mt-0">Volume <span id="defaultVolumeValue" aria-hidden="true">100%</span></label>
+                        <input type="range" id="defaultVolume" min="0" max="2" step="0.1" value="1" list="volumeMarks" class="mt-5 h-25">
+                        <datalist id="volumeMarks"><option value="1"></option></datalist>
                     </div>
                 </div>
                 <div id="playbackModeSection" class="settings-section playback-mode-row">
@@ -247,6 +253,14 @@
                     <div class="flex-item mt-2">
                         <input type="checkbox" id="continuousReader" class="checkbox-radio">
                         <label for="continuousReader" class="inline-label">Continue to next chapter</label>
+                    </div>
+                    <div class="flex-item mt-2">
+                        <label for="structurePauses" class="inline-label">Pause after paragraphs and headings</label>
+                        <select id="structurePauses">
+                            <option value="off" selected>Off</option>
+                            <option value="short">Short</option>
+                            <option value="long">Long</option>
+                        </select>
                     </div>
                 </div>
             </section>

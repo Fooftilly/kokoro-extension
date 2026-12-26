@@ -108,8 +108,10 @@
     const MEDIAPIPE_VOICE_ID_SET = new Set(MEDIAPIPE_VOICE_IDS);
     /** Default ONNX voice binary (American English pack). */
     const ONNX_FIXED_VOICE_ASSET = 'voices/af.bin';
-    /** Catalogued selectable ONNX voice paths (#60 voice-change first slice). */
-    const ONNX_VOICE_ASSETS = Object.freeze(['voices/af.bin', 'voices/af_bella.bin']);
+    /** The ONNX voices of model-catalog.js, in the same order (#60, #411). */
+    const ONNX_VOICE_ASSETS = Object.freeze([
+        'af', 'af_bella', 'af_heart', 'af_nicole', 'am_fenrir', 'am_michael', 'am_puck',
+    ].map((name) => `voices/${name}.bin`));
     const LOCAL_VOICE_ID_RE = /^[a-z]{2}_[a-z]+$/;
 
     function normalizeLocalVoiceId(value) {
@@ -176,8 +178,8 @@
                 'and are never discarded when using MediaPipe.';
         }
         if (backend === 'onnx') {
-            return 'ONNX playback uses one catalogued voice asset at a time (' +
-                ONNX_VOICE_ASSETS.join(' or ') + '). ' +
+            return 'ONNX playback uses one voice asset at a time: voices/af.bin, or a voice that you ' +
+                'downloaded on the TTS backends page, such as af_bella. ' +
                 'Choose the asset below; weighted FastAPI mixes and the MediaPipe voice ID stay ' +
                 'saved separately. Style-vector blending remains available in-repo for future ' +
                 'mixes; do not mix PCM from multiple full syntheses.';

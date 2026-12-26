@@ -24,6 +24,7 @@ const {
     runScopedAudioExport,
     wavFromServerPcm,
 } = require('../audio-export.js');
+const { pauseAfterSentence } = require('../sentence-pauses.js');
 
 function pcmTone(samples, amplitude = 0.25) {
     const out = new Float32Array(samples);
@@ -589,6 +590,41 @@ describe('runScopedAudioExport orchestration (#197)', () => {
         expect(downloads.map(({ filename, folder }) => [filename, folder])).toEqual([['Remote-article.wav', undefined]]);
         const { sampleRateHz, pcmInt16 } = readWavPcm16Mono(downloads[0].bytes.buffer);
         expect([sampleRateHz, [...pcmInt16]]).toEqual([24000, [1, 2, 3, 4, -5]]);
+    });
+
+    test('one WAV file has the pauses of the player, but none at its end (#413)', async () => {
+        const save = async (sentences, unreadable = []) => {
+            let bytes;
+            await runScopedAudioExport({
+                scope: EXPORT_SCOPE.ARTICLE, currentIndex: 0, sentences, backend: 'onnx', title: 'T',
+                pauseAfterMs: index => pauseAfterSentence(sentences, index, 'short'),
+                fetchAudioBytes: async index => (unreadable.includes(index) ? null : {
+                    bytes: encodeTinyWav(240), contentType: 'audio/wav',
+                }),
+                downloadFile: async (file) => { bytes = file.bytes; },
+            });
+            return readWavPcm16Mono(bytes.buffer).pcmInt16;
+        };
+        const sentences = [
+            { text: 'Title', blockIndex: 0, isHeading: true }, { text: 'A', blockIndex: 1 },
+            { text: 'B', blockIndex: 1 }, { text: 'C', blockIndex: 2 },
+        ];
+        const samples = await save(sentences);
+        expect(samples).toHaveLength(4 * 240 + 24 * (600 + 300));
+        expect(samples.subarray(240, 240 + 24 * 600).every(sample => sample === 0)).toBe(true);
+        // "B" cannot be read: the pause after its paragraph stays, one for both.
+        expect(await save(sentences, [2])).toHaveLength(3 * 240 + 24 * (600 + 300));
+        expect(await save(sentences, [0, 3])).toHaveLength(2 * 240);
+    });
+
+    test('a pause counts for the length limit (#413)', async () => {
+        const sentences = [{ text: 'A', blockIndex: 0 }, { text: 'B', blockIndex: 1 }];
+        await expect(runScopedAudioExport({
+            scope: EXPORT_SCOPE.ARTICLE, currentIndex: 0, sentences, backend: 'onnx', title: 'T',
+            maxPcmSamples: 480 + 24 * 299, pauseAfterMs: () => 300,
+            fetchAudioBytes: async () => ({ bytes: encodeTinyWav(240) }),
+            downloadFile: jest.fn(),
+        })).rejects.toThrow(/too long/);
     });
 
     test.each([

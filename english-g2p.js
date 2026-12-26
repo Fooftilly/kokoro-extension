@@ -470,7 +470,9 @@ function plainCharacters(text) {
         // "²" and "³" have words of their own. A year has a footnote, and "¹" is always one.
         .replace(/(?<=\d|(?<![\p{L}'’])[a-z])(?<!(?:^|\D)(?:1\d|20)\d\d)\s?(?![²³¹](?![⁰¹²³⁴-⁹]))(⁻?[⁰¹²³⁴-⁹]+)(?![⁺⁻])/giu,
             (_match, power) => '^' + power.normalize('NFKD'))
-        .replace(/(?<=[<>~=≈≤≥]\s?)\.(?=\d)/g, '0.')
+        // ".3 percent" and "$.50", but not "2.0.1", "No.5" or a footnote ("5%.3"). A straight
+        // quotation mark that follows a space opens the quotation: 'a ".300 hitter"' (#424).
+        .replace(/(?<![\p{L}\p{N}.)\]”’»%‰°™®©*†‡]|[^\s([]["'])\.(?=\d)/gu, '0.')
         .replace(/(?![a-z])\p{L}|[₀-₉]/giu, (character) => character.normalize('NFKD'));
 }
 

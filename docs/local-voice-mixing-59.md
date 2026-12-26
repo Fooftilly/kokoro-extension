@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Kokoro-FastAPI | Yes (`af_sarah(5)+af_nicole(3)+…`) | Unchanged |
 | MediaPipe Kokoro | No official blend API | Curated Kokoro-82M `<select>` (+ optional advanced custom ID) |
-| ONNX Runtime Web | Style tensor is blendable; catalog offers selectable assets | Default `voices/af.bin` with onnx-q8; optional `voices/af_bella.bin` download (#60); style-vector lerp remains available for future weighted mixes |
+| ONNX Runtime Web | Style tensor is blendable; catalog offers selectable assets | Default `voices/af.bin` with onnx-q8; six optional voices, each a download of its own (#60, #411); style-vector lerp remains available for future weighted mixes |
 
 ## MediaPipe (official API)
 
@@ -18,7 +18,7 @@ Sources: [MediaPipe Text-to-Speech](https://developers.google.com/edge/mediapipe
 
 Published ONNX usage selects one voice `.bin`, reshapes to `(-1, 1, 256)`, and picks `style = voices[len(tokens)]` for the unpadded phoneme count. Inputs are `input_ids`, `style` `[1, 256]`, `speed`. This extension already mirrors that in `onnx-kokoro-inputs.js` (`styleForLength`).
 
-Linear interpolation of equal-length style vectors is a low-overhead, original in-repository operation on those tensors (`blendStyleVectors` / `styleForLengthWeighted`). It is **not** a copy of kokoro-js. Weighted ONNX mixing in the UI is still not enabled: the popup offers a **select** among catalogued single-voice assets (`voices/af.bin` bundled with onnx-q8; optional `voices/af_bella.bin` as a separate download for #60 voice-change). Shipping weighted mixes waits on verified multi-voice blend UX.
+Linear interpolation of equal-length style vectors is a low-overhead, original in-repository operation on those tensors (`blendStyleVectors` / `styleForLengthWeighted`). It is **not** a copy of kokoro-js. Weighted ONNX mixing in the UI is still not enabled: the popup offers a **select** among catalogued single-voice assets (`voices/af.bin` bundled with onnx-q8; six optional voices as separate downloads, #60 and #411). Shipping weighted mixes waits on verified multi-voice blend UX.
 
 Source: [onnx-community/Kokoro-82M-v1.0-ONNX](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (Python sample).
 
@@ -30,7 +30,7 @@ Three independent sync keys (never rewritten when switching backends):
 | --- | --- | --- |
 | `browser.storage.sync.voice` | FastAPI weighted mix | Yes (mixer) |
 | `browser.storage.sync.mediaPipeVoice` | MediaPipe `voiceId` | Yes (curated select of 54 Kokoro-82M IDs; optional advanced free-text) |
-| `browser.storage.sync.onnxVoiceAsset` | ONNX catalog asset | Yes (catalog select: `af.bin` / `af_bella.bin`) |
+| `browser.storage.sync.onnxVoiceAsset` | ONNX catalog asset | Yes (catalog select) |
 
 Legacy `localVoice` is read once as a MediaPipe fallback when `mediaPipeVoice` is absent.
 Callers must **not** pass a `mediaPipeVoice` default into `browser.storage.sync.get(...)`, or the fallback is masked and upgrades reset to `af_heart`.

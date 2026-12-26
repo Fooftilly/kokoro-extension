@@ -14,9 +14,10 @@
      * @param {(text: string, settings: object, signal: AbortSignal) =>
      *     Promise<{ url: string, release: () => void }>} deps.synthesize
      * @param {(url: string) => HTMLAudioElement} deps.createAudio
+     * @param {(audio: HTMLAudioElement, volume: number) => { close: () => void }} deps.setVolume
      * @param {(state: 'idle'|'loading'|'playing'|'error', message?: string) => void} deps.onState
      */
-    function createVoicePreview({ prepare, synthesize, createAudio, onState }) {
+    function createVoicePreview({ prepare, synthesize, createAudio, setVolume, onState }) {
         const clips = new Map(); // oldest first
         let current = null;
 
@@ -44,6 +45,7 @@
         function finish(run, state, message) {
             if (run !== current) return;
             current = null;
+            run.volume?.close();
             onState(state, message);
         }
 
@@ -53,12 +55,13 @@
             current = null;
             run.controller.abort();
             if (run.audio) run.audio.pause();
+            run.volume?.close();
             onState('idle');
         }
 
         async function play() {
             stop();
-            const run = { controller: new AbortController(), audio: null };
+            const run = { controller: new AbortController(), audio: null, volume: null };
             current = run;
             onState('loading');
             try {
@@ -69,7 +72,7 @@
                 const audio = createAudio(clip.url);
                 run.audio = audio;
                 audio.playbackRate = speed;
-                audio.volume = volume;
+                run.volume = setVolume(audio, volume);
                 audio.addEventListener('ended', () => finish(run, 'idle'));
                 audio.addEventListener('error', () => finish(
                     run, 'error', 'The browser could not play this audio.'));

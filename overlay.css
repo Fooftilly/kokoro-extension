@@ -354,7 +354,14 @@ audio {
 }
 
 .volume-slider {
-    width: 40px;
+    width: 60px;
+}
+
+/* Wide enough for "200%", so that the buttons don't move with the volume. */
+.volume-value {
+    min-width: 32px;
+    font-size: 12px;
+    color: #666;
 }
 
 #retry {

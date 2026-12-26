@@ -1008,3 +1008,10 @@ button:hover {
     outline: 2px solid var(--text-color);
     outline-offset: 2px;
 }
+
+#structurePauses {
+    width: auto;
+    flex: none;
+    margin-left: 8px;
+    padding: 4px;
+}

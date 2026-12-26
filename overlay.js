@@ -1,6 +1,7 @@
+import { pauseAfterBlock, pauseAfterSentence } from './sentence-pauses.js';
 import { isEnglishVoice, processContent } from './text-processor.js';
 import { findSkippedBlocks, normalizeSkipRules } from './skip-rules.js';
-import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
+import { AudioManager, AUDIO_SETTINGS_KEYS, fingerprintAudioSettings } from './audio-manager.js';
 import {
     EXPORT_LIMITS,
     EXPORT_SCOPE,
@@ -11,8 +12,10 @@ import {
     runScopedAudioExport,
     wavFromServerPcm,
 } from './audio-export.js';
+import { createVolumeControl, normalizeVolume } from './louder-audio.js';
 import { createWordHighlight } from './word-highlight.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
+import { createReadingPace, describeTimeLeft } from './time-left.js';
 import { createMediaControls } from './media-controls.js';
 import { createActivePlayer } from './active-player.js';
 import {
@@ -374,7 +377,7 @@ async function moveElsewhere() {
         position: loadedIndex === currentIndex && !reachedEnd ? audioEl.currentTime : 0,
         isPlaying: !isPaused && !reachedEnd,
         speed: speedSelect.value,
-        volume: audioEl.volume,
+        volume: volumeControl.volume,
         sleep: sleepTimer.current(),
         readingSkippedText,
         isActive: activePlayer.isActive(),
@@ -1311,6 +1314,7 @@ async function executeScopedSaveAudioExport({
         sentences: sentencesForExport,
         backend: resolveExportBackend(settingsSnapshot),
         isOneFile,
+        pauseAfterMs: index => pauseAfterSentence(sentencesForExport, index, structurePauses),
         title: titleForExport,
         signal: controller.signal,
         isSessionValid: () =>
@@ -1525,14 +1529,23 @@ function setSpeed(speed) {
     audioEl.playbackRate = Number.parseFloat(speed);
 }
 
-function setVolume(volume) {
-    audioEl.volume = Number.parseFloat(volume);
-    if (volumeSlider) volumeSlider.value = volume;
+const volumeControl = createVolumeControl(audioEl);
+const volumeValueEl = document.getElementById('volumeValue');
+
+function setVolume(value) {
+    const volume = normalizeVolume(value);
+    volumeControl.set(volume);
+    const percent = `${Math.round(volume * 100)}%`;
+    if (volumeValueEl) volumeValueEl.textContent = percent;
+    if (!volumeSlider) return;
+    volumeSlider.value = volume;
+    volumeSlider.setAttribute('aria-valuetext', percent);
 }
 
 speedSelect.addEventListener('change', () => {
     chosenSpeed = speedSelect.value;
     setSpeed(chosenSpeed);
+    showTimeLeft();
 });
 
 volumeSlider?.addEventListener('input', () => {
@@ -1576,6 +1589,11 @@ audioEl.addEventListener('error', () => {
     arrivingClip?.fail(audioEl.error);
 });
 
+const SENTENCE_GAP_MS = 50;
+/** @type {{ timer: number, requestId: number }|null} */
+let sentenceGap = null;
+let structurePauses = 'off';
+
 function reportSentenceEnd() {
     const chapter = currentChapterRange({ sentences, currentIndex, chapterStarts });
     sleepTimer.sentenceEnded({ chapterEnded: currentIndex === chapter.end - 1 });
@@ -1587,21 +1605,42 @@ function goesOnWithNextChapter() {
         currentIndex === sentences.length - 1 && Number.isSafeInteger(activeReaderRevision);
 }
 
+/** Silence before the next sentence: longer where a paragraph or heading ends (#413). */
+function gapAfterSentence() {
+    if (isPaused) return SENTENCE_GAP_MS;
+    const pause = goesOnWithNextChapter()
+        ? pauseAfterBlock(sentences[currentIndex], structurePauses)
+        : pauseAfterSentence(sentences, currentIndex, structurePauses);
+    return Math.max(SENTENCE_GAP_MS, pause / audioEl.playbackRate);
+}
+
+/** Go on now if the player is between two sentences. False if it is not. */
+function endSentenceGap() {
+    if (!sentenceGap) return false;
+    const { timer, requestId } = sentenceGap;
+    sentenceGap = null;
+    clearTimeout(timer);
+    // A manual skip during the gap cancels this obsolete automatic step.
+    if (requestId !== navigationRequestId) return false;
+    if (goesOnWithNextChapter()) requestNextChapter();
+    else void navigate(currentIndex + 1);
+    return true;
+}
+
 audioEl.addEventListener('ended', () => {
-    // A manual skip during the gap must cancel this obsolete automatic step.
-    const endedRequestId = navigationRequestId;
+    if (loadedIndex === currentIndex) readingPace.add(sentences[currentIndex]?.text, audioEl.duration);
     // Before the step below, which keeps a pause and so starts nothing.
     reportSentenceEnd();
-    setTimeout(() => {
-        if (endedRequestId !== navigationRequestId) return;
-        if (goesOnWithNextChapter()) requestNextChapter();
-        else void navigate(currentIndex + 1);
-    }, 50);
+    clearTimeout(sentenceGap?.timer);
+    sentenceGap = {
+        requestId: navigationRequestId, timer: setTimeout(endSentenceGap, gapAfterSentence()),
+    };
 });
 
 audioEl.addEventListener('play', () => {
     isPaused = false;
     reachedEnd = false; // media keys start the element without resume()
+    showTimeLeft();
     playPauseBtn.textContent = "Pause";
     if (sleepRemainingEl?.textContent.startsWith('Paused')) sleepRemainingEl.textContent = '';
     syncPlayPauseLabel();
@@ -1644,6 +1683,7 @@ let siteSettings = {};
 
 const PREFERENCE_KEYS = [
     'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'highlightWords', 'theme', 'skipRules',
+    'structurePauses',
 ];
 
 /** Synced values win: local copies exist only where the popup saved settings. */
@@ -1721,6 +1761,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     audioManager.clear();
     wordHighlight.clear();
     textDisplay.textContent = '';
+    showTimeLeft();
 
     const urlParams = new URLSearchParams(window.location.search);
     const waitsForData = urlParams.get('waitForData') === 'true';
@@ -1755,6 +1796,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     Object.assign(data, data.pendingSiteSettings);
     siteSettings = data.pendingSiteSettings || {};
     skipRules = normalizeSkipRules(data.skipRules);
+    structurePauses = data.structurePauses;
     // The reader keeps this choice for the other chapters of a document.
     if (!retry && !readerSnapshot && !handedOver) readingSkippedText = false;
 
@@ -1763,6 +1805,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     sessionAudioSettings = Object.fromEntries(
         AUDIO_SETTINGS_KEYS.map((key) => [key, data[key]]));
     audioManager.setDefaultSettings(sessionAudioSettings);
+    readingPace.useVoice(fingerprintAudioSettings(sessionAudioSettings));
     highlightWords(data.highlightWords === true);
 
     syncAcceptanceProbe(data.pendingAcceptanceProbe);
@@ -1822,8 +1865,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     }
     // Nothing is stored until the popup has saved the settings once.
     setSpeed(chosenSpeed ?? (data.defaultSpeed || '1.0'));
-    const volume = chosenVolume ?? data.defaultVolume ?? '';
-    setVolume(volume === '' ? '1' : volume);
+    setVolume(chosenVolume ?? data.defaultVolume);
 
     // Pipeline
     // Use structured content if available, fallback to text
@@ -2230,16 +2272,22 @@ function showBlockedPlayback() {
 }
 
 function pause() {
+    const wasPaused = isPaused;
+    const waitsForNextChapter = goesOnWithNextChapter();
     isPaused = true;
     audioEl.pause();
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
     clearOriginPageHighlight();
+    // Between two sentences: Play then starts the next one, and not the last one again.
+    if (waitsForNextChapter) clearTimeout(sentenceGap?.timer);
+    else if (!wasPaused) endSentenceGap();
 }
 
 /** Nothing plays any more, but Play can repeat the last sentence. */
 function showPlaybackEnd() {
     reachedEnd = true;
+    showTimeLeft();
     statusEl.textContent = 'Done';
     playPauseBtn.textContent = 'Play';
     syncPlayPauseLabel();
@@ -2247,6 +2295,10 @@ function showPlaybackEnd() {
 
 function resume() {
     reachedEnd = false;
+    if (sentenceGap) {
+        isPaused = false;
+        if (endSentenceGap()) return;
+    }
     if (canPassEmptyChapter()) {
         isPaused = false;
         playPauseBtn.textContent = 'Pause';
@@ -2304,6 +2356,22 @@ function moveToSentence(index) {
     element.scrollIntoView({ behavior: 'smooth', block: 'center' });
     const progressBar = document.getElementById('progressBar');
     if (progressBar) progressBar.style.width = `${((currentIndex + 1) / sentences.length) * 100}%`;
+}
+
+const timeEstimateEl = document.getElementById('timeEstimate');
+const readingPace = createReadingPace();
+
+/** Time from the start of the current sentence to the end of the text. Nothing at the end. */
+function showTimeLeft() {
+    if (!timeEstimateEl) return;
+    let characters = 0;
+    if (!reachedEnd) {
+        for (let i = currentIndex; i < sentences.length; i++) {
+            if (!unreadableSentences.has(i)) characters += sentences[i].text.length;
+        }
+    }
+    timeEstimateEl.textContent = characters === 0 ? ''
+        : describeTimeLeft(readingPace.secondsFor(characters, Number.parseFloat(speedSelect.value)));
 }
 
 /** Tells the reader the place, with the chapter revision, so that late messages cannot fence bookmarks. */
@@ -2382,22 +2450,7 @@ async function navigate(index, forcePlay = null, position = 0, startedAt = Math.
     // After a sentence that was left out, only once this one has audio.
     if (startedAt === index) reportProgress();
 
-    // Estimate Time
-    let remainingChars = 0;
-    for (let i = currentIndex; i < sentences.length; i++) {
-        remainingChars += sentences[i].text.length;
-    }
-    const speed = parseFloat(speedSelect.value) || 1.0;
-    const charsPerSec = 15 * speed;
-    const secondsLeft = Math.ceil(remainingChars / charsPerSec);
-
-    const min = Math.floor(secondsLeft / 60);
-    const sec = secondsLeft % 60;
-    const timeEstimate = document.getElementById('timeEstimate');
-    if (timeEstimate) {
-        timeEstimate.textContent = `~${min}:${sec.toString().padStart(2, '0')} remaining`;
-    }
-
+    showTimeLeft();
     statusEl.textContent = `Playing sentence ${currentIndex + 1}/${sentences.length}`;
     // Retry is only actionable after a current playback failure, never during
     // navigation to a different sentence or a successful reinitialization.
@@ -2538,6 +2591,9 @@ browser.storage.onChanged.addListener((changes, areaName) => {
         highlightOnPageChangeRevision++;
         window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
         syncOriginPageHighlight();
+    }
+    if (areaName === 'local' && changes.structurePauses) {
+        structurePauses = changes.structurePauses.newValue;
     }
     if (areaName === 'local' && changes.highlightWords) {
         highlightWords(changes.highlightWords.newValue === true);
