@@ -305,11 +305,13 @@ const SENTENCE_START = new RegExp('^(?:After|All|An?|And|Any|Are|As|At|Before|Bo
     'Now|On|Once|One|Our|She|Since|So|Some|Somebody|Someone|Soon|That|The|Their|Then|There|These|They|This|Those|To|Today|' +
     "Two|Until|Was|We|Were|What|When|Where|While|Who|Why|With|You|Your)(?![\\w'’.])", 'i');
 const BEFORE_SAINT = /^(?:Cape|East|Fort|Gulf|Lake|Mount|Mt|New|North|Old|Point|Port|South|West|Mrs?|Ms|Prof|Dr)$/;
-/** "New York St. Patrick's Day": after these, "St." is a street only with "on" or a number. */
-const SAINT = new RegExp('^(?:Alban|Andrew|Anthony|Augustine|Bernard|Catherine|Charles|Clair|Cloud|Croix|Elizabeth|Francis|' +
-    'George|Helen|Ives|James|John|Joseph|Jude|Kitts|Lawrence|Louis|Lucia|Luke|Mark|Martin|Mary|Michael|Moritz|Nicholas|' +
-    "Patrick|Paul|Peter|Petersburg|Stephen|Thomas|Tropez|Valentine|Vincent)(?:['’]?s)?\\b", 'i');
-/** "On Friday St. Louis won": no streets. */
+/** "New York St. Patrick's Day": before these, "St." is a street only with "on" or a number. */
+const SAINT = new RegExp('^(?:Alban|Andrew|Anne?|Anthony|Augustine|Bart|Barbara|Basil|Benedict|Bernard|Catherine|Charles|' +
+    'Christopher|Clair|Clare|Clement|Cloud|Croix|David|Dominic|Elizabeth|Francis|George|Gregory|Helen|Ignatius|Ives|James|' +
+    'Jerome|John|Joseph|Jude|Kitts|Lawrence|Louis|Lucia|Luke|Margaret|Mark|Martin|Mary|Matthew|Michael|Moritz|Nicholas|' +
+    'Patrick|Paul|Peter|Petersburg|Philip|Sebastian|Stephen|Teresa|Thomas|Tropez|Valentine|Vincent)' +
+    "(?:['’]?s)?\\b", 'i');
+/** "On Friday St. Louis won", and with SENTENCE_START "When Dr. No came": no streets. */
 const DAY_OR_MONTH = /^(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July|August|(?:Septem|Octo|Novem|Decem)ber|Christmas|Easter)$/;
 const ORDINAL = '(?:(?<!\\b[Aa]t )first|second|third|(?:four|fif|six|seven|eigh|nin|ten|eleven|twelf|' +
     '(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)tie|hundred)th)';
@@ -320,18 +322,18 @@ const AFTER_PREPOSITION = /\b(?:[Oo]n|[Aa]long|[Oo]ff|[Dd]own|[Aa]cross|[Nn]ear)
 /**
  * Whether "St." or "Dr." is the end of an address: "to Main St.", "12 Elm Dr.",
  * "42nd St." That needs a name or number before it. Without a number, a name
- * after "Dr." is that of a doctor.
+ * after "Dr." is that of a doctor. docs/english-g2p-validation.md has the rules.
  */
 function isStreet({ title, dot, before, after }) {
-    if (title === 'St' && AFTER_ORDINAL.test(before)) return true;
+    // But "the 50th St. Patrick's Day parade".
+    if (title === 'St' && AFTER_ORDINAL.test(before)) return !SAINT.test(after);
     const name = /(?:^|\s)([A-Z][\w'’]*)\s+$/.exec(before)?.[1];
-    if (!name || DAY_OR_MONTH.test(name) || (title === 'St' && BEFORE_SAINT.test(name))) return false;
+    if (!name || SENTENCE_START.test(name) || DAY_OR_MONTH.test(name) || (title === 'St' && BEFORE_SAINT.test(name))) return false;
     if (SENTENCE_START.test(after) || AFTER_NUMBER.test(before)) return true;
     if (title === 'Dr') return false;
     if (AFTER_PREPOSITION.test(before)) return true;
-    // "Ask St. Peter": the first word of a sentence has a capital anyway.
-    const isFirstWord = /(?:^|[.!?:;"“”(]\s*)\S+\s+$/.test(before);
-    return Boolean(dot) && !isFirstWord && /[a-z]/.test(name) && !SAINT.test(after);
+    // Without a dot, "St" is mostly a saint: "Stuart St Clair".
+    return (Boolean(dot) || name === 'Wall') && /[a-z]/.test(name) && !SAINT.test(after);
 }
 
 /** "Dr. Smith" as "doctor Smith", without the pause that the dot would make (#385). */
