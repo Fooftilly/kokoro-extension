@@ -566,6 +566,87 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(browser.storage.local.set).toHaveBeenCalledTimes(written);
     });
 
+    describe('an EPUB chapter that cannot be loaded (#376)', () => {
+        const last = () => browser.storage.local.set.mock.lastCall?.[0];
+        const chapterError = () => document.getElementById('chapterError');
+
+        /** The first of five chapters is open. `broken`: numbers of those that fail. */
+        async function openDamagedBook(broken) {
+            browser.storage.sync.get.mockResolvedValue({
+                ttsBackend: 'mediapipe', autoplayReader: true, continuousReader: true,
+            });
+            jest.spyOn(console, 'error').mockImplementation(() => {});
+            const hrefs = [1, 2, 3, 4, 5].map((n) => `c${n}.xhtml`);
+            books.push(createBookFromSections(hrefs.map((href, index) => ({
+                href, url: href, index,
+                load: jest.fn(async () => {
+                    if (broken.includes(index + 1)) throw new Error('File not found in the epub: ' + href);
+                    return documentWithText(`Text ${index + 1}.`);
+                }),
+                unload: jest.fn(),
+            })), hrefs.map((href, index) => ({ label: `Chapter ${index + 1}`, href }))));
+            selectFile('damaged.epub').succeed();
+            await published('Chapter 1');
+        }
+
+        async function published(title) {
+            for (let i = 0; i < 40 && last()?.pendingTitle !== title; i++) await tick();
+            expect(last().pendingTitle).toBe(title);
+            acknowledgeCurrentChapter();
+            return last();
+        }
+
+        function endChapter() {
+            window.dispatchEvent(new MessageEvent('message', {
+                data: { type: 'KOKORO_READER_CHAPTER_ENDED', revision: last().pendingReaderReloadRevision },
+                source: document.getElementById('playerFrame').contentWindow, origin: window.location.origin,
+            }));
+        }
+
+        beforeEach(() => { browser.storage.local.set.mockClear(); });
+        afterEach(() => { console.error.mockRestore(); });
+
+        test('is reported and passed in continuous reading', async () => {
+            await openDamagedBook([2]);
+            endChapter();
+            expect(await published('Chapter 2')).toEqual(expect.objectContaining({
+                pendingContent: [], pendingAutoplay: true, pendingContinuousReader: true,
+            }));
+            expect(messages).not.toContain('STOP_KOKORO_CHAPTER');
+            endChapter(); // the player does this for a chapter without text
+            expect((await published('Chapter 3')).pendingContent[0].content).toBe('Text 3.');
+            expect(chapterError().hidden).toBe(false);
+            expect(chapterError().textContent).toMatch(/"Chapter 2": File not found/);
+            endChapter();
+            await published('Chapter 4');
+            expect(chapterError().hidden).toBe(true);
+        });
+
+        test('ends continuous reading after three in a row, until Play', async () => {
+            await openDamagedBook([2, 3, 4]);
+            for (const [title, readsOn] of [['Chapter 2', true], ['Chapter 3', true], ['Chapter 4', false]]) {
+                endChapter();
+                expect((await published(title)).pendingAutoplay).toBe(readsOn);
+            }
+            expect(chapterError().textContent).toMatch(/"Chapter 4"/);
+            endChapter(); // Play
+            expect(await published('Chapter 5')).toEqual(expect.objectContaining({ pendingAutoplay: true }));
+        });
+
+        test('stops the earlier chapter when it was chosen from the list', async () => {
+            await openDamagedBook([2]);
+            document.querySelectorAll('.playable-chapter')[1].click();
+            expect(await published('Chapter 2')).toEqual(expect.objectContaining({
+                pendingContent: [], pendingAutoplay: false,
+            }));
+            expect(messages).toContain('STOP_KOKORO_CHAPTER');
+            expect(chapterError().hidden).toBe(false);
+            document.querySelectorAll('.playable-chapter')[2].click();
+            expect((await published('Chapter 3')).pendingAutoplay).toBe(true);
+            expect(chapterError().hidden).toBe(true);
+        });
+    });
+
     test('continuous mode advances past repeated fragment IDs in different XHTML files', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'mediapipe', autoplayReader: false, continuousReader: true,
@@ -2479,7 +2560,8 @@ describe('EPUB file read/parse lifecycle', () => {
         const { exportLoad, responses } =
             await beginDeferredSectionExport(a, 'fail-replace-1', revision);
 
-        // B commits, but its first chapter never reaches the player.
+        // B commits, but its first chapter cannot be loaded. The player gets an
+        // empty one (#376), which is not acknowledged here.
         b.sections[0].load.mockRejectedValueOnce(
             new Error('Unable to read replacement chapter'));
         messages.length = 0;
@@ -2493,7 +2575,6 @@ describe('EPUB file read/parse lifecycle', () => {
         const chapterError = document.getElementById('chapterError');
         for (let i = 0; i < 40 && chapterError.hidden; i++) await tick();
         expect(chapterError.hidden).toBe(false);
-        expect(messages).not.toContain('KOKORO_READER_RELOAD');
 
         exportLoad.resolve(documentWithText('Held A chapter'));
         for (let n = 0; n < 40 &&
