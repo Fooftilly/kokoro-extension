@@ -95,6 +95,7 @@ export default [
       'pdf-reader.js',
       'audio-manager.js',
       'audio-export.js',
+      'ogg-opus.js',
       'sentence-pauses.js',
       'louder-audio.js',
       'spoken-words.js',
@@ -196,7 +197,7 @@ export default [
     },
   },
   {
-    files: ['build.js', 'jest.config.js', 'knip.config.js'],
+    files: ['build.js', 'jest.config.js', 'knip.config.js', 'scripts/bundle-epubjs.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'commonjs',

@@ -5,6 +5,7 @@ const { execSync } = require('child_process');
 const AdmZip = require('adm-zip');
 const babel = require('@babel/core');
 
+const { bundleEpubjs } = require('./scripts/bundle-epubjs');
 const pkg = require('./package.json');
 
 const EXTENSION_NAME = 'Kokoro TTS Sender';
@@ -53,6 +54,7 @@ const SRC_FILES = [
     'pronunciation-import.js',
     'audio-manager.js',
     'audio-export.js',
+    'ogg-opus.js',
     'sentence-pauses.js',
     'louder-audio.js',
     'spoken-words.js',
@@ -112,8 +114,9 @@ const TRANSLITERATION_DEST = 'transliteration-lite.js';
 const DOMPURIFY_SRC = 'node_modules/dompurify/dist/purify.js';
 const DOMPURIFY_DEST = 'purify.js';
 
-const EPUBJS_SRC = 'node_modules/epubjs/dist/epub.min.js';
+// Made from the source files of epub.js, without the parts that the reader never uses (#445).
 const EPUBJS_DEST = 'epub.min.js';
+const EPUBJS_LICENSES_DEST = 'epubjs-LICENSES.txt';
 
 const JSZIP_SRC = 'node_modules/jszip/dist/jszip.min.js';
 const JSZIP_DEST = 'jszip.min.js';
@@ -215,7 +218,7 @@ function createManifest(browser) {
         ],
         web_accessible_resources: [
             {
-                resources: ["overlay.html", "overlay.css", "overlay.js", "overlay-position.js", "floating-mic-position.js", "page-spoken-highlight.js", "text-processor.js", "other-language-numbers.js", "pronunciation-dictionary.js", "audio-manager.js", "audio-export.js", "spoken-words.js", "word-highlight.js", "louder-audio.js", "sentence-pauses.js", "sleep-timer.js", "time-left.js", "player-window.js", "active-player.js", "server-clip.js", "mp3-to-mp4.js", "skip-rules.js", "media-controls.js", "document-export-limits.js", "model-data-lock.js", "dom-utils.js", "browser-polyfill.min.js",
+                resources: ["overlay.html", "overlay.css", "overlay.js", "overlay-position.js", "floating-mic-position.js", "page-spoken-highlight.js", "text-processor.js", "other-language-numbers.js", "pronunciation-dictionary.js", "audio-manager.js", "audio-export.js", "ogg-opus.js", "spoken-words.js", "word-highlight.js", "louder-audio.js", "sentence-pauses.js", "sleep-timer.js", "time-left.js", "player-window.js", "active-player.js", "server-clip.js", "mp3-to-mp4.js", "skip-rules.js", "media-controls.js", "document-export-limits.js", "model-data-lock.js", "dom-utils.js", "browser-polyfill.min.js",
                     "compromise.js", "compromise-dates.min.js", "compromise-numbers.min.js",
                     "transliteration-lite.js", "purify.js", "theme-init.js",
                     "reader.html", "reader.js", "reader-progress.js", "read-later.js", "read-later-panel.js", "reader.css", "document-formats.js", "docx-reader.js",
@@ -364,7 +367,7 @@ function writeModelCatalogLite(destPath) {
     fs.writeFileSync(destPath, body);
 }
 
-function build() {
+async function build() {
     const skipTests = process.argv.includes('--skip-tests');
     if (!skipTests) {
         console.log('Running tests...');
@@ -378,6 +381,7 @@ function build() {
         console.log('Skipping tests (--skip-tests).');
     }
 
+    const epubjs = await bundleEpubjs();
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
         fs.rmSync(distDir, { recursive: true, force: true });
@@ -423,8 +427,9 @@ function build() {
         // Copy dompurify
         copyFile(path.join(__dirname, DOMPURIFY_SRC), path.join(browserDist, DOMPURIFY_DEST));
 
-        // Copy epubjs & jszip
-        copyFile(path.join(__dirname, EPUBJS_SRC), path.join(browserDist, EPUBJS_DEST));
+        // Write epubjs, copy jszip
+        fs.writeFileSync(path.join(browserDist, EPUBJS_DEST), epubjs.code);
+        fs.writeFileSync(path.join(browserDist, EPUBJS_LICENSES_DEST), epubjs.licenses);
         copyFile(path.join(__dirname, JSZIP_SRC), path.join(browserDist, JSZIP_DEST));
 
         // Copy PDF.js + worker + packed CMaps + Apache-2.0 license (same-origin; never CDN).
@@ -558,4 +563,7 @@ function packageSource(rootDir) {
     }
 }
 
-build();
+build().catch((error) => {
+    console.error(error);
+    process.exit(1);
+});
