@@ -277,6 +277,70 @@ describe('spoken article text is found again on the page', () => {
         expect(text).not.toMatch(/Copy it|Hidden|Menu/);
     });
 
+    describe('parts of a paragraph that are not spoken (#399)', () => {
+        const sheet = '<style>.away { display: none; } .unseen { visibility: hidden; }</style>';
+        const formula = '<span class="mwe-math-element"><span style="display: none;"><math><mi>x</mi>' +
+            '<annotation>{\\displaystyle x}</annotation></math></span><img src="https://example.com/x.svg" ' +
+            'class="mwe-math-fallback-image-inline" aria-hidden="true" alt="x"></span>';
+        const first = `Alpha ${words}`;
+        const paragraph = part => `<p id="target">${first} Bravo ${part} is second. Charlie is third.</p>`;
+        const findAll = spoken => spoken.map(s => {
+            const found = highlight(s);
+            send('KOKORO_SCROLL_TO_BLOCK', s);
+            return [found?.id, scrolled?.id];
+        });
+        /** The player gets the text of a selection as one block. */
+        const select = (...texts) => texts.map(sourceText => ({ sourceText, sourceBlockText: texts.join(' ') }));
+        const allFound = Array(3).fill(['target', 'target']);
+
+        test.each([
+            // name, part, what an article speaks for it, what a selection does
+            ['a formula of Wikipedia', formula, '', ''],
+            ['a style element', '<style>.x { color: red; }</style>', '', ''],
+            ['a script', '<script>var y = 1;</script>', '', ''],
+            ['a noscript', '<noscript>No script</noscript>', '', ''],
+            ['an inline style', '<span style="display:none">secret</span>', '', ''],
+            ['a hidden attribute', '<span hidden>secret</span>', '', ''],
+            ['a button', '<button>Copy</button>', '', 'Copy '],
+            ['aria-hidden text', '<i aria-hidden="true">shown</i>', '', 'shown '],
+            ['text that a stylesheet hides', '<span class="away">print</span>', 'print ', ''],
+            ['text that a stylesheet makes invisible', '<span class="unseen">print</span>', 'print ', ''],
+        ])('%s', async (_name, part, inArticle, inSelection) => {
+            mount(sheet + paragraph(part));
+            const { sentences } = await readSentences();
+            const spoken = sentences.filter(s => s.sourceBlockText.startsWith('Alpha'));
+            expect(spoken.map(s => s.sourceText.replace(/\s+/g, ' ')))
+                .toEqual([first, `Bravo ${inArticle}is second.`, 'Charlie is third.']);
+            expect(findAll(spoken)).toEqual(allFound);
+            expect(findAll(select(first, `Bravo ${inSelection}is second.`, 'Charlie is third.'))).toEqual(allFound);
+        });
+
+        test('the title of a picture is spoken in an article', async () => {
+            mount(paragraph('<svg><title>arrow</title></svg>'));
+            const { sentences } = await readSentences();
+            const spoken = sentences.filter(s => s.sourceBlockText.startsWith('Alpha'));
+            expect(findAll(spoken)).toEqual(allFound);
+        });
+
+        test('hidden parts beside the blocks of a container', async () => {
+            mount(`<div id="target">Alpha ${words} <div style="display:none"><p>secret</p></div>Bravo is second.<p>Other.</p></div>`);
+            const { sentences } = await readSentences();
+            expect(sentences.map(s => s.sourceText)).toContain('Bravo is second.');
+            expect(select(first, 'Bravo is second.').map(s => highlight(s)?.id)).toEqual(['target', 'target']);
+        });
+
+        test.each([
+            ['inline style', 'style="display:none"'], ['stylesheet', 'class="away"'], ['hidden attribute', 'hidden'],
+        ])('a copy hidden by %s is not the spoken one', async (_name, hidden) => {
+            mount(`${sheet}<div ${hidden}>${paragraph('').replace('target', 'copy')}</div>${paragraph('')}`);
+            const spoken = select(first, 'Bravo is second.', 'Charlie is third.');
+            expect(findAll(spoken)).toEqual(allFound);
+            // Two that can be seen are still not guessed.
+            document.getElementById('copy').parentElement.outerHTML = document.getElementById('copy').outerHTML;
+            expect(findAll(spoken)).toEqual(Array(3).fill([undefined, undefined]));
+        });
+    });
+
     describe('numeric links (#347)', () => {
         const long = 'This part has enough words, commas, and clauses to be kept as readable text. ';
 
