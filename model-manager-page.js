@@ -469,6 +469,20 @@ function displayModelStatus(entry, ready, totalBytes) {
     return 'Not installed — ' + formatModelSize(entry.totalBytes) + ' opt-in download';
 }
 
+function newTabLink(text, href) {
+    const link = document.createElement('a');
+    link.textContent = text;
+    link.href = href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+}
+
+function sourceNodes(heading, { name, sourceUrl, license, licenseUrl, revision }) {
+    return [heading, newTabLink(name, sourceUrl), ' · License: ', newTabLink(license, licenseUrl),
+        ' · Pinned revision: ', revision.slice(0, 7)];
+}
+
 function createModelRow(entry) {
     const row = document.createElement('article');
     row.className = 'model-variant';
@@ -478,16 +492,6 @@ function createModelRow(entry) {
     const source = modelDataProvenance(entryManifest(entry));
     const provenance = document.createElement('p');
     provenance.className = 'model-provenance';
-    const sourceLink = document.createElement('a');
-    sourceLink.textContent = source.name;
-    sourceLink.href = source.sourceUrl;
-    sourceLink.target = '_blank';
-    sourceLink.rel = 'noopener noreferrer';
-    const licenseLink = document.createElement('a');
-    licenseLink.textContent = source.license;
-    licenseLink.href = source.licenseUrl;
-    licenseLink.target = '_blank';
-    licenseLink.rel = 'noopener noreferrer';
     const Disclosure = globalThis.KokoroBackendDisclosure;
     const sizePhrase = Disclosure && typeof Disclosure.modelDataFootprintLabel === 'function'
         ? Disclosure.modelDataFootprintLabel(entry, formatModelSize)
@@ -495,8 +499,8 @@ function createModelRow(entry) {
     const sizeHeading = entry.provider === 'onnx'
         ? 'Total model-data footprint: '
         : 'Model data to download and cache: ';
-    provenance.append('Source: ', sourceLink, ' · License: ', licenseLink,
-        ' · Pinned revision: ', source.revision.slice(0, 7),
+    provenance.append(...sourceNodes('Source: ', source),
+        ...(source.words ? sourceNodes(' · British words: ', source.words) : []),
         ' · ', sizeHeading, sizePhrase,
         ' (browser storage overhead may add to this).');
     const footprint = document.createElement('p');
@@ -706,11 +710,11 @@ async function doDownload(entry, ui) {
     // exposing its stream. Keep the bar indeterminate until bytes are observed.
     ui.progress.removeAttribute('value');
     setMessage(ui.status, 'Waiting for model download permission…');
-    const hostOrigin = new URL(manifest.assets[0].url).origin;
+    const hostOrigins = new Set(manifest.assets.map(({ url }) => new URL(url).origin));
     let permissionPromise;
     try {
         permissionPromise = browser.permissions.request({
-            origins: [hostOrigin + '/*'],
+            origins: [...hostOrigins].map((origin) => origin + '/*'),
         });
     } catch (error) {
         ui.progress.hidden = true;

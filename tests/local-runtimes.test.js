@@ -41,10 +41,14 @@ describe('pinned official local Kokoro model catalog', () => {
         expect(listModelVariants().map(x => x.key)).toEqual([
             'mediapipe-cpu', 'onnx-q8', 'onnx-voice-af-bella', 'onnx-voice-af-heart', 'onnx-voice-af-nicole',
             'onnx-voice-am-fenrir', 'onnx-voice-am-michael', 'onnx-voice-am-puck',
+            'onnx-voice-bf-alice', 'onnx-voice-bf-emma', 'onnx-voice-bf-isabella', 'onnx-voice-bf-lily',
+            'onnx-voice-bm-daniel', 'onnx-voice-bm-fable', 'onnx-voice-bm-george', 'onnx-voice-bm-lewis',
         ]);
         expect(listPinnedModelVariants().map(x => x.key)).toEqual([
             'mediapipe-cpu', 'mediapipe-gpu', 'onnx-q8', 'onnx-voice-af-bella', 'onnx-voice-af-heart', 'onnx-voice-af-nicole',
             'onnx-voice-am-fenrir', 'onnx-voice-am-michael', 'onnx-voice-am-puck',
+            'onnx-voice-bf-alice', 'onnx-voice-bf-emma', 'onnx-voice-bf-isabella', 'onnx-voice-bf-lily',
+            'onnx-voice-bm-daniel', 'onnx-voice-bm-fable', 'onnx-voice-bm-george', 'onnx-voice-bm-lewis',
         ]);
         expect(listPinnedModelVariants().find(x => x.key === 'mediapipe-gpu').offered).toBe(false);
         expect(validateModelManifest(manifestForVariant('onnx', 'voice-af-bella')))

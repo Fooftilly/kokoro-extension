@@ -212,6 +212,8 @@ describe('ONNX model manager English synthesis diagnostics', () => {
             'dictionary-english', 'mediapipe-cpu', 'mediapipe-gpu',
             'onnx-q8', 'onnx-voice-af-bella', 'onnx-voice-af-heart', 'onnx-voice-af-nicole',
             'onnx-voice-am-fenrir', 'onnx-voice-am-michael', 'onnx-voice-am-puck',
+            'onnx-voice-bf-alice', 'onnx-voice-bf-emma', 'onnx-voice-bf-isabella', 'onnx-voice-bf-lily',
+            'onnx-voice-bm-daniel', 'onnx-voice-bm-fable', 'onnx-voice-bm-george', 'onnx-voice-bm-lewis',
         ]);
         expect(document.querySelector('[data-variant="mediapipe-gpu"]')).toBeNull();
         expect(cleanup.disabled).toBe(true);
@@ -585,6 +587,21 @@ describe('ONNX model manager English synthesis diagnostics', () => {
         allowPermission(false);
         await waitFor(() => row.querySelector('.model-status').textContent.includes('denied'));
         expect(recheck.disabled).toBe(false);
+    });
+
+    test('a British ONNX voice names both sources, and asks for both hosts at once (#448)', async () => {
+        const row = document.querySelector('[data-variant="onnx-voice-bf-emma"]');
+        const info = row.querySelector('.model-provenance');
+        expect([...info.querySelectorAll('a')].map(({ textContent }) => textContent)).toEqual([
+            'onnx-community/Kokoro-82M-v1.0-ONNX', 'Apache-2.0', 'hexgrad/misaki', 'Apache-2.0']);
+        expect(info.textContent).toContain('3.4 MB');
+        global.browser.permissions.request.mockResolvedValue(false);
+        await waitFor(() => !row.querySelector('.model-download').disabled);
+        row.querySelector('.model-download').click();
+        await waitFor(() => row.querySelector('.model-status').textContent.includes('denied'));
+        expect(global.browser.permissions.request).toHaveBeenCalledTimes(1);
+        expect(global.browser.permissions.request).toHaveBeenCalledWith({
+            origins: ['https://huggingface.co/*', 'https://raw.githubusercontent.com/*'] });
     });
 
     test('discloses pinned model source, license and total cache data before any download', () => {

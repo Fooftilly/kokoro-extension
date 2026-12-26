@@ -23,6 +23,7 @@ Guidance for humans and coding agents working in this repository.
 | `other-language-numbers.js` | Numbers, amounts, units, dates and times for Spanish, French, Italian and Portuguese voices (#447) |
 | `english-numbers.js` | Numbers, amounts and times as words for the ONNX voice (#213) |
 | `english-word-forms.js` | Regular forms and British spellings of dictionary words for the ONNX voice (#213) |
+| `british-english-words.js` | British pronunciations for the British ONNX voices: misaki's word list, and rules for words that are only in CMUdict (#448) |
 | `pronunciation-dictionary.js` | User pronunciation rules: validate, apply, import/export (#200) |
 | `voice-presets.js` | Saved voice presets: validate, add, rename, remove (#206) |
 | `voice-preview.js` | Popup voice preview: newest request only, small clip cache (#206) |

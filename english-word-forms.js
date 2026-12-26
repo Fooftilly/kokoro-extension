@@ -21,9 +21,15 @@ function withSuffixEd(phones) {
 function withSuffixLy(phones, word, base) {
     if (base.endsWith('y')) return phones.replace(/ IY0$/, ' AH0') + ' L IY0'; // happily
     if (/(?:ical|[^aeiou]le)$/.test(base) && !word.endsWith('lely')) {
-        return phones.replace(/ AH0 L$/, '') + ' L IY0'; // radically, simply
+        return phones.replace(/ (?:AH0|LAX) L$/, '') + ' L IY0'; // radically, simply
     }
     return phones.replace(/ L$/, '') + ' L IY0'; // one L sound in "fully"
+}
+
+/** In British speech, the R of "layer" is only heard before a vowel: "layering". */
+function withSuffixIng(phones, word, base) {
+    const isSilentR = /re?$/.test(base) && / (?:AH0|[A-Z]+X\d?)$/.test(phones);
+    return phones + (isSilentR ? ' R' : '') + ' IH0 NG';
 }
 
 /** "scamm(ing)" is from "scam". A long word is tried without the double letter first. */
@@ -57,7 +63,7 @@ const FORMS = [
         ending: 'ing',
         bases: (stem) => (isShortSyllable(stem)
             ? [stem + 'e', stem] : [...doubled(stem), stem + 'e']),
-        add: (phones) => phones + ' IH0 NG',
+        add: withSuffixIng,
     },
     {
         ending: 'ly',

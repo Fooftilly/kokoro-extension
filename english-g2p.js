@@ -7,13 +7,16 @@ import { ModelDataStore } from './model-data-store.js';
 import { readNumber } from './english-numbers.js';
 import { pronounceWordForm, withSuffixS } from './english-word-forms.js';
 
-const PHONES = Object.freeze({
+export const PHONES = Object.freeze({
     AA: 'ɑ', AE: 'æ', AH: 'ʌ', AO: 'ɔ', AW: 'aʊ', AY: 'aɪ',
     B: 'b', CH: 'ʧ', D: 'd', DH: 'ð', EH: 'ɛ', ER: 'ɚ', EY: 'eɪ',
     F: 'f', G: 'ɡ', HH: 'h', IH: 'ɪ', IY: 'i', JH: 'ʤ', K: 'k',
     L: 'l', M: 'm', N: 'n', NG: 'ŋ', OW: 'oʊ', OY: 'ɔɪ',
     P: 'p', R: 'ɹ', S: 's', SH: 'ʃ', T: 't', TH: 'θ',
     UH: 'ʊ', UW: 'u', V: 'v', W: 'w', Y: 'j', Z: 'z', ZH: 'ʒ',
+    // Not from CMUdict: the vowels that british-english-words.js has another symbol for.
+    AAX: 'ɑː', AEX: 'a', AOX: 'ɔː', AWX: 'W', AYX: 'I', EAX: 'ɛː', ERX: 'ɜː', EYX: 'A',
+    IAX: 'ɪə', IYX: 'iː', LAX: 'ᵊ', OHX: 'ɒ', OWX: 'Q', OYX: 'Y', UAX: 'ʊə', UHX: 'əː', UWX: 'uː',
 });
 const VALID_WORD = /^'?[a-z]+(?:['-][a-z]+)*'?$/;
 const WORD = /[a-z]+(?:['-][a-z]+)*/iy;
@@ -59,13 +62,16 @@ const SYMBOL_WORDS_IN_PLACE = Object.freeze({
 
 // Letter names, kept apart from the dictionary: there "a" is the article and
 // "Ms", "Is" and "Us" are words.
-const LETTER_NAMES = Object.freeze({
+export const LETTER_NAMES = Object.freeze({
     A: 'EY1', B: 'B IY1', C: 'S IY1', D: 'D IY1', E: 'IY1', F: 'EH1 F',
     G: 'JH IY1', H: 'EY1 CH', I: 'AY1', J: 'JH EY1', K: 'K EY1', L: 'EH1 L',
     M: 'EH1 M', N: 'EH1 N', O: 'OW1', P: 'P IY1', Q: 'K Y UW1', R: 'AA1 R',
     S: 'EH1 S', T: 'T IY1', U: 'Y UW1', V: 'V IY1',
     W: 'D AH1 B AH0 L Y UW0', X: 'EH1 K S', Y: 'W AY1', Z: 'Z IY1',
 });
+
+/** The British word list has letter names of its own ("zed"), under the capital letters. */
+const letterName = (letter, dictionary) => dictionary.get(letter) || LETTER_NAMES[letter];
 
 /** Abbreviations that the dictionary has only as another word ("un", "id") or with a wrong letter ("gdp"). */
 const SPELLED = new Set(['AI', 'ALS', 'CT', 'ER', 'EV', 'GDP', 'GPS', 'ID', 'NGO', 'SOS', 'UN']);
@@ -145,14 +151,14 @@ function startsToken(scan) {
     return /[\s("“'—^]/.test(scan.input[scan.offset - 1] || ' ');
 }
 
-function readInitialism(scan) {
+function readInitialism(scan, dictionary) {
     // An apostrophe before the letters is part of a word only after a letter.
     if (/(?:[a-z-]|[a-z]')$/i.test(
         scan.input.slice(Math.max(0, scan.offset - 2), scan.offset))) return false;
     const run = matchInitialism(scan.input, scan.offset);
     if (!run) return false;
     for (const letter of run.split(/\s+/)) {
-        const name = LETTER_NAMES[letter[0]];
+        const name = letterName(letter[0], dictionary);
         scan.tokens.push({ type: 'word', text: letter,
             phones: letter.length > 1 ? withSuffixS(name) : name });
     }
@@ -193,14 +199,14 @@ function readElidedWord(scan, dictionary) {
 /** Read as words, also in a text that is not in capitals. */
 const WORD_ACRONYMS = new Set(['AIDS', 'ICE', 'NASA', 'NASDAQ', 'NATO', 'OPEC', 'UNESCO', 'UNICEF']);
 
-const letterTokens = (letters) => [...letters.toUpperCase()].map((letter) => (
-    { type: 'word', text: letter, phones: LETTER_NAMES[letter] }));
+const letterTokens = (letters, dictionary) => [...letters.toUpperCase()].map((letter) => (
+    { type: 'word', text: letter, phones: letterName(letter, dictionary) }));
 
 /** Whether a word is an ordinary one in capitals, and not one that is read as letters ("EU", "WTO"). */
 function isShouted(word, dictionary) {
     if (!/^[A-Z]{2,}$/.test(word) || SPELLED.has(word) || SPELLED_UNLESS_CAPITALS.has(word) ||
         WORD_ACRONYMS.has(word)) return false;
-    const names = [...word].map((letter) => LETTER_NAMES[letter]).join(' ');
+    const names = [...word].map((letter) => letterName(letter, dictionary)).join(' ');
     const phones = dictionary.get(word.toLowerCase());
     return phones !== undefined && phones.replace(/\d/g, '') !== names.replace(/\d/g, '');
 }
@@ -219,9 +225,9 @@ function isInCapitals({ input }, start, end, dictionary) {
 }
 
 /** The letters of "US" or "UN" as tokens, or null for any other word. */
-function abbreviationTokens(word, inCapitals) {
+function abbreviationTokens(word, inCapitals, dictionary) {
     return SPELLED.has(word) || (SPELLED_UNLESS_CAPITALS.has(word) && !inCapitals)
-        ? letterTokens(word) : null;
+        ? letterTokens(word, dictionary) : null;
 }
 
 /** Pronunciations of the parts of "ready-made", "US-led" or "X-ray", or null if one is unknown. */
@@ -231,8 +237,8 @@ function hyphenParts(word, inCapitals, dictionary) {
         const isLetter = part.length === 1 && (index === 0 || (/[A-Z]/.test(part) &&
             (index === length - 1 || /[a-z]/.test(word))));
         const key = part.toLowerCase();
-        return abbreviationTokens(part, inCapitals) || { type: 'word', text: part,
-            phones: (isLetter && LETTER_NAMES[part.toUpperCase()]) ||
+        return abbreviationTokens(part, inCapitals, dictionary) || { type: 'word', text: part,
+            phones: (isLetter && letterName(part.toUpperCase(), dictionary)) ||
                 (index === 0 && key === 're' && PREFIX_RE) ||
                 dictionary.get(key) || pronounceWordForm(key, dictionary) };
     });
@@ -242,7 +248,7 @@ function hyphenParts(word, inCapitals, dictionary) {
 /** Adds the words, or nothing if one of them is not in the dictionary. */
 function pushKnownWords(scan, words, dictionary) {
     const tokens = words.map(word => ({ type: 'word', text: word,
-        phones: LETTER_NAMES[word] || dictionary.get(word) }));
+        phones: LETTER_NAMES[word] ? letterName(word, dictionary) : dictionary.get(word) }));
     if (!tokens.every(({ phones }) => phones)) return null;
     scan.tokens.push(...tokens);
     return tokens;
@@ -271,13 +277,14 @@ function readNumberOrCode(scan, dictionary) {
 }
 
 /** The A of "Q&A", "Q&As", "A&E" and "Vitamin A" is the letter, not the article. */
-function letterA(word, { input, offset }) {
+function letterA(word, { input, offset }, dictionary) {
     if (!/^As?$/.test(word)) return null;
+    const name = letterName('A', dictionary);
     // "A. A. Milne", "A, B and C": no article stands before a mark. "A... man" has one.
-    if (word === 'A' && /^(?:\.(?!\.)|[,;:)])/.test(input.slice(offset, offset + 2))) return LETTER_NAMES.A;
+    if (word === 'A' && /^(?:\.(?!\.)|[,;:)])/.test(input.slice(offset, offset + 2))) return name;
     const start = offset - word.length;
     const besideAnd = input[start - 1] === '&' || input[offset] === '&';
-    if (word === 'As') return besideAnd ? withSuffixS(LETTER_NAMES.A) : null;
+    if (word === 'As') return besideAnd ? withSuffixS(name) : null;
     // The article has a small letter inside a sentence. In a title ("A Man and
     // A Plan") the next word has a capital too.
     const inSentence = /[a-z\d],?\s+$/i.test(input.slice(Math.max(0, start - 4), start)) &&
@@ -289,7 +296,7 @@ function letterA(word, { input, offset }) {
         /^\s+\d/.test(input.slice(offset, offset + 4)) :
         /[A-Za-z\d],?\s+$/.test(input.slice(Math.max(0, start - 4), start)) &&
             /^\s+\d+(?:\s+[a-z]|\s*[.,!?;:)])/.test(input.slice(offset, offset + 16));
-    return besideAnd || inSentence || beforeNumber ? LETTER_NAMES.A : null;
+    return besideAnd || inSentence || beforeNumber ? name : null;
 }
 
 const TITLES = Object.freeze({
@@ -364,13 +371,13 @@ function readWord(scan, dictionary) {
     const inCapitals = isInCapitals(scan, start, scan.offset, dictionary);
     // "AT&T": beside "&" it is not the word "at".
     const isAtAndT = word === 'AT' && /^\s?&\s?T\b/.test(scan.input.slice(scan.offset, scan.offset + 5));
-    const letters = isAtAndT ? letterTokens(word) : abbreviationTokens(word, inCapitals);
+    const letters = isAtAndT ? letterTokens(word, dictionary) : abbreviationTokens(word, inCapitals, dictionary);
     if (letters) {
         scan.tokens.push(...letters);
         return true;
     }
     const key = word.toLowerCase();
-    let phones = letterA(word, scan) || dictionary.get(key);
+    let phones = letterA(word, scan, dictionary) || dictionary.get(key);
     // A plural possessive ("students'"), unless the mark closes a quotation.
     if (scan.input[scan.offset] === "'" && dictionary.has(key + "'") &&
         !(scan.singleOpen && phones)) {
@@ -488,7 +495,7 @@ function tokenizeEnglish(text, dictionary) {
     };
     while (scan.offset < scan.input.length) {
         if (/\s/u.test(scan.input[scan.offset])) { scan.offset++; continue; }
-        if (readInitialism(scan) || readDetachedPossessive(scan) ||
+        if (readInitialism(scan, dictionary) || readDetachedPossessive(scan) ||
             readElidedWord(scan, dictionary) ||
             readNumberOrCode(scan, dictionary) || readWord(scan, dictionary)) continue;
         readMark(scan, dictionary);
@@ -520,8 +527,8 @@ function spellWord({ text, inCapitals }, dictionary) {
         const key = part.toLowerCase();
         const phones = (index === 0 && /^re-/i.test(name) && PREFIX_RE) || (part.length > 1 &&
             (dictionary.get(key) || pronounceWordForm(key, dictionary)));
-        return abbreviationTokens(part, inCapitals) ||
-            (phones ? { type: 'word', text: part, phones } : letterTokens(part));
+        return abbreviationTokens(part, inCapitals, dictionary) ||
+            (phones ? { type: 'word', text: part, phones } : letterTokens(part, dictionary));
     });
     if (possessive) tokens.push({ type: 'word', text, phones: withSuffixS(tokens.pop().phones) });
     return tokens;
@@ -611,20 +618,19 @@ export function phonemizeEnglishChunks(text, dictionary, maxPhonemes = MAX_PHONE
     return chunks;
 }
 
-export async function loadCachedEnglishLexicon(browserApi, cacheStorage, fetchImpl = () => {}) {
-    // Inference only reads local Cache Storage. Downloads require an explicit
-    // click in the model manager; speech text never goes to GitHub.
-    const manifest = dictionaryManifest();
+/**
+ * The text of a dictionary asset, or null if it is not installed.
+ *
+ * Inference only reads local Cache Storage. Downloads require an explicit
+ * click in the model manager; speech text never goes to GitHub.
+ */
+export async function readCachedDictionary(manifest, asset, browserApi, cacheStorage, fetchImpl = () => {}) {
     const store = new ModelDataStore({
         origin: browserApi.runtime.getURL('/'),
         cacheStorage, fetchImpl, responseClass: globalThis.Response, streamClass: globalThis.TransformStream,
     });
-    const status = await store.status(manifest);
-    if (!status.ready) {
-        throw new Error('English dictionary not installed. Download it in the TTS model manager.');
-    }
+    if (!(await store.status(manifest)).ready) return null;
     const cache = await cacheStorage.open('kokoro-model-data-v1');
-    const asset = manifest.assets[0];
     const response = await cache.match(store.key(manifest, asset));
     if (!store.isCurrent(response, asset)) {
         throw new Error('English pronunciation dictionary missing from local cache');
@@ -638,5 +644,15 @@ export async function loadCachedEnglishLexicon(browserApi, cacheStorage, fetchIm
     }
     const contents = await response.text();
     if (contents.length > 8_000_000) throw new RangeError('Pronunciation dictionary exceeds safety bound');
+    return contents;
+}
+
+export async function loadCachedEnglishLexicon(browserApi, cacheStorage, fetchImpl) {
+    const manifest = dictionaryManifest();
+    const contents = await readCachedDictionary(
+        manifest, manifest.assets[0], browserApi, cacheStorage, fetchImpl);
+    if (contents === null) {
+        throw new Error('English dictionary not installed. Download it in the TTS model manager.');
+    }
     return parseEnglishLexicon(contents);
 }

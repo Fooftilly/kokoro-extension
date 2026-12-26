@@ -1,8 +1,8 @@
-# Experimental US-English dictionary frontend for ONNX
+# Experimental English dictionary frontend for ONNX
 
 CMUdict is licensed by Carnegie Mellon University (license in `data/CMUDICT_LICENSE`) and downloaded **only after a user clicks Download** in the TTS model manager. The exact revision is pinned, downloaded bytes are checked against an embedded SHA-256 digest and size, and the dictionary is saved in extension Cache Storage for offline inference. The large upstream dictionary is not bundled or committed to the PR. The source is `cmusphinx/cmudict` commit `74790861f652b15e4ac49015a90074ad62a27690` with blob `2c0411740cce3e2026a80b90b650d5f6a7258164`. All ARPABET→IPA logic is original extension code; no unlicensed phonemizer or external executable WASM is bundled.
 
-Pronunciations are US English dictionary words and their regular forms (see below). Numbers are read as words (see below). The player spells other unknown words (see below); on the page Test TTS backends they fail closed, so that it shows what the dictionary lacks. Letters and digits of other scripts always fail closed. There is no remote speech fallback. Supported long sentences are split at normalized word boundaries into at most 510 phonemes per graph, with attached punctuation retained. The full request is validated before inference, and combined output retains the ten-minute PCM bound; requests remain limited to 20,000 text characters. Cancellation discards the active run's result and skips remaining chunks. Stress placement and prosody across chunk boundaries are not validated against Kokoro's training frontend. No claim of full English or multilingual coverage, perceptual quality, arbitrary long-form reading or POS-sensitive heteronyms is made.
+Pronunciations are US English dictionary words (for British voices, see [British voices](#british-voices)) and their regular forms (see below). Numbers are read as words (see below). The player spells other unknown words (see below); on the page Test TTS backends they fail closed, so that it shows what the dictionary lacks. Letters and digits of other scripts always fail closed. There is no remote speech fallback. Supported long sentences are split at normalized word boundaries into at most 510 phonemes per graph, with attached punctuation retained. The full request is validated before inference, and combined output retains the ten-minute PCM bound; requests remain limited to 20,000 text characters. Cancellation discards the active run's result and skips remaining chunks. Stress placement and prosody across chunk boundaries are not validated against Kokoro's training frontend. No claim of full English or multilingual coverage, perceptual quality, arbitrary long-form reading or POS-sensitive heteronyms is made.
 
 ## Regular forms of dictionary words
 
@@ -76,3 +76,32 @@ Every number with four digits from 1100 to 1999 and from 2010 to 2099 is read li
 In the player and in exported audio, emoji and all other symbols are left out, such as "©", "™", "*" around a word and the number of a footnote ("word²", "(WHO)²"). On the page Test TTS backends they fail closed. Letters and digits of other scripts and currency signs without a word inside an English sentence always fail closed, because leaving them out could change what the sentence says.
 
 To measure again: `node scripts/measure-english-word-forms.mjs cmudict.dict words.txt`.
+
+## British voices
+
+CMUdict is American. A British voice that speaks its sounds is often misheard: "pot" as "part", "birch" as "butch", "fifty bonds" as "fifty barns" ([#448](https://github.com/Fooftilly/kokoro-extension/issues/448)). So a British voice brings the British word list of [misaki](https://github.com/hexgrad/misaki) (`gb_gold.json`, Apache-2.0, 2.8 MB), the text frontend that was made for Kokoro. The commit, size and SHA-256 are fixed in `model-catalog.js`. CMUdict is still needed.
+
+Words heard wrong in 25 sentences (216 words), with the same model (2026-12-26):
+
+| Voice | American sounds | British sounds |
+| --- | ---: | ---: |
+| bf_emma | 6 | 4 |
+| bf_isabella | 7 | 4 |
+| bm_fable | 8 | 4 |
+| bm_george | 7 | 5 |
+
+An accent recognizer ([dima806/english_accents_classification](https://huggingface.co/dima806/english_accents_classification)) heard England in 4 of 25 sentences of bm_fable with American sounds and in 14 with British ones, and for bm_george in 17 and 24. For the two female voices it heard England in all sentences both times.
+
+`british-english-words.js` keeps the British sounds in the notation of CMUdict, so numbers, letters ("zed"), titles and the regular forms work the same. A word is looked up in this order:
+
+| Source | Share of the words of Australian news | Agrees with the list, for common words |
+| --- | ---: | ---: |
+| The British list | 86 % | |
+| Regular form of a British word | 11 % | 95.3 % |
+| CMUdict with British sounds, by rule | 1.7 % | 85.7 % |
+
+The last column hides each entry of the list that is also among the 50,000 most frequent words, builds it, and compares the two. As above, stress and the unstressed vowel do not count. The words left over (1.2 %) are spelled.
+
+- The rules leave out the R after a vowel ("Marbury"), except before another vowel, and use the British vowels. They cannot know every name: "Hamburg" and "Chicago" are right only because they are in the list.
+- A word with several pronunciations has the usual one, as with CMUdict: "use" is always the verb.
+- An R is not heard between two words ("better and better").
