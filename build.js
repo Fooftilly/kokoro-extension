@@ -5,6 +5,7 @@ const { execSync } = require('child_process');
 const AdmZip = require('adm-zip');
 const babel = require('@babel/core');
 
+const { bundleEpubjs } = require('./scripts/bundle-epubjs');
 const pkg = require('./package.json');
 
 const EXTENSION_NAME = 'Kokoro TTS Sender';
@@ -112,8 +113,9 @@ const TRANSLITERATION_DEST = 'transliteration-lite.js';
 const DOMPURIFY_SRC = 'node_modules/dompurify/dist/purify.js';
 const DOMPURIFY_DEST = 'purify.js';
 
-const EPUBJS_SRC = 'node_modules/epubjs/dist/epub.min.js';
+// Made from the source files of epub.js, without the parts that the reader never uses (#445).
 const EPUBJS_DEST = 'epub.min.js';
+const EPUBJS_LICENSES_DEST = 'epubjs-LICENSES.txt';
 
 const JSZIP_SRC = 'node_modules/jszip/dist/jszip.min.js';
 const JSZIP_DEST = 'jszip.min.js';
@@ -364,7 +366,7 @@ function writeModelCatalogLite(destPath) {
     fs.writeFileSync(destPath, body);
 }
 
-function build() {
+async function build() {
     const skipTests = process.argv.includes('--skip-tests');
     if (!skipTests) {
         console.log('Running tests...');
@@ -378,6 +380,7 @@ function build() {
         console.log('Skipping tests (--skip-tests).');
     }
 
+    const epubjs = await bundleEpubjs();
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
         fs.rmSync(distDir, { recursive: true, force: true });
@@ -423,8 +426,9 @@ function build() {
         // Copy dompurify
         copyFile(path.join(__dirname, DOMPURIFY_SRC), path.join(browserDist, DOMPURIFY_DEST));
 
-        // Copy epubjs & jszip
-        copyFile(path.join(__dirname, EPUBJS_SRC), path.join(browserDist, EPUBJS_DEST));
+        // Write epubjs, copy jszip
+        fs.writeFileSync(path.join(browserDist, EPUBJS_DEST), epubjs.code);
+        fs.writeFileSync(path.join(browserDist, EPUBJS_LICENSES_DEST), epubjs.licenses);
         copyFile(path.join(__dirname, JSZIP_SRC), path.join(browserDist, JSZIP_DEST));
 
         // Copy PDF.js + worker + packed CMaps + Apache-2.0 license (same-origin; never CDN).
@@ -558,4 +562,7 @@ function packageSource(rootDir) {
     }
 }
 
-build();
+build().catch((error) => {
+    console.error(error);
+    process.exit(1);
+});
