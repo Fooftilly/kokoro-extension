@@ -1957,7 +1957,7 @@ function parseDamagedSection(markup) {
         .replace(/<!DOCTYPE[^>[]*\[[^\]]*\]\s*>/i, '')
         // HTML would take <title/> or <a id="x"/> for an open tag.
         .replace(/<([a-z][\w:-]*)(?=[\s/])([^<>]*)\/>/gi, '<$1$2></$1>');
-    return new DOMParser().parseFromString(html, 'text/html').documentElement;
+    return new DOMParser().parseFromString(html, 'text/html').body;
 }
 
 async function loadSection(section, source) {

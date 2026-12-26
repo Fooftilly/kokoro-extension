@@ -2374,7 +2374,7 @@ describe('EPUB file read/parse lifecycle', () => {
 
     describe('EPUB chapters that are not well-formed XML (#375)', () => {
         const damaged = (rest) => '<?xml version="1.0"?>\n<!DOCTYPE html>\n' +
-            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title/></head><body>' +
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Page title</title><script/></head><body>' +
             `<h1><a id="top"/>One</h1><p>The first part is fine.</p>${rest}</body></html>`;
         const message = '<parsererror xmlns="http://www.w3.org/1999/xhtml">' +
             '<h3>This page contains the following errors:</h3><div>error on line 3</div></parsererror>';
