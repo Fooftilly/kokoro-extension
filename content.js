@@ -944,6 +944,9 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
                 highlightApi.readablePageText(inner));
     }
 
+    // Another width can show other parts of the page, and the observer does not see that.
+    window.addEventListener('resize', () => { delete scrollTextIndexes.selection; });
+
     function pageScrollTextIndex(form) {
         if (!scrollTextObserver) {
             scrollTextObserver = new MutationObserver((records) => {
