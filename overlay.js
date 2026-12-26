@@ -2350,7 +2350,7 @@ const wordHighlight = createWordHighlight(audioEl, () => {
     postToHostPage({ action: 'KOKORO_HIGHLIGHT_WORD_ON_PAGE', from: place?.from, to: place?.to });
 });
 
-/** Sentences that are already here have no word times, so it starts a few sentences later. */
+/** Sentences of the server that are already here have no word times, so it starts a few sentences later. */
 function highlightWords(isWanted) {
     audioManager.wantsWords = wordHighlight.turn(isWanted);
 }

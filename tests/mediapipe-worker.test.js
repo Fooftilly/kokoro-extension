@@ -59,7 +59,10 @@ beforeEach(() => {
     jest.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined);
     const memory = new Float32Array(100).fill(0.5);
     engine = {
-        synthesize: jest.fn(async () => ({ samples: memory.subarray(10, 20), sampleRateHz: 24000 })),
+        synthesize: jest.fn(async () => ({
+            samples: memory.subarray(10, 20), sampleRateHz: 24000,
+            wordTimestamps: [{ word: 'Hello', startChar: 0, endChar: 5, startSec: 0.25, endSec: 0.5 }],
+        })),
         cancel: jest.fn(),
         close: jest.fn(),
     };
@@ -84,6 +87,14 @@ test('speech is generated in the packaged worker', async () => {
     expect(audio).toMatchObject({ sampleRateHz: 24000, voiceId: 'bf_emma' });
     expect(audio.samples).toHaveLength(10);
     expect(audio.samples.buffer.byteLength).toBe(40); // Not the whole memory of the engine.
+    expect(audio.words).toEqual([{ word: 'Hello', start: 0.25 }]);
+});
+
+test('speech without word times is played as before', async () => {
+    engine.synthesize.mockResolvedValue({ samples: new Float32Array(10).fill(0.5), sampleRateHz: 24000 });
+    const audio = await createProvider().synthesize('Hello');
+    expect(audio.samples).toHaveLength(10);
+    expect(audio.words).toEqual([]);
 });
 
 test('the SDK can fetch packaged files, but cannot send usage data', async () => {
