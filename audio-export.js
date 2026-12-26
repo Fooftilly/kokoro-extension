@@ -12,6 +12,7 @@ import {
     escapePlainTextAsHtml,
     blocksSpeakableCharCount,
 } from './document-export-limits.js';
+import { createOpusFile } from './ogg-opus.js';
 
 export { assertDocumentCollectionBudget } from './document-export-limits.js';
 
@@ -30,6 +31,8 @@ export const EXPORT_LIMITS = Object.freeze({
     MAX_CHAPTERS: DOCUMENT_EXPORT_LIMITS.MAX_CHAPTERS,
     /** 30 minutes of 24 kHz mono PCM across the whole merged export. */
     MAX_PCM_SAMPLES: 24_000 * 60 * 30,
+    /** The same for a small file (#442), which is encoded while the audio is made. */
+    MAX_SMALL_FILE_SAMPLES: 24_000 * 60 * 60 * 5,
     MAX_CONCURRENCY: 1,
     /**
      * Cap concurrent export download Blob URLs (independent of exportInFlight).
@@ -374,6 +377,7 @@ export function flattenDocumentExportSentences({
         const blocks = normalizeDocumentChapterBlocks(chapter);
         if (blocks.length === 0) continue;
         const skipPlan = planChapter(blocks);
+        let chapterTitle = chapter.label;
         for (const [skipOffset, block] of blocks.entries()) {
             const remainingSentenceBudget =
                 EXPORT_LIMITS.MAX_SENTENCES - sentences.length;
@@ -397,8 +401,11 @@ export function flattenDocumentExportSentences({
                 }
                 // Each block is processed alone, so its index in the text is the count here.
                 sentences.push({
-                    text: part.text, blockIndex, ...(part.isHeading ? { isHeading: true } : {}),
+                    text: part.text, blockIndex,
+                    ...(part.isHeading ? { isHeading: true, sourceText: part.sourceText } : {}),
+                    ...(chapterTitle ? { chapterTitle } : {}),
                 });
+                chapterTitle = ''; // only at the first sentence
             }
         }
     }
@@ -809,13 +816,66 @@ async function downloadCompressedParts({
     return total;
 }
 
-/** Silence as a WAV part, in the format of the part before it. */
-function silentWavPart(milliseconds, sampleRateHz) {
-    const samples = new Int16Array(Math.round(milliseconds * sampleRateHz / 1000));
-    return { samples: samples.length, wav: encodePcm16WavFromInt16(samples, sampleRateHz).buffer };
+/**
+ * Where chapters begin (#442): those of the document, or the headings of a text without any.
+ * @param {{ sentences: Array<object>, indices: number[] }} opts
+ * @returns {Array<{ index: number, title: string }>} index: the first sentence
+ */
+export function findChapterMarks({ sentences, indices }) {
+    const chapters = indices.filter(index => sentences[index].chapterTitle)
+        .map(index => ({ index, title: sentences[index].chapterTitle }));
+    if (chapters.length > 1) return chapters;
+    const headings = [];
+    let headingBlock = null;
+    for (const index of indices) {
+        const { isHeading, blockIndex, sourceText, text } = sentences[index];
+        if (!isHeading) continue;
+        const title = sourceText || text;
+        if (headings.length && blockIndex === headingBlock) headings.at(-1).title += ' ' + title;
+        else headings.push({ index, title });
+        headingBlock = blockIndex;
+    }
+    return headings;
 }
 
-async function collectWavParts({
+/** Keeps the WAV parts and joins them at the end. */
+function wavTarget(packaging) {
+    const parts = [];
+    return {
+        extension: 'wav',
+        add: ({ pcmInt16, sampleRateHz }, wav) => {
+            parts.push(wav || encodePcm16WavFromInt16(pcmInt16, sampleRateHz).buffer);
+        },
+        finish: () => {
+            const bytes = buildMergedWavBytes(parts, packaging);
+            return { bytes, blob: new Blob([bytes], { type: 'audio/wav' }) };
+        },
+        close: () => {},
+    };
+}
+
+/** One small file with chapter marks, encoded while the audio is made (#442). */
+function opusTarget({ title, sentences, indices }) {
+    const file = createOpusFile();
+    const marks = findChapterMarks({ sentences, indices });
+    const chapters = [];
+    return {
+        extension: 'opus',
+        add: ({ pcmInt16, sampleRateHz }, wav, index) => {
+            // A sentence that the voice cannot read may be the first one of a chapter.
+            while (wav && marks.length && marks[0].index <= index) {
+                const { title: name } = marks.shift();
+                if (chapters.at(-1)?.seconds === file.seconds) chapters.pop();
+                chapters.push({ title: name, seconds: file.seconds });
+            }
+            file.add(pcmInt16, sampleRateHz);
+        },
+        finish: async () => ({ blob: await file.finish({ title, chapters }) }),
+        close: () => file.close(),
+    };
+}
+
+async function collectPcmParts(target, {
     indices,
     format,
     signal,
@@ -832,7 +892,7 @@ async function collectWavParts({
         ? maxPcmSamples
         : EXPORT_LIMITS.MAX_PCM_SAMPLES;
     const total = indices.length;
-    const wavParts = [];
+    let hasAudio = false;
     let runningSamples = 0;
     let pauseMs = 0; // before the next sentence that can be read
     for (let i = 0; i < total; i++) {
@@ -844,7 +904,7 @@ async function collectWavParts({
             message: 'Generating ' + (i + 1) + '/' + total,
         });
         const chunk = await fetchAudioBytes(indices[i]);
-        const pauseBeforeMs = wavParts.length ? pauseMs : 0;
+        const pauseBeforeMs = hasAudio ? pauseMs : 0;
         pauseMs = Math.max(chunk ? 0 : pauseMs, pauseAfterMs(indices[i]));
         if (!chunk) continue; // the voice cannot read this sentence
         const release = chunk.release || (() => {});
@@ -855,15 +915,18 @@ async function collectWavParts({
             const owned = arrayBufferView(chunk.bytes);
             release();
             const parsed = readWavPcm16Mono(owned);
-            const pause = pauseBeforeMs > 0 ? silentWavPart(pauseBeforeMs, parsed.sampleRateHz) : null;
-            runningSamples += parsed.pcmInt16.length + (pause?.samples || 0);
+            const pause = new Int16Array(Math.round(pauseBeforeMs * parsed.sampleRateHz / 1000));
+            runningSamples += parsed.pcmInt16.length + pause.length;
             if (runningSamples > sampleCap) {
                 throw new RangeError(
                     'Export exceeds the ' + sampleCap +
                     '-sample PCM limit (too long)');
             }
-            if (pause) wavParts.push(pause.wav);
-            wavParts.push(owned);
+            if (pause.length) {
+                target.add({ pcmInt16: pause, sampleRateHz: parsed.sampleRateHz }, null, indices[i]);
+            }
+            target.add(parsed, owned, indices[i]);
+            hasAudio = true;
             onProgress({
                 phase: 'synthesize',
                 completed: i + 1,
@@ -875,8 +938,7 @@ async function collectWavParts({
             throw error;
         }
     }
-    if (!wavParts.length) throw new Error("The chosen voice can't read this text");
-    return wavParts;
+    if (!hasAudio) throw new Error("The chosen voice can't read this text");
 }
 
 function buildMergedWavBytes(wavParts, packaging) {
@@ -888,7 +950,7 @@ function buildMergedWavBytes(wavParts, packaging) {
     return mergeMonoPcm16Wavs(wavParts);
 }
 
-async function downloadMergedWavExport({
+async function downloadMergedExport({
     indices,
     scope,
     title,
@@ -901,24 +963,33 @@ async function downloadMergedWavExport({
     onProgress,
     maxPcmSamples,
     pauseAfterMs,
+    sentences,
+    isSmallFile,
 }) {
-    const wavParts = await collectWavParts({
-        indices,
-        format,
-        signal,
-        isSessionValid,
-        fetchAudioBytes,
-        onProgress,
-        maxPcmSamples,
-        pauseAfterMs,
-    });
-    ensureExportSession(signal, isSessionValid);
-    const outBytes = buildMergedWavBytes(wavParts, packaging);
+    const target = isSmallFile
+        ? opusTarget({ title, sentences, indices }) : wavTarget(packaging);
+    let file;
+    try {
+        await collectPcmParts(target, {
+            indices,
+            format,
+            signal,
+            isSessionValid,
+            fetchAudioBytes,
+            onProgress,
+            maxPcmSamples,
+            pauseAfterMs,
+        });
+        ensureExportSession(signal, isSessionValid);
+        file = await raceAbortable(Promise.resolve(target.finish()), signal);
+    } finally {
+        target.close();
+    }
     ensureExportSession(signal, isSessionValid);
     const filename = buildExportFilename({
         title,
         scope,
-        extension: format,
+        extension: target.extension,
         sentenceNumber: indices[0] + 1,
     });
     onProgress({
@@ -927,11 +998,9 @@ async function downloadMergedWavExport({
         total: indices.length,
         message: 'Downloading export',
     });
-    const blob = new Blob([outBytes], { type: 'audio/wav' });
     // Source leases were released as each chunk was copied; no-op release.
     await raceAbortable(downloadFile({
-        blob,
-        bytes: outBytes,
+        ...file,
         filename,
         release: () => {},
     }), signal);
@@ -955,11 +1024,13 @@ export async function runScopedAudioExport({
     title,
     signal = null,
     isSessionValid = () => true,
-    maxPcmSamples = EXPORT_LIMITS.MAX_PCM_SAMPLES,
+    isSmallFile = false,
+    maxPcmSamples = isSmallFile
+        ? EXPORT_LIMITS.MAX_SMALL_FILE_SAMPLES : EXPORT_LIMITS.MAX_PCM_SAMPLES,
     fetchAudioBytes,
     downloadFile,
     onProgress = () => {},
-    isOneFile = false,
+    isOneFile = isSmallFile,
     pauseAfterMs = () => 0,
 }) {
     if (typeof fetchAudioBytes !== 'function' || typeof downloadFile !== 'function') {
@@ -1000,7 +1071,7 @@ export async function runScopedAudioExport({
             return { packaging, format, files };
         }
 
-        const files = await downloadMergedWavExport({
+        const files = await downloadMergedExport({
             indices,
             scope,
             title,
@@ -1013,6 +1084,8 @@ export async function runScopedAudioExport({
             onProgress,
             maxPcmSamples,
             pauseAfterMs,
+            sentences,
+            isSmallFile,
         });
         return { packaging, format, files };
     } catch (error) {

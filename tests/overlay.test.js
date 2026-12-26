@@ -1089,6 +1089,27 @@ describe('overlay.js logic', () => {
         expect(release).toHaveBeenCalled();
     });
 
+    test('every engine can save one small file, if the browser can encode it (#442)', async () => {
+        const choices = () => [...document.getElementById('exportScope').options].map(o => o.textContent);
+        global.AudioEncoder = class {};
+        global.AudioData = class {};
+        try {
+            await withDocumentReaderOverlay(3, async () => {
+                expect(choices()).toEqual(['Current sentence',
+                    'Current chapter (MP3 files)', 'Current chapter (one WAV)', 'Current chapter (small Opus file)',
+                    'Entire document (MP3 files)', 'Entire document (one WAV)', 'Entire document (small Opus file)']);
+            }, { pendingTtsBackend: 'fastapi' });
+            await withDocumentReaderOverlay(4, async () => {
+                expect(choices()).toEqual(['Current sentence',
+                    'Current chapter (WAV)', 'Current chapter (small Opus file)',
+                    'Entire document (WAV)', 'Entire document (small Opus file)']);
+            }, { pendingTtsBackend: 'onnx' });
+        } finally {
+            delete global.AudioEncoder;
+            delete global.AudioData;
+        }
+    });
+
     test('document reader offers entire-document export scope', async () => {
         await withDocumentReaderOverlay(3, async () => {
             const select = document.getElementById('exportScope');

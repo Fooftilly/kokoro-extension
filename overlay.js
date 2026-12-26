@@ -12,6 +12,7 @@ import {
     runScopedAudioExport,
     wavFromServerPcm,
 } from './audio-export.js';
+import { canEncodeOpus } from './ogg-opus.js';
 import { createVolumeControl, normalizeVolume } from './louder-audio.js';
 import { createWordHighlight } from './word-highlight.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
@@ -636,6 +637,8 @@ const EXPORT_SCOPE_LABELS = Object.freeze({
 
 /** Ending of an export choice that joins the audio of the server into one WAV file. */
 const ONE_FILE = ':one-file';
+/** Ending of an export choice that encodes the audio of any engine into one Opus file (#442). */
+const SMALL_FILE = ':small-file';
 
 /** One choice for the scope, or one for each format that the server has for it. */
 function exportOptions(scope, hasFormats) {
@@ -646,9 +649,12 @@ function exportOptions(scope, hasFormats) {
         element.textContent = (EXPORT_SCOPE_LABELS[scope.id] || scope.id) + format;
         return element;
     };
-    return hasFormats && scope.id !== EXPORT_SCOPE.SENTENCE
-        ? [option('', ' (MP3 files)'), option(ONE_FILE, ' (one WAV)')]
-        : [option('', '')];
+    if (scope.id === EXPORT_SCOPE.SENTENCE) return [option('', '')];
+    return [
+        ...(hasFormats ? [option('', ' (MP3 files)'), option(ONE_FILE, ' (one WAV)')]
+            : [option('', canEncodeOpus() ? ' (WAV)' : '')]),
+        ...(canEncodeOpus() ? [option(SMALL_FILE, ' (small Opus file)')] : []),
+    ];
 }
 
 function refreshExportScopeOptions() {
@@ -673,11 +679,11 @@ function refreshExportScopeOptions() {
         : (available[0] || EXPORT_SCOPE.SENTENCE);
 }
 
-/** What to save, and whether the audio of the server becomes one file. */
+/** What to save, and whether it becomes one WAV file of the server or one small file. */
 function chosenExport() {
     const value = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
-    const isOneFile = value.endsWith(ONE_FILE);
-    return { scope: isOneFile ? value.slice(0, -ONE_FILE.length) : value, isOneFile };
+    const [scope] = value.split(':');
+    return { scope, isOneFile: value.endsWith(ONE_FILE), isSmallFile: value.endsWith(SMALL_FILE) };
 }
 
 function maxOutstandingExportDownloads() {
@@ -1199,6 +1205,7 @@ async function executeScopedSaveAudioExport({
     exportGeneration,
     scope,
     isOneFile,
+    isSmallFile,
     exportCurrentIndex,
     exportSentences,
     saved,
@@ -1249,8 +1256,10 @@ async function executeScopedSaveAudioExport({
         }
     }
 
+    const backend = resolveExportBackend(settingsSnapshot);
     // The player has only MP3 of the server, so PCM is always asked for anew.
-    const fetchAudioBytes = scope === EXPORT_SCOPE.DOCUMENT || isOneFile
+    const needsServerPcm = isOneFile || (isSmallFile && backend === 'fastapi');
+    const fetchAudioBytes = scope === EXPORT_SCOPE.DOCUMENT || needsServerPcm
         ? async (index) => {
             if (!isExportSessionLive(
                 controller, exportGeneration, settingsSnapshot)) {
@@ -1271,7 +1280,7 @@ async function executeScopedSaveAudioExport({
                         onSynthesisStart: (entry) => {
                             exportOwnedEntry = entry;
                         },
-                        responseFormat: isOneFile ? 'pcm' : 'mp3',
+                        responseFormat: needsServerPcm ? 'pcm' : 'mp3',
                     }),
                     controller.signal,
                 );
@@ -1284,7 +1293,7 @@ async function executeScopedSaveAudioExport({
                     controller, exportGeneration, settingsSnapshot)) {
                     throwIfExportCancelled();
                 }
-                const audio = isOneFile
+                const audio = needsServerPcm
                     ? { bytes: wavFromServerPcm(fetched), contentType: 'audio/wav' } : fetched;
                 const release = synthesized.release;
                 synthesized = null; // ownership transferred to the orchestrator
@@ -1312,8 +1321,9 @@ async function executeScopedSaveAudioExport({
             sentences: sentencesForExport, currentIndex: indexForExport, chapterStarts,
         }),
         sentences: sentencesForExport,
-        backend: resolveExportBackend(settingsSnapshot),
-        isOneFile,
+        backend,
+        isOneFile: needsServerPcm,
+        isSmallFile,
         pauseAfterMs: index => pauseAfterSentence(sentencesForExport, index, structurePauses),
         title: titleForExport,
         signal: controller.signal,
@@ -1343,7 +1353,7 @@ async function executeScopedSaveAudioExport({
 /** Run one Save Audio click: fence generation, synthesize, download. */
 async function handleSaveAudioExportClick() {
     if (!canStartSaveAudioExport()) return;
-    const { scope, isOneFile } = chosenExport();
+    const { scope, isOneFile, isSmallFile } = chosenExport();
     const controller = new AbortController();
     exportAbortController = controller;
     // Fence chapter/document reloads: initialize() bumps generation via clear().
@@ -1368,6 +1378,7 @@ async function handleSaveAudioExportClick() {
             exportGeneration,
             scope,
             isOneFile,
+            isSmallFile,
             exportCurrentIndex,
             exportSentences,
             saved,
