@@ -60,7 +60,7 @@ describe('local voice mixing policy (#59)', () => {
         expect(LocalVoice.normalizeOnnxVoiceAsset('voices/am_puck.bin')).toBe('voices/am_puck.bin');
     });
 
-    test('the catalog, the settings and the popup have the same ONNX voices (#411)', () => {
+    test('the catalog, the settings and the popup have the same ONNX voices (#411, #448)', () => {
         const popup = document.createElement('div');
         popup.innerHTML = readFileSync(path.join(__dirname, '../popup.html'), 'utf8');
         const offered = [...popup.querySelectorAll('#onnxVoiceAsset option')].map(({ value }) => value);
@@ -68,9 +68,9 @@ describe('local voice mixing policy (#59)', () => {
         expect(catalog.map((voice) => voice.path)).toEqual(offered);
         expect(LocalVoice.ONNX_VOICE_ASSETS).toEqual(offered);
         // 510 styles of 256 numbers, as the limit for long sentences expects.
-        expect(catalog.slice(1).map(({ bytes }) => bytes / 4 / 256)).toEqual(Array(6).fill(510));
+        expect(catalog.slice(1).map(({ bytes }) => bytes / 4 / 256)).toEqual(Array(14).fill(510));
         expect(new Set(catalog.slice(1).map(({ path: file }) => manifestForOnnxVoiceAsset(file).assets[0].integrity)).size)
-            .toBe(6);
+            .toBe(14);
     });
 
     test('MediaPipe curated catalog lists 54 Kokoro-82M voice IDs (#194 item 6)', () => {

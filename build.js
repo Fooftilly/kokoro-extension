@@ -79,6 +79,7 @@ const SRC_FILES = [
     'pcm-wav.js',
     'phoneme-tokenizer.js',
     'english-g2p.js',
+    'british-english-words.js',
     'english-numbers.js',
     'english-word-forms.js',
     'dom-utils.js',

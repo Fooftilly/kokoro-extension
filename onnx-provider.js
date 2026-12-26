@@ -10,6 +10,7 @@ import { ModelDataStore } from './model-data-store.js';
 import { prepareKokoroOnnxInputs, asOnnxRuntimeFeeds, assertKokoroSpeed } from './onnx-kokoro-inputs.js';
 import { tokenizePhonemes } from './phoneme-tokenizer.js';
 import { loadCachedEnglishLexicon, phonemizeEnglishChunks } from './english-g2p.js';
+import { loadCachedBritishLexicon } from './british-english-words.js';
 import { validateKokoroPcm } from './pcm-wav.js';
 
 const BYTES_PER_STYLE = 256 * Float32Array.BYTES_PER_ELEMENT;
@@ -58,8 +59,9 @@ export class OnnxKokoroProvider {
         this.dictionaryLoading = null;
         this.closing = null;
         this.cancellationGeneration = 0;
-        this.loadDictionary = loadDictionary ||
-            (() => loadCachedEnglishLexicon(this.browserApi, this.cacheStorage, this.fetchImpl));
+        this.loadDictionary = loadDictionary || (() => (this.voiceCatalogEntry.british
+            ? loadCachedBritishLexicon(this.voiceManifest, this.browserApi, this.cacheStorage, this.fetchImpl)
+            : loadCachedEnglishLexicon(this.browserApi, this.cacheStorage, this.fetchImpl)));
     }
 
     get store() {
@@ -201,7 +203,7 @@ export class OnnxKokoroProvider {
         }
     }
 
-    // Experimental US English dictionary mode. No invented OOV pronunciations
+    // Experimental English dictionary mode. No invented OOV pronunciations
     // (spellUnknownWords reads the letters of such a word and leaves out
     // symbols such as emoji), server fallback, or claim of coverage/quality parity with Kokoro's G2P.
     async synthesize(text, { speed = 1, spellUnknownWords = false } = {}) {

@@ -890,9 +890,11 @@ async function validateSelectedOnnx(voiceAsset = selectedOnnxVoiceAsset()) {
     // persist a selection that would fail in OnnxKokoroProvider.loadEngine.
     const voiceEntry = listOnnxVoiceAssets().find(item => item.path === voiceAsset);
     if (voiceEntry?.voiceVariant) {
-        const voiceState = await store.status(manifestForOnnxVoiceAsset(voiceAsset));
+        const voiceManifest = manifestForOnnxVoiceAsset(voiceAsset);
+        const voiceState = await store.status(voiceManifest);
         if (!voiceState.ready) {
-            const megabytes = (voiceEntry.bytes / 1e6).toFixed(1);
+            const totalBytes = voiceManifest.assets.reduce((sum, { bytes }) => sum + bytes, 0);
+            const megabytes = (totalBytes / 1e6).toFixed(1);
             throw new Error('Selected ONNX voice is not installed. Download it (' + megabytes +
                 ' MB) on the Test TTS backends page first.');
         }

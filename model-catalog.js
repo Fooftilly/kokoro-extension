@@ -67,11 +67,18 @@ export function modelDataProvenance(manifest) {
         throw new RangeError('Unknown pinned model-data source');
     }
     const base = 'https://huggingface.co/' + repo.name + '/';
+    const misaki = 'https://github.com/hexgrad/misaki/';
     return {
         name: repo.name, revision: repo.revision,
         sourceUrl: base + 'tree/' + repo.revision,
         license: 'Apache-2.0',
         licenseUrl: base + 'blob/' + repo.revision + '/README.md',
+        ...(manifest.assets?.some(({ path }) => path === BRITISH_WORDS_PATH) && { words: {
+            name: 'hexgrad/misaki', revision: BRITISH_WORDS_REVISION,
+            sourceUrl: misaki + 'tree/' + BRITISH_WORDS_REVISION,
+            license: 'Apache-2.0',
+            licenseUrl: misaki + 'blob/' + BRITISH_WORDS_REVISION + '/LICENSE',
+        } }),
     };
 }
 
@@ -83,9 +90,21 @@ export function dictionaryManifest() {
 const VOICE_AF = asset('onnx', 'voices/af.bin', 524288,
     'a4f11d9d055a12bfa0db2668a3e4f0ef8fd1f1ccca69494479718e44dbf9e41a');
 /**
- * American voices that are downloaded one by one, so that existing onnx-q8 installs stay
- * ready (#60). Each passed the measurement in docs/onnx-model-measurements.md (#411).
- * No British ones: the words come from CMUdict, which is American.
+ * British words for the British voices (#448), as CMUdict is American. Each of these voices
+ * brings its own copy, so that one click installs all it needs.
+ */
+export const BRITISH_WORDS_PATH = 'gb_gold.json';
+const BRITISH_WORDS_REVISION = 'fba1236595f2d2bf21d414ba6e57d25256afada3';
+const BRITISH_WORDS = Object.freeze({
+    path: BRITISH_WORDS_PATH,
+    bytes: 2838552,
+    integrity: sha256SRI('29e62f4b60261c88f7f3c2c7811ca3825978948090b72d2b27d565b729282f71'),
+    url: `https://raw.githubusercontent.com/hexgrad/misaki/${BRITISH_WORDS_REVISION}/misaki/data/${BRITISH_WORDS_PATH}`,
+});
+
+/**
+ * Voices that are downloaded one by one, so that existing onnx-q8 installs stay
+ * ready (#60). Each passed the measurement in docs/onnx-model-measurements.md (#411, #448).
  */
 const OPTIONAL_VOICES = Object.freeze([
     ['af_bella', 'f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b'],
@@ -94,9 +113,18 @@ const OPTIONAL_VOICES = Object.freeze([
     ['am_fenrir', 'c27989f741f7ee34d273a39d8a595cc0837d35f5ced9a29b7cc162614616df43'],
     ['am_michael', '1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1'],
     ['am_puck', 'fcf73c989033e9233e0b98713eca600c8c74dcc1614b37009d5450ff4a2274a0'],
+    ['bf_alice', '08afa6ba24da61ea5e8efa139e5aadc938d83f0a6da5a900adaf763ac1da5573'],
+    ['bf_emma', '669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73'],
+    ['bf_isabella', '3754352c4aaa46d17f27654ab7518d65b62ad6163a0f55a5f4330c2da2c4e94f'],
+    ['bf_lily', '5e0ee32ebe64a467124976b14e69590746f1c4ce41a12b587a50c862edfea335'],
+    ['bm_daniel', '6b3194bbceffb746733cbc22c8f593dd44e401a71d53895a2dca891bc595a1e8'],
+    ['bm_fable', 'f889083196807b4adb15e9204252165f503b8d33d3982e681c52443c49d798f1'],
+    ['bm_george', 'c4b235a4c1f2cd3b939fed08b899ce9385638b763f7b73a59616c4fc9bd6c9bc'],
+    ['bm_lewis', 'b8f671cef828c30e66fdf0b0756a76bba58f6bb3398cbbf27058642acbcedb97'],
 ].map(([name, sha256]) => Object.freeze({
     name, variant: 'voice-' + name.replace('_', '-'),
     asset: asset('onnx', `voices/${name}.bin`, 522240, sha256),
+    british: name.startsWith('b'),
 })));
 
 /** Catalogued ONNX voice binaries offered for playback selection. */
@@ -106,8 +134,8 @@ export function listOnnxVoiceAssets() {
             // Bundled with onnx-q8 — not a separate download.
             path: VOICE_AF.path, bytes: VOICE_AF.bytes, label: 'af (pack)',
         }),
-        ...OPTIONAL_VOICES.map(({ name, variant, asset: { path, bytes } }) => Object.freeze({
-            path, bytes, label: name, voiceVariant: variant,
+        ...OPTIONAL_VOICES.map(({ name, variant, british, asset: { path, bytes } }) => Object.freeze({
+            path, bytes, label: name, voiceVariant: variant, british,
         })),
     ]);
 }
@@ -152,11 +180,11 @@ const VARIANTS = Object.freeze({
     }),
     // Left out: q8f16 gives broken audio (NaN) for ordinary sentences, see
     // docs/onnx-model-measurements.md. "Remove obsolete" deletes installed copies.
-    ...Object.fromEntries(OPTIONAL_VOICES.map(({ name, variant, asset: voice }) => [
+    ...Object.fromEntries(OPTIONAL_VOICES.map(({ name, variant, british, asset: voice }) => [
         'onnx-' + variant, Object.freeze({
             provider: 'onnx', variant,
-            label: `ONNX voice: ${name} (optional)`,
-            assets: Object.freeze([voice]),
+            label: `ONNX voice: ${name} (${british ? 'British, ' : ''}optional)`,
+            assets: Object.freeze(british ? [voice, BRITISH_WORDS] : [voice]),
         }),
     ])),
 });

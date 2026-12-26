@@ -20,6 +20,10 @@ const OFFICIAL_REPOSITORIES = Object.freeze({
     onnx: 'onnx-community/Kokoro-82M-v1.0-ONNX',
 });
 
+/** The British words that come with a British ONNX voice (#448). */
+const BRITISH_WORDS_URL =
+    /^https:\/\/raw\.githubusercontent\.com\/hexgrad\/misaki\/[a-f0-9]{40}\/misaki\/data\/gb_gold\.json$/;
+
 function officialAssetUrl(manifest, asset) {
     let url;
     try {
@@ -36,6 +40,8 @@ function officialAssetUrl(manifest, asset) {
         }
         return;
     }
+    if (manifest.provider === 'onnx' && asset.path === 'gb_gold.json' &&
+        BRITISH_WORDS_URL.test(asset.url)) return;
     const expectedPath = '/' + OFFICIAL_REPOSITORIES[manifest.provider] +
         '/resolve/' + manifest.revision + '/' + asset.path;
     if (url.protocol !== 'https:' || url.hostname !== 'huggingface.co' ||

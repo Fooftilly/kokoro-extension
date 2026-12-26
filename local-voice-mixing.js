@@ -108,9 +108,11 @@
     const MEDIAPIPE_VOICE_ID_SET = new Set(MEDIAPIPE_VOICE_IDS);
     /** Default ONNX voice binary (American English pack). */
     const ONNX_FIXED_VOICE_ASSET = 'voices/af.bin';
-    /** The ONNX voices of model-catalog.js, in the same order (#60, #411). */
+    /** The ONNX voices of model-catalog.js, in the same order (#60, #411, #448). */
     const ONNX_VOICE_ASSETS = Object.freeze([
         'af', 'af_bella', 'af_heart', 'af_nicole', 'am_fenrir', 'am_michael', 'am_puck',
+        'bf_alice', 'bf_emma', 'bf_isabella', 'bf_lily',
+        'bm_daniel', 'bm_fable', 'bm_george', 'bm_lewis',
     ].map((name) => `voices/${name}.bin`));
     const LOCAL_VOICE_ID_RE = /^[a-z]{2}_[a-z]+$/;
 

@@ -13,7 +13,7 @@ A model or voice may be offered only after it passes this measurement (#214, #21
 
 The limits are in `scripts/onnx-measurements.mjs`.
 
-## Results (2026-12-24, the last five voices 2026-12-26)
+## Results (2026-12-24, the voices from af_heart on 2026-12-26)
 
 Chromium 159, CPU only, 4 cores of a Linux server.
 
@@ -26,11 +26,19 @@ Chromium 159, CPU only, 4 cores of a Linux server.
 | q8 | am_fenrir | 0 of 20 | 1.9% | 242 MB | 1.5 s | yes |
 | q8 | am_michael | 0 of 20 | 2.5% | 242 MB | 1.5 s | yes |
 | q8 | am_puck | 0 of 20 | 6.9% | 242 MB | 1.5 s | yes |
+| q8 | bf_alice | 0 of 20 | 2.5% | 242 MB | 1.6 s | yes |
+| q8 | bf_emma | 0 of 20 | 2.5% | 242 MB | 1.7 s | yes |
+| q8 | bf_isabella | 0 of 20 | 2.5% | 242 MB | 1.7 s | yes |
+| q8 | bf_lily | 0 of 20 | 3.8% | 242 MB | 1.5 s | yes |
+| q8 | bm_daniel | 0 of 20 | 3.1% | 242 MB | 1.4 s | yes |
+| q8 | bm_fable | 0 of 20 | 2.5% | 242 MB | 1.8 s | yes |
+| q8 | bm_george | 0 of 20 | 3.1% | 242 MB | 1.8 s | yes |
+| q8 | bm_lewis | 0 of 20 | 2.5% | 242 MB | 1.5 s | yes |
 | q8f16 | af (pack) | **2 of 20** | 4.8% of the other 18 | 227 MB | 1.8 s | **no** |
 
 - **q8f16** gives values that are not numbers for "Rice is often served in round bowls." and "Smoky fires lack flame and heat.", in all three runs. The extension refuses such audio, so the reading stops there. The model is 6 MB smaller than q8 and not faster, so it was taken out of the catalog. "Remove obsolete cached model revisions" on the test page deletes an installed copy.
 - af_bella and q8f16 were measured at the same time, so their computing times are a little too high.
-- The five voices from af_heart to am_puck (#411) were measured while other programs ran, so their computing times are only rough.
+- The voices from af_heart to bm_lewis (#411, #448) were measured several at a time, so their computing times are only rough.
 - The recognizer makes mistakes of its own. "Smokey" for "Smoky" and "50" for "fifty" count as errors.
 
 ## Other systems (2026-12-24)

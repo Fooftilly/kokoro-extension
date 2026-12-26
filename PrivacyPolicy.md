@@ -30,7 +30,7 @@ The extension does not share data with third parties for analytics or advertisin
 - The web pages you use it on (to extract text and show the overlay),
 - The Kokoro-FastAPI endpoint you configure,
 - **Hugging Face** (`huggingface.co` and its file servers), only when you download a voice model for MediaPipe or ONNX, and
-- **GitHub** (`raw.githubusercontent.com`), only when you download the English pronunciation dictionary for ONNX.
+- **GitHub** (`raw.githubusercontent.com`), only when you download the English pronunciation dictionary or a British voice for ONNX.
 
 The downloads from Hugging Face and GitHub do not contain your text or settings. As with every download, these services can see your IP address and what is downloaded.
 

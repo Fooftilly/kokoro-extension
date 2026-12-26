@@ -14,8 +14,19 @@ describe('pinned model download provenance (#55)', () => {
         const prefix = 'https://huggingface.co/' + details.name + '/';
         expect(details.sourceUrl).toBe(prefix + 'tree/' + details.revision);
         expect(details.licenseUrl).toBe(prefix + 'blob/' + details.revision + '/README.md');
-        expect(manifest.assets.every(asset => asset.url.includes(details.revision))).toBe(true);
+        const { words } = details;
+        expect(manifest.assets.map(asset => asset.url.includes(details.revision)))
+            .toEqual(words ? [true, false] : manifest.assets.map(() => true));
         expect(entry.totalBytes).toBe(manifest.assets.reduce((sum, asset) => sum + asset.bytes, 0));
+    });
+
+    test('a British voice names the source of its words too (#448)', () => {
+        const manifest = manifestForVariant('onnx', 'voice-bf-emma');
+        const { words } = modelDataProvenance(manifest);
+        expect(words).toMatchObject({ name: 'hexgrad/misaki', license: 'Apache-2.0' });
+        expect(manifest.assets[1].url).toContain(words.revision);
+        expect(words.licenseUrl).toBe(`https://github.com/hexgrad/misaki/blob/${words.revision}/LICENSE`);
+        expect(modelDataProvenance(manifestForVariant('onnx', 'voice-af-heart')).words).toBeUndefined();
     });
 
     test('dictionary links to its separately pinned CMUdict copyright notice', () => {
