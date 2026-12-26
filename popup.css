@@ -597,13 +597,19 @@ button:hover {
     color: var(--text-color);
 }
 
+/* The list moves with the field when the popup is scrolled. */
+.voice-search {
+    position: relative;
+}
+
 #voiceDropdown {
     display: none;
     border: 1px solid var(--border-color);
-    max-height: 150px;
+    max-height: 190px;
     overflow-y: auto;
     position: absolute;
-    width: 300px;
+    left: 0;
+    right: 0;
     z-index: 100;
     background: var(--dropdown-bg) !important;
 }
@@ -613,6 +619,37 @@ button:hover {
     cursor: pointer;
     color: var(--text-color);
     border-bottom: 1px solid var(--row-border);
+}
+
+.voice-group {
+    padding: 6px 8px;
+    font-weight: 600;
+    color: var(--text-color);
+    border-bottom: 1px solid var(--row-border);
+}
+
+.voice-grade {
+    float: right;
+    padding: 0 6px;
+    border: 1px solid currentColor;
+    border-radius: 8px;
+    font-size: 0.85em;
+}
+
+.voice-sort {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+.voice-sort[hidden] {
+    display: none;
+}
+
+.voice-sort select {
+    width: auto;
+    margin: 0;
 }
 
 .voice-option:hover {
@@ -970,4 +1007,11 @@ button:hover {
 .about-links a:focus-visible {
     outline: 2px solid var(--text-color);
     outline-offset: 2px;
+}
+
+#structurePauses {
+    width: auto;
+    flex: none;
+    margin-left: 8px;
+    padding: 4px;
 }

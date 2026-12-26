@@ -59,13 +59,59 @@
             ]),
         }),
     ]);
+    /** The first letter of a voice ID is its language, also on the Kokoro server. */
+    const VOICE_LANGUAGES = new Map(MEDIAPIPE_VOICE_GROUPS.map(
+        ({ label, voices }) => [voices[0][0], label]));
+    const OTHER_VOICES = 'Other';
+
+    function voiceLanguage(voiceId) {
+        return VOICE_LANGUAGES.get(voiceId.charAt(0).toLowerCase()) || OTHER_VOICES;
+    }
+
+    /** 0 for "A+", 1 for "A", and so on. Unknown grades come last. */
+    function gradeRank(grade) {
+        const [, letter, sign] = /^([A-F])([+-]?)$/.exec(grade || '') || [];
+        return letter ? 'ABCDEF'.indexOf(letter) * 3 + ['+', '', '-'].indexOf(sign) : Infinity;
+    }
+
+    /**
+     * Voices of the server by language (#408), and in each language by name or
+     * by grade (#409).
+     * @param {string[]} voices
+     * @param {Map<string, { grade: string }>} qualities
+     * @param {'name'|'quality'} order
+     */
+    function groupServerVoices(voices, qualities, order) {
+        const rank = (id) => (order === 'quality' ? gradeRank(qualities.get(id)?.grade) : 0);
+        const sorted = [...voices].sort((a, b) => {
+            const [rankA, rankB] = [rank(a), rank(b)];
+            return rankA === rankB ? a.localeCompare(b) : rankA - rankB;
+        });
+        return [...VOICE_LANGUAGES.values(), OTHER_VOICES]
+            .map((label) => ({ label, voices: sorted.filter((id) => voiceLanguage(id) === label) }))
+            .filter((group) => group.voices.length > 0);
+    }
+
+    /** The server reads a whole text in the language of the first voice of a mix. */
+    function mixedLanguageNote(voiceIds) {
+        const [first, ...others] = voiceIds.map(voiceLanguage)
+            .map((label) => label.replace(/ \(.*/, '')); // "English" is one language here
+        if (!first || others.every((language) => language === first)) return '';
+        return first === OTHER_VOICES
+            ? 'These voices speak different languages. The server reads the whole text in the language of the first one.'
+            : 'These voices speak different languages. The server reads the whole text as ' + first +
+                ', the language of the first one.';
+    }
+
     const MEDIAPIPE_VOICE_IDS = Object.freeze(
         MEDIAPIPE_VOICE_GROUPS.flatMap((group) => group.voices));
     const MEDIAPIPE_VOICE_ID_SET = new Set(MEDIAPIPE_VOICE_IDS);
     /** Default ONNX voice binary (American English pack). */
     const ONNX_FIXED_VOICE_ASSET = 'voices/af.bin';
-    /** Catalogued selectable ONNX voice paths (#60 voice-change first slice). */
-    const ONNX_VOICE_ASSETS = Object.freeze(['voices/af.bin', 'voices/af_bella.bin']);
+    /** The ONNX voices of model-catalog.js, in the same order (#60, #411). */
+    const ONNX_VOICE_ASSETS = Object.freeze([
+        'af', 'af_bella', 'af_heart', 'af_nicole', 'am_fenrir', 'am_michael', 'am_puck',
+    ].map((name) => `voices/${name}.bin`));
     const LOCAL_VOICE_ID_RE = /^[a-z]{2}_[a-z]+$/;
 
     function normalizeLocalVoiceId(value) {
@@ -132,8 +178,8 @@
                 'and are never discarded when using MediaPipe.';
         }
         if (backend === 'onnx') {
-            return 'ONNX playback uses one catalogued voice asset at a time (' +
-                ONNX_VOICE_ASSETS.join(' or ') + '). ' +
+            return 'ONNX playback uses one voice asset at a time: voices/af.bin, or a voice that you ' +
+                'downloaded on the TTS backends page, such as af_bella. ' +
                 'Choose the asset below; weighted FastAPI mixes and the MediaPipe voice ID stay ' +
                 'saved separately. Style-vector blending remains available in-repo for future ' +
                 'mixes; do not mix PCM from multiple full syntheses.';
@@ -190,6 +236,9 @@
         DEFAULT_LOCAL_VOICE: DEFAULT_MEDIAPIPE_VOICE,
         MEDIAPIPE_VOICE_GROUPS,
         MEDIAPIPE_VOICE_IDS,
+        voiceLanguage,
+        groupServerVoices,
+        mixedLanguageNote,
         ONNX_FIXED_VOICE_ASSET,
         ONNX_VOICE_ASSETS,
         LOCAL_VOICE_ID_RE,

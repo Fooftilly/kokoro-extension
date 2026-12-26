@@ -6,7 +6,6 @@
  * (e.g. "af_alloy") so the rest of the UI never checks response shapes.
  */
 
-const VOICE_PREFIXES = ['am_', 'af_', 'bm_', 'bf_'];
 /** Match background.js health-check timeout. */
 const DEFAULT_FETCH_TIMEOUT_MS = 3000;
 
@@ -161,33 +160,31 @@ function normalizeVoiceIds(voices) {
     return ids;
 }
 
-/**
- * Keep voices matching the supported language/gender prefixes.
- */
-function filterVoicesByPrefix(voiceIds, prefixes) {
-    const list = Array.isArray(voiceIds) ? voiceIds : [];
-    const prefs = Array.isArray(prefixes) && prefixes.length ? prefixes : VOICE_PREFIXES;
-    return list.filter((v) => typeof v === 'string' && prefs.some((prefix) => v.startsWith(prefix)));
+/** What Kokoro-FastAPI v0.8.2 and later say about the quality of a voice (#409), or null. */
+function voiceQuality(entry) {
+    const asText = (value) => (
+        typeof value === 'string' || typeof value === 'number' ? String(value).trim().slice(0, 30) : '');
+    const grade = asText(entry?.overall_grade);
+    if (!grade) return null;
+    return {
+        grade,
+        recordings: asText(entry.target_quality),
+        duration: asText(entry.training_duration),
+    };
 }
 
 /**
- * Parse /audio/voices JSON into filtered string IDs + shape diagnostics.
- * @returns {{ voices: string[], shapeOk: boolean }}
+ * Parse /audio/voices JSON into string IDs + shape diagnostics.
+ * @returns {{ voices: string[], qualities: Map<string, object>, shapeOk: boolean }}
  */
 function parseVoicesResponse(data) {
-    if (data == null || typeof data !== 'object' || Array.isArray(data)) {
-        return { voices: [], shapeOk: false };
-    }
-    if (!Object.prototype.hasOwnProperty.call(data, 'voices')) {
-        return { voices: [], shapeOk: false };
-    }
-    if (!Array.isArray(data.voices)) {
-        return { voices: [], shapeOk: false };
-    }
-    const normalized = normalizeVoiceIds(data.voices);
+    const shapeOk = Array.isArray(data?.voices);
+    const entries = shapeOk ? data.voices : [];
     return {
-        voices: filterVoicesByPrefix(normalized),
-        shapeOk: true,
+        voices: [...new Set(normalizeVoiceIds(entries))],
+        qualities: new Map(entries.map((entry) => [normalizeVoiceEntry(entry), voiceQuality(entry)])
+            .filter(([id, quality]) => id && quality)),
+        shapeOk,
     };
 }
 
@@ -244,7 +241,7 @@ function messageForKind(kind, context) {
         case 'malformed':
             return `${ctx} responded, but the response format is unsupported.`;
         case 'empty':
-            return 'Connected, but no matching voices were returned.';
+            return 'Connected, but the server returned no voices.';
         case 'permission':
             return 'Host permission was denied for this URL.';
         case 'network':
@@ -466,6 +463,7 @@ async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
                     ok: true,
                     kind: 'ok',
                     voices: parsed.voices,
+                    qualities: parsed.qualities,
                     message: '',
                 };
             }
@@ -483,12 +481,10 @@ async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-        VOICE_PREFIXES,
         DEFAULT_FETCH_TIMEOUT_MS,
         fetchWithTimeout,
         normalizeVoiceEntry,
         normalizeVoiceIds,
-        filterVoicesByPrefix,
         parseVoicesResponse,
         classifyApiFailure,
         messageForKind,

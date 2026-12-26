@@ -1,3 +1,4 @@
+import { pauseAfterBlock, pauseAfterSentence } from './sentence-pauses.js';
 import { isEnglishVoice, processContent } from './text-processor.js';
 import { findSkippedBlocks, normalizeSkipRules } from './skip-rules.js';
 import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
@@ -9,6 +10,7 @@ import {
     assertExportBounds,
     listAvailableScopes,
     runScopedAudioExport,
+    wavFromServerPcm,
 } from './audio-export.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
@@ -622,6 +624,30 @@ function exportSourceKind() {
     return 'article';
 }
 
+const EXPORT_SCOPE_LABELS = Object.freeze({
+    [EXPORT_SCOPE.SENTENCE]: 'Current sentence',
+    [EXPORT_SCOPE.CHAPTER]: 'Current chapter',
+    [EXPORT_SCOPE.ARTICLE]: 'Full article',
+    [EXPORT_SCOPE.DOCUMENT]: 'Entire document',
+});
+
+/** Ending of an export choice that joins the audio of the server into one WAV file. */
+const ONE_FILE = ':one-file';
+
+/** One choice for the scope, or one for each format that the server has for it. */
+function exportOptions(scope, hasFormats) {
+    const option = (ending, format) => {
+        const element = document.createElement('option');
+        element.value = scope.id + ending;
+        element.disabled = scope.available !== true;
+        element.textContent = (EXPORT_SCOPE_LABELS[scope.id] || scope.id) + format;
+        return element;
+    };
+    return hasFormats && scope.id !== EXPORT_SCOPE.SENTENCE
+        ? [option('', ' (MP3 files)'), option(ONE_FILE, ' (one WAV)')]
+        : [option('', '')];
+}
+
 function refreshExportScopeOptions() {
     if (!exportScopeSelect) return;
     const previous = exportScopeSelect.value || EXPORT_SCOPE.SENTENCE;
@@ -629,34 +655,26 @@ function refreshExportScopeOptions() {
         sourceKind: exportSourceKind(),
         documentExportAvailable,
     });
-    exportScopeSelect.textContent = '';
-    for (const scope of scopes) {
+    // The server gives MP3, which cannot be joined, or raw samples, which can (#412).
+    const hasFormats = !!sessionAudioSettings &&
+        resolveExportBackend(sessionAudioSettings) === 'fastapi';
+    exportScopeSelect.replaceChildren(...scopes
         // Hide unavailable Entire-document for PDF rather than leaving a
         // disabled dead option in the Save Audio menu.
-        if (scope.id === EXPORT_SCOPE.DOCUMENT && scope.available !== true) {
-            continue;
-        }
-        const option = document.createElement('option');
-        option.value = scope.id;
-        option.disabled = scope.available !== true;
-        if (scope.id === EXPORT_SCOPE.SENTENCE) {
-            option.textContent = 'Current sentence';
-        } else if (scope.id === EXPORT_SCOPE.CHAPTER) {
-            option.textContent = 'Current chapter';
-        } else if (scope.id === EXPORT_SCOPE.ARTICLE) {
-            option.textContent = 'Full article';
-        } else if (scope.id === EXPORT_SCOPE.DOCUMENT) {
-            option.textContent = 'Entire document';
-            option.title = scope.reason || '';
-        } else {
-            option.textContent = scope.id;
-        }
-        exportScopeSelect.appendChild(option);
-    }
-    const availableIds = scopes.filter(s => s.available).map(s => s.id);
-    exportScopeSelect.value = availableIds.includes(previous)
+        .filter(scope => scope.id !== EXPORT_SCOPE.DOCUMENT || scope.available === true)
+        .flatMap(scope => exportOptions(scope, hasFormats)));
+    const available = [...exportScopeSelect.options].filter(option => !option.disabled)
+        .map(option => option.value);
+    exportScopeSelect.value = available.includes(previous)
         ? previous
-        : (availableIds[0] || EXPORT_SCOPE.SENTENCE);
+        : (available[0] || EXPORT_SCOPE.SENTENCE);
+}
+
+/** What to save, and whether the audio of the server becomes one file. */
+function chosenExport() {
+    const value = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    const isOneFile = value.endsWith(ONE_FILE);
+    return { scope: isOneFile ? value.slice(0, -ONE_FILE.length) : value, isOneFile };
 }
 
 function maxOutstandingExportDownloads() {
@@ -1051,7 +1069,7 @@ function canStartSaveAudioExport() {
         setExportUiBusy(false);
         return false;
     }
-    const scope = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    const { scope } = chosenExport();
     // Entire-document collection decides readability; an image-only opening
     // chapter must not block Save when later chapters have speakable text.
     if (!sentences.length &&
@@ -1177,6 +1195,7 @@ async function executeScopedSaveAudioExport({
     controller,
     exportGeneration,
     scope,
+    isOneFile,
     exportCurrentIndex,
     exportSentences,
     saved,
@@ -1227,7 +1246,8 @@ async function executeScopedSaveAudioExport({
         }
     }
 
-    const fetchAudioBytes = scope === EXPORT_SCOPE.DOCUMENT
+    // The player has only MP3 of the server, so PCM is always asked for anew.
+    const fetchAudioBytes = scope === EXPORT_SCOPE.DOCUMENT || isOneFile
         ? async (index) => {
             if (!isExportSessionLive(
                 controller, exportGeneration, settingsSnapshot)) {
@@ -1248,6 +1268,7 @@ async function executeScopedSaveAudioExport({
                         onSynthesisStart: (entry) => {
                             exportOwnedEntry = entry;
                         },
+                        responseFormat: isOneFile ? 'pcm' : 'mp3',
                     }),
                     controller.signal,
                 );
@@ -1260,13 +1281,11 @@ async function executeScopedSaveAudioExport({
                     controller, exportGeneration, settingsSnapshot)) {
                     throwIfExportCancelled();
                 }
+                const audio = isOneFile
+                    ? { bytes: wavFromServerPcm(fetched), contentType: 'audio/wav' } : fetched;
                 const release = synthesized.release;
                 synthesized = null; // ownership transferred to the orchestrator
-                return {
-                    bytes: fetched.bytes,
-                    contentType: fetched.contentType,
-                    release,
-                };
+                return { ...audio, release };
             } catch (error) {
                 synthesized?.release?.();
                 throw error;
@@ -1291,6 +1310,8 @@ async function executeScopedSaveAudioExport({
         }),
         sentences: sentencesForExport,
         backend: resolveExportBackend(settingsSnapshot),
+        isOneFile,
+        pauseAfterMs: index => pauseAfterSentence(sentencesForExport, index, structurePauses),
         title: titleForExport,
         signal: controller.signal,
         isSessionValid: () =>
@@ -1319,7 +1340,7 @@ async function executeScopedSaveAudioExport({
 /** Run one Save Audio click: fence generation, synthesize, download. */
 async function handleSaveAudioExportClick() {
     if (!canStartSaveAudioExport()) return;
-    const scope = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    const { scope, isOneFile } = chosenExport();
     const controller = new AbortController();
     exportAbortController = controller;
     // Fence chapter/document reloads: initialize() bumps generation via clear().
@@ -1343,6 +1364,7 @@ async function handleSaveAudioExportClick() {
             controller,
             exportGeneration,
             scope,
+            isOneFile,
             exportCurrentIndex,
             exportSentences,
             saved,
@@ -1355,7 +1377,7 @@ async function handleSaveAudioExportClick() {
 }
 
 // Scoped export (#197): sentence / chapter / article from the loaded player
-// content. Local backends merge WAV; FastAPI downloads separate MP3 parts.
+// content. Local backends merge WAV; FastAPI downloads separate MP3 parts, or merges PCM.
 if (saveAudioBtn) {
     saveAudioBtn.addEventListener('click', () => {
         void handleSaveAudioExportClick();
@@ -1555,6 +1577,11 @@ audioEl.addEventListener('error', () => {
     arrivingClip?.fail(audioEl.error);
 });
 
+const SENTENCE_GAP_MS = 50;
+/** @type {{ timer: number, requestId: number }|null} */
+let sentenceGap = null;
+let structurePauses = 'off';
+
 function reportSentenceEnd() {
     const chapter = currentChapterRange({ sentences, currentIndex, chapterStarts });
     sleepTimer.sentenceEnded({ chapterEnded: currentIndex === chapter.end - 1 });
@@ -1566,16 +1593,35 @@ function goesOnWithNextChapter() {
         currentIndex === sentences.length - 1 && Number.isSafeInteger(activeReaderRevision);
 }
 
+/** Silence before the next sentence: longer where a paragraph or heading ends (#413). */
+function gapAfterSentence() {
+    if (isPaused) return SENTENCE_GAP_MS;
+    const pause = goesOnWithNextChapter()
+        ? pauseAfterBlock(sentences[currentIndex], structurePauses)
+        : pauseAfterSentence(sentences, currentIndex, structurePauses);
+    return Math.max(SENTENCE_GAP_MS, pause / audioEl.playbackRate);
+}
+
+/** Go on now if the player is between two sentences. False if it is not. */
+function endSentenceGap() {
+    if (!sentenceGap) return false;
+    const { timer, requestId } = sentenceGap;
+    sentenceGap = null;
+    clearTimeout(timer);
+    // A manual skip during the gap cancels this obsolete automatic step.
+    if (requestId !== navigationRequestId) return false;
+    if (goesOnWithNextChapter()) requestNextChapter();
+    else void navigate(currentIndex + 1);
+    return true;
+}
+
 audioEl.addEventListener('ended', () => {
-    // A manual skip during the gap must cancel this obsolete automatic step.
-    const endedRequestId = navigationRequestId;
     // Before the step below, which keeps a pause and so starts nothing.
     reportSentenceEnd();
-    setTimeout(() => {
-        if (endedRequestId !== navigationRequestId) return;
-        if (goesOnWithNextChapter()) requestNextChapter();
-        else void navigate(currentIndex + 1);
-    }, 50);
+    clearTimeout(sentenceGap?.timer);
+    sentenceGap = {
+        requestId: navigationRequestId, timer: setTimeout(endSentenceGap, gapAfterSentence()),
+    };
 });
 
 audioEl.addEventListener('play', () => {
@@ -1623,6 +1669,7 @@ let siteSettings = {};
 
 const PREFERENCE_KEYS = [
     'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'theme', 'skipRules',
+    'structurePauses',
 ];
 
 /** Synced values win: local copies exist only where the popup saved settings. */
@@ -1733,6 +1780,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     Object.assign(data, data.pendingSiteSettings);
     siteSettings = data.pendingSiteSettings || {};
     skipRules = normalizeSkipRules(data.skipRules);
+    structurePauses = data.structurePauses;
     // The reader keeps this choice for the other chapters of a document.
     if (!retry && !readerSnapshot && !handedOver) readingSkippedText = false;
 
@@ -2075,6 +2123,9 @@ function createOverlayListItemContainer(block, listState) {
     }
     const container = document.createElement('li');
     container.style.marginBottom = '8px';
+    // Code between two items ends the list here, but not its numbers.
+    if (block.number !== undefined) container.value = block.number;
+    if (block.isContinued) container.style.listStyleType = 'none';
     listState.currentList.appendChild(container);
     return container;
 }
@@ -2204,11 +2255,16 @@ function showBlockedPlayback() {
 }
 
 function pause() {
+    const wasPaused = isPaused;
+    const waitsForNextChapter = goesOnWithNextChapter();
     isPaused = true;
     audioEl.pause();
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
     clearOriginPageHighlight();
+    // Between two sentences: Play then starts the next one, and not the last one again.
+    if (waitsForNextChapter) clearTimeout(sentenceGap?.timer);
+    else if (!wasPaused) endSentenceGap();
 }
 
 /** Nothing plays any more, but Play can repeat the last sentence. */
@@ -2221,6 +2277,10 @@ function showPlaybackEnd() {
 
 function resume() {
     reachedEnd = false;
+    if (sentenceGap) {
+        isPaused = false;
+        if (endSentenceGap()) return;
+    }
     if (canPassEmptyChapter()) {
         isPaused = false;
         playPauseBtn.textContent = 'Pause';
@@ -2503,6 +2563,9 @@ browser.storage.onChanged.addListener((changes, areaName) => {
         highlightOnPageChangeRevision++;
         window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
         syncOriginPageHighlight();
+    }
+    if (areaName === 'local' && changes.structurePauses) {
+        structurePauses = changes.structurePauses.newValue;
     }
     if (areaName === 'local' && changes.theme) {
         if (changes.theme.newValue === 'dark') {

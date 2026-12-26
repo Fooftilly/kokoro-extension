@@ -352,7 +352,7 @@ export function assertDocumentChapterPlan({ chapters }) {
  *   planChapter?: (blocks: object[]) => object,
  * }} opts planChapter: which blocks of a whole chapter to skip. It is passed on
  *   to processContent, which gets one block at a time.
- * @returns {Array<{ text: string }>}
+ * @returns {Array<{ text: string, blockIndex: number, isHeading?: boolean }>}
  */
 export function flattenDocumentExportSentences({
     chapters,
@@ -369,6 +369,7 @@ export function flattenDocumentExportSentences({
     }
     const sentences = [];
     let chars = 0;
+    let blockIndex = 0;
     for (const chapter of chapters) {
         const blocks = normalizeDocumentChapterBlocks(chapter);
         if (blocks.length === 0) continue;
@@ -378,6 +379,7 @@ export function flattenDocumentExportSentences({
                 EXPORT_LIMITS.MAX_SENTENCES - sentences.length;
             const result = processContent([block], segmenter, { skipPlan, skipOffset });
             const parts = Array.isArray(result?.sentences) ? result.sentences : [];
+            blockIndex++;
             let emitted = 0;
             for (const part of parts) {
                 if (typeof part?.text !== 'string' || !part.text.trim()) continue;
@@ -393,7 +395,10 @@ export function flattenDocumentExportSentences({
                         'Export exceeds the ' + EXPORT_LIMITS.MAX_CHARS +
                         '-character length limit; choose a smaller scope');
                 }
-                sentences.push({ text: part.text });
+                // Each block is processed alone, so its index in the text is the count here.
+                sentences.push({
+                    text: part.text, blockIndex, ...(part.isHeading ? { isHeading: true } : {}),
+                });
             }
         }
     }
@@ -496,18 +501,20 @@ export function buildExportFolderName({ title, scope, now = new Date() }) {
     return `${base}-${scope}-${date.join('-')}-${time.join('')}`;
 }
 
-export function exportAudioFormat(backend) {
-    if (LOCAL_BACKENDS.has(backend)) return 'wav';
+/** @param {boolean} [isOneFile] The server gives PCM, which can be merged like the local audio (#412). */
+export function exportAudioFormat(backend, isOneFile = false) {
+    if (LOCAL_BACKENDS.has(backend) || (backend === 'fastapi' && isOneFile)) return 'wav';
     if (backend === 'fastapi') return 'mp3';
     throw new RangeError('Unknown TTS backend for export: ' + String(backend));
 }
 
 /**
  * Local multi-sentence exports merge PCM into one WAV.
- * FastAPI multi-sentence exports download separate MP3 files — never concat bytes.
+ * FastAPI multi-sentence exports download separate MP3 files — never concat bytes —
+ * or with `isOneFile` one WAV of PCM parts.
  */
-export function exportPackaging(backend, scope) {
-    const format = exportAudioFormat(backend);
+export function exportPackaging(backend, scope, isOneFile = false) {
+    const format = exportAudioFormat(backend, isOneFile);
     if (scope === EXPORT_SCOPE.SENTENCE) return 'single';
     if (format === 'wav') return 'merged-wav';
     if (format === 'mp3') return 'separate-files';
@@ -597,6 +604,33 @@ export function readWavPcm16Mono(arrayBuffer) {
     const parsed = { sampleRateHz, channels, bitsPerSample, pcmInt16 };
     assertMonoPcm16(parsed);
     return parsed;
+}
+
+/** The PCM of Kokoro-FastAPI has no header: 16-bit mono at this rate. */
+const SERVER_PCM_RATE_HZ = 24_000;
+/** RIFF/WAVE, Ogg, FLAC and ID3 (MP3): the beginning of a file in another format. */
+const AUDIO_FILE_SIGNATURE = /^(?:RIFF|OggS|fLaC|ID3)/;
+
+/**
+ * The raw samples of a server as a WAV file (#412). Anything else, such as an error
+ * text or MP3 data, would be saved as noise, so it is refused.
+ * @param {{ bytes: ArrayBuffer|Uint8Array, contentType: string }} answer
+ * @returns {Uint8Array}
+ */
+export function wavFromServerPcm({ bytes, contentType }) {
+    if (!/^audio\/(?:x-)?pcm\b/i.test(contentType || '')) {
+        throw new TypeError(
+            'The server sent no PCM audio (got ' + String(contentType || 'no Content-Type') + ')');
+    }
+    const samples = asUint8(bytes);
+    if (samples.length === 0) throw new TypeError('The server sent no audio');
+    if (samples.length % 2 !== 0) {
+        throw new TypeError('The PCM audio of the server is incomplete (odd number of bytes)');
+    }
+    if (AUDIO_FILE_SIGNATURE.test(String.fromCharCode(...samples.subarray(0, 4)))) {
+        throw new TypeError('The server sent another audio format in place of PCM');
+    }
+    return encodePcm16WavFromInt16(new Int16Array(arrayBufferView(samples)), SERVER_PCM_RATE_HZ);
 }
 
 function encodePcm16WavFromInt16(pcmInt16, sampleRateHz) {
@@ -775,6 +809,12 @@ async function downloadCompressedParts({
     return total;
 }
 
+/** Silence as a WAV part, in the format of the part before it. */
+function silentWavPart(milliseconds, sampleRateHz) {
+    const samples = new Int16Array(Math.round(milliseconds * sampleRateHz / 1000));
+    return { samples: samples.length, wav: encodePcm16WavFromInt16(samples, sampleRateHz).buffer };
+}
+
 async function collectWavParts({
     indices,
     format,
@@ -783,9 +823,10 @@ async function collectWavParts({
     fetchAudioBytes,
     onProgress,
     maxPcmSamples = EXPORT_LIMITS.MAX_PCM_SAMPLES,
+    pauseAfterMs = () => 0,
 }) {
     if (format !== 'wav') {
-        throw new TypeError('Merged export requires WAV from a local backend');
+        throw new TypeError('Merged export requires WAV');
     }
     const sampleCap = Number.isInteger(maxPcmSamples) && maxPcmSamples > 0
         ? maxPcmSamples
@@ -793,6 +834,7 @@ async function collectWavParts({
     const total = indices.length;
     const wavParts = [];
     let runningSamples = 0;
+    let pauseMs = 0; // before the next sentence that can be read
     for (let i = 0; i < total; i++) {
         ensureExportSession(signal, isSessionValid);
         onProgress({
@@ -802,6 +844,8 @@ async function collectWavParts({
             message: 'Generating ' + (i + 1) + '/' + total,
         });
         const chunk = await fetchAudioBytes(indices[i]);
+        const pauseBeforeMs = wavParts.length ? pauseMs : 0;
+        pauseMs = Math.max(chunk ? 0 : pauseMs, pauseAfterMs(indices[i]));
         if (!chunk) continue; // the voice cannot read this sentence
         const release = chunk.release || (() => {});
         try {
@@ -811,12 +855,14 @@ async function collectWavParts({
             const owned = arrayBufferView(chunk.bytes);
             release();
             const parsed = readWavPcm16Mono(owned);
-            runningSamples += parsed.pcmInt16.length;
+            const pause = pauseBeforeMs > 0 ? silentWavPart(pauseBeforeMs, parsed.sampleRateHz) : null;
+            runningSamples += parsed.pcmInt16.length + (pause?.samples || 0);
             if (runningSamples > sampleCap) {
                 throw new RangeError(
                     'Export exceeds the ' + sampleCap +
                     '-sample PCM limit (too long)');
             }
+            if (pause) wavParts.push(pause.wav);
             wavParts.push(owned);
             onProgress({
                 phase: 'synthesize',
@@ -854,6 +900,7 @@ async function downloadMergedWavExport({
     downloadFile,
     onProgress,
     maxPcmSamples,
+    pauseAfterMs,
 }) {
     const wavParts = await collectWavParts({
         indices,
@@ -863,6 +910,7 @@ async function downloadMergedWavExport({
         fetchAudioBytes,
         onProgress,
         maxPcmSamples,
+        pauseAfterMs,
     });
     ensureExportSession(signal, isSessionValid);
     const outBytes = buildMergedWavBytes(wavParts, packaging);
@@ -911,6 +959,8 @@ export async function runScopedAudioExport({
     fetchAudioBytes,
     downloadFile,
     onProgress = () => {},
+    isOneFile = false,
+    pauseAfterMs = () => 0,
 }) {
     if (typeof fetchAudioBytes !== 'function' || typeof downloadFile !== 'function') {
         throw new TypeError('Export requires fetchAudioBytes and downloadFile');
@@ -924,8 +974,8 @@ export async function runScopedAudioExport({
     });
     assertExportBounds({ indices, sentences });
 
-    const format = exportAudioFormat(backend);
-    const packaging = exportPackaging(backend, scope);
+    const format = exportAudioFormat(backend, isOneFile);
+    const packaging = exportPackaging(backend, scope, isOneFile);
     const releases = [];
     const useCompressedParts = packaging === 'separate-files' ||
         (packaging === 'single' && format === 'mp3');
@@ -962,6 +1012,7 @@ export async function runScopedAudioExport({
             downloadFile,
             onProgress,
             maxPcmSamples,
+            pauseAfterMs,
         });
         return { packaging, format, files };
     } catch (error) {

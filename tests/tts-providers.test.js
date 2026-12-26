@@ -114,6 +114,13 @@ describe('optional API key of the server', () => {
         expect(apiKeyHeaders('kok-1', server, saved)).toEqual({});
     });
 
+    test('a key that a header cannot have is not sent (#428)', () => {
+        for (const key of ['sekret–1', 'ключ', 'kok\u200B-1', 'kok\n1']) {
+            expect(apiKeyHeaders(key, server, server)).toEqual({});
+        }
+        expect(apiKeyHeaders('a b~!"#1', server, server)).toEqual({ Authorization: 'Bearer a b~!"#1' });
+    });
+
     test.each([
         ['https://192.168.1.10/', true], ['http://localhost:8880/', true],
         ['http://127.0.0.1:8880/', true], ['http://127.0.0.2/', true],

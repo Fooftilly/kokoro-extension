@@ -107,6 +107,8 @@ function renderBlockFor(block, content) {
     if (block.type === 'list-item') {
         renderBlock.depth = block.depth || 0;
         renderBlock.listType = block.listType || 'ul';
+        if (Number.isInteger(block.number)) renderBlock.number = block.number;
+        if (block.isContinued) renderBlock.isContinued = true;
     }
     return renderBlock;
 }
@@ -1086,7 +1088,8 @@ export function processContent(blocks, segmenter, {
                     sourceText: plainText.slice(seg.index, seg.end).trim(),
                     sourceBlockText: plainText.trim(),
                     html: htmlFragment,
-                    blockIndex: blockIndex
+                    blockIndex: blockIndex,
+                    ...(/^h[1-6]$/.test(block.type) ? { isHeading: true } : {}),
                 };
                 sentences.push(sentenceObj);
                 paraSentences.push(sentenceObj);
