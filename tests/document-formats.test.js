@@ -315,6 +315,22 @@ describe('text and markup conversion is inert and speech-safe', () => {
         expect(blocks.every(b => b.html === b.content)).toBe(true);
     });
 
+    test('code in a list item, quotation or figure can be skipped (#405)', () => {
+        const blocks = parseTextDocument('html',
+            '<ol><li><p>Install <b>it</b>:</p><pre><code>npm install</code></pre><p>Then wait.</p>' +
+            '<ul><li>Short item</li><li>Run<div><pre>npm test</pre></div>now.</li></ul></li><li>Last <i>item</i></li></ol>' +
+            '<blockquote>They wrote <pre>a = 1</pre> here.</blockquote>' +
+            '<figure><pre>b = 2</pre><figcaption>The code</figcaption></figure>' +
+            '<noscript><pre>no script</pre></noscript>');
+        expect(blocks.map(b => [b.content, b.role])).toEqual([
+            ['Install it:', undefined], ['npm install', 'code'], ['Then wait.', undefined],
+            ['Short item', undefined], ['Run', undefined], ['npm test', 'code'], ['now.', undefined],
+            ['Last item', undefined],
+            ['They wrote', undefined], ['a = 1', 'code'], ['here.', undefined],
+            ['b = 2', 'code'], ['The code', undefined],
+        ]);
+    });
+
     test('images and media inside a line add no space', () => {
         const blocks = parseTextDocument('html',
             '<p>Hello<img alt="smile">!</p>' +
