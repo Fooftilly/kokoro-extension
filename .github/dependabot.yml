@@ -10,6 +10,16 @@ updates:
         patterns:
           - "@babel/core"
           - "@babel/preset-env"
+      # Each version of the runner needs exactly the same version of the core.
+      stryker:
+        patterns:
+          - "@stryker-mutator/*"
+    ignore:
+      # Jest 30 does not work with Babel 8 yet (#51).
+      - dependency-name: "@babel/core"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@babel/preset-env"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
