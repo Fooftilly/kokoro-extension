@@ -90,3 +90,41 @@ describe('local voice mixing policy (#59)', () => {
         expect(LocalVoice.localVoiceLimitationNote('fastapi')).toBe('');
     });
 });
+
+describe('voices of the server (#408, #409)', () => {
+    const voices = ['zf_xiaoni', 'am_adam', 'af_sky', 'ax_name_tuned', 'narrator', 'bf_emma', 'af_heart', 'ef_dora'];
+    const qualities = new Map(Object.entries({
+        af_heart: { grade: 'A' }, af_sky: { grade: 'C-' }, am_adam: { grade: 'F+' }, ax_name_tuned: { grade: 'very good' },
+    }));
+
+    test('are grouped by language, and no voice is dropped', () => {
+        expect(LocalVoice.groupServerVoices(voices, new Map(), 'quality')).toEqual([
+            { label: 'English (American)', voices: ['af_heart', 'af_sky', 'am_adam', 'ax_name_tuned'] },
+            { label: 'English (British)', voices: ['bf_emma'] },
+            { label: 'Spanish', voices: ['ef_dora'] },
+            { label: 'Mandarin Chinese', voices: ['zf_xiaoni'] },
+            { label: 'Other', voices: ['narrator'] },
+        ]);
+    });
+
+    test('can be sorted by grade, with unknown grades last', () => {
+        const all = ['af_none', 'af_bplus', 'af_b', 'af_bminus', ...voices];
+        const grades = new Map([...qualities,
+            ['af_bminus', { grade: 'B-' }], ['af_b', { grade: 'B' }], ['af_bplus', { grade: 'B+' }]]);
+        expect(LocalVoice.groupServerVoices(all, grades, 'quality')[0].voices).toEqual([
+            'af_heart', 'af_bplus', 'af_b', 'af_bminus', 'af_sky', 'am_adam', 'af_none', 'ax_name_tuned']);
+        expect(LocalVoice.groupServerVoices(all, grades, 'name')[0].voices).toEqual([
+            'af_b', 'af_bminus', 'af_bplus', 'af_heart', 'af_none', 'af_sky', 'am_adam', 'ax_name_tuned']);
+    });
+
+    test.each([
+        [[], ''],
+        [['af_sky', 'bf_emma', 'am_adam'], ''],
+        [['ef_dora', 'em_alex'], ''],
+        [['ef_dora', 'af_sky'], /as Spanish, the language of the first one/],
+        [['bf_emma', 'zf_xiaoni'], /as English, /],
+        [['narrator', 'af_sky'], /in the language of the first one/],
+    ])('a mix of %j has the right note', (ids, expected) => {
+        expect(LocalVoice.mixedLanguageNote(ids)).toEqual(expected instanceof RegExp ? expect.stringMatching(expected) : expected);
+    });
+});

@@ -487,6 +487,50 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(dropdown.textContent).not.toMatch(/reach/i);
     });
 
+    test('server voices are listed by language, with their grades (#408, #409)', async () => {
+        const answer = (voices) => jest.fn(async (url) => (String(url).endsWith('/audio/voices')
+            ? { ok: true, json: async () => ({ voices }) } : { ok: false, status: 404 }));
+        const list = (query) => {
+            const search = document.getElementById('voiceSearch');
+            search.value = query;
+            search.dispatchEvent(new Event('input'));
+            return [...document.getElementById('voiceDropdown').children].map((child) => child.textContent);
+        };
+        const retry = async () => {
+            document.getElementById('retryApi').click();
+            await flushAsync();
+        };
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        global.fetch = answer(['ef_dora', 'af_sky', 'af_heart', 'custom']);
+        await retry();
+        expect(list('')).toEqual(['English (American)', 'af_heart', 'af_sky', 'Spanish', 'ef_dora', 'Other', 'custom']);
+        expect(document.getElementById('voiceSortRow').hidden).toBe(true);
+
+        global.fetch = answer([{ id: 'ef_dora' }, { id: 'af_heart', overall_grade: 'B', target_quality: 'A' },
+            { id: 'af_sky', overall_grade: 'A-' }, { id: '<img src=x>' }]);
+        await retry();
+        expect(document.getElementById('voiceSortRow').hidden).toBe(false);
+        const sort = document.getElementById('voiceSort');
+        sort.value = 'quality';
+        sort.dispatchEvent(new Event('change'));
+        expect(browser.storage.local.set).toHaveBeenCalledWith({ voiceSort: 'quality' });
+        expect(list('')).toEqual(['English (American)', 'af_skyA-', 'af_heartB', 'Spanish', 'ef_dora', 'Other', '<img src=x>']);
+        const grades = [...document.querySelectorAll('.voice-grade')].map((badge) => badge.getAttribute('aria-label'));
+        expect(grades).toEqual(['Quality A-', 'Quality B, recordings A']);
+
+        // The language is searched too, and a name from the server is never HTML.
+        expect(list('spanish')).toEqual(['Spanish', 'ef_dora']);
+        const note = document.getElementById('voiceLanguageNote');
+        expect(note.hidden).toBe(true);
+        document.querySelector('#voiceDropdown .voice-option').click();
+        expect(note.textContent).toMatch(/whole text as English/);
+        list('<img');
+        document.querySelector('#voiceDropdown .voice-option').click();
+        expect(document.querySelector('#selectedVoices img')).toBeNull();
+        expect(document.getElementById('selectedVoices').textContent).toContain('<img src=x>');
+    });
+
     test('emoji and capitals have the defaults of the server, also with older settings (#410)', async () => {
         const checked = (id) => document.getElementById(id).checked;
         const saved = () => browser.storage.sync.set.mock.calls.at(-1)[0].normalizationOptions;

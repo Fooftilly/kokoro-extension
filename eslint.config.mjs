@@ -176,7 +176,6 @@ export default [
         KokoroBackendDisclosure: 'readonly',
         normalizeVoiceEntry: 'readonly',
         normalizeVoiceIds: 'readonly',
-        filterVoicesByPrefix: 'readonly',
         parseVoicesResponse: 'readonly',
         classifyApiFailure: 'readonly',
         messageForKind: 'readonly',
