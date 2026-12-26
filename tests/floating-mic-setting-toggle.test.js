@@ -122,5 +122,12 @@ describe('floating mic setting toggle (#11 P3)', () => {
         expect(restored).toBeTruthy();
         expect(restored.style.display).toBe('flex');
         expect(restored.style.opacity).toBe('1');
+
+        restored.click();
+        expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+            action: 'REQUEST_TTS', text: selected,
+            content: [expect.objectContaining({ type: 'text', content: selected })], // (#398)
+        });
+        expect(window.getSelection().toString()).toBe('');
     });
 });

@@ -94,8 +94,8 @@ function sectionRule(heading) {
 }
 
 /**
- * Speech blocks that the rules leave out, by index. A single block is always
- * read: it was chosen on purpose.
+ * Speech blocks that the rules leave out, by index. A single block and text that
+ * was selected on a page are always read: they were chosen on purpose.
  * @returns {{ skipped: Map<number, string>, hasReferences: boolean }}
  */
 export function findSkippedBlocks(blocks, rules) {
@@ -113,7 +113,7 @@ export function findSkippedBlocks(blocks, rules) {
         const rule = RULE_FOR_ROLE[block.role] || section?.rule ||
             (isOnlyLinks(text) ? 'links' : null);
         if (rule === 'references') hasReferences = true;
-        if (rule && rules[rule] && blocks.length > 1) skipped.set(index, rule);
+        if (rule && rules[rule] && blocks.length > 1 && !block.isSelected) skipped.set(index, rule);
     });
     return { skipped, hasReferences };
 }

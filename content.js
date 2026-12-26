@@ -80,6 +80,18 @@ function wrapLooseText(container, blockSelector) {
     wrapRun();
 }
 
+/** How deep a list item is, 0 at the top, and the kind of list that it is in. */
+function listPlace(node) {
+    const lists = [];
+    for (let list = node.closest('ul, ol'); list; list = list.parentElement?.closest('ul, ol')) {
+        lists.push(list);
+    }
+    return {
+        depth: Math.min(Math.max(0, lists.length - 1), 10),
+        listType: lists[0]?.tagName.toLowerCase() || 'ul',
+    };
+}
+
 /** Block for a list item without its nested items, which are blocks of their own. */
 function listItemBlock(node, getSanitizedHtml) {
     const ownItem = node.cloneNode(true);
@@ -88,18 +100,81 @@ function listItemBlock(node, getSanitizedHtml) {
     });
     const text = ownItem.textContent.replace(/\s+/g, ' ').trim();
     if (!text) return null;
-    const lists = [];
-    for (let list = node.closest('ul, ol'); list; list = list.parentElement?.closest('ul, ol')) {
-        lists.push(list);
-    }
     return {
         type: 'list-item',
         content: text,
         html: getSanitizedHtml(ownItem),
-        depth: Math.min(Math.max(0, lists.length - 1), 10), // 0 for a top-level list
-        listType: lists[0]?.tagName.toLowerCase() || 'ul',
+        ...listPlace(node),
         isQuote: !!node.closest('blockquote'),
     };
+}
+
+var BLOCK_ELEMENTS = 'address, article, aside, blockquote, caption, center, dd, details, dialog, div, dl, dt, ' +
+    'fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hr, legend, li, main, menu, nav, ' +
+    'ol, p, pre, search, section, summary, svg text, table, td, th, tr, ul';
+
+/** Whether the text of `element` stands apart from the text around it. */
+function isTextBlock(element) {
+    if (element.matches(BLOCK_ELEMENTS)) return true;
+    const style = element.ownerDocument.defaultView.getComputedStyle(element);
+    return /^(?:block|flex|flow-root|grid|list-item|table(?:-(?:caption|cell|row))?)$/.test(style.display) &&
+        // A drop cap, a note only for screen readers and a formula are in the middle of a sentence.
+        (style.cssFloat || 'none') === 'none' && !/^(?:absolute|fixed)$/.test(style.position) &&
+        !element.closest('math') && !element.querySelector('math') && /\S/.test(element.textContent);
+}
+
+/** Speech block for selected text; `parent` is the element that it starts in. */
+function selectedBlock(content, parent) {
+    const html = parent.ownerDocument.createElement('div');
+    html.textContent = content;
+    const part = parent.closest('h1, h2, h3, h4, h5, h6, li');
+    const isItem = part?.tagName === 'LI';
+    return {
+        type: isItem ? 'list-item' : part?.tagName.toLowerCase() || 'text',
+        content,
+        html: html.innerHTML,
+        ...(isItem ? listPlace(part) : {}),
+        isQuote: !!parent.closest('blockquote'),
+        isSelected: true,
+    };
+}
+
+/**
+ * One speech block for each paragraph, heading, list item or other block element
+ * that the selection touches, with the selected part of its text (#398). None if
+ * the selection is not in the text of the page, but in a text field, for example.
+ */
+function selectionBlocks(selection) {
+    const { leftOutOfSelection, normalizePageText } = globalThis.KokoroPageSpokenHighlight;
+    const blocks = [];
+    let text = '';
+    let parent = null; // of the first words in `text`
+    const finishBlock = () => {
+        if (parent) blocks.push(selectedBlock(normalizePageText(text), parent));
+        text = '';
+        parent = null;
+    };
+    const visit = (node, range) => {
+        if ((node.nodeType !== 1 && node.nodeType !== 3) || !range.intersectsNode(node) || leftOutOfSelection(node)) return;
+        if (node.nodeType === 3) {
+            const end = node === range.endContainer ? range.endOffset : node.length;
+            const selected = node.data.slice(node === range.startContainer ? range.startOffset : 0, end);
+            if (/[\p{L}\p{N}]/u.test(selected)) parent ||= node.parentElement;
+            text += selected;
+            return;
+        }
+        if (node.tagName === 'BR') text += ' ';
+        const isBlock = isTextBlock(node);
+        if (isBlock) finishBlock();
+        node.childNodes.forEach(child => visit(child, range));
+        if (isBlock) finishBlock();
+    };
+    for (let i = 0; i < selection.rangeCount; i++) {
+        const range = selection.getRangeAt(i);
+        visit(range.commonAncestorContainer, range);
+        finishBlock();
+    }
+    return blocks;
 }
 
 // Extract logic for testing
@@ -352,7 +427,7 @@ function respondToArticleRequest(parse, sendResponse) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseArticle, respondToArticleRequest };
+    module.exports = { parseArticle, respondToArticleRequest, selectionBlocks };
 }
 
 if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
@@ -716,6 +791,15 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         if (request.action === "GET_PAGE") {
             // The time tells this visit apart from another one at the same address.
             sendResponse({ url: location.href, loadedAt: performance.timeOrigin });
+            return;
+        }
+
+        if (request.action === "GET_SELECTION") {
+            // In Firefox, a text field has a selection of its own beside that of the page.
+            const withoutSpaces = value => value.replace(/\s+/g, '');
+            const selection = window.getSelection();
+            const isSame = withoutSpaces(selection.toString()).startsWith(withoutSpaces(request.text));
+            sendResponse({ content: isSame ? selectionBlocks(selection) : [] });
             return;
         }
 
@@ -1086,10 +1170,12 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             e.preventDefault();
             e.stopPropagation();
             if (lastSelection) {
-                browser.runtime.sendMessage({ action: "REQUEST_TTS", text: lastSelection });
+                const selection = window.getSelection();
+                const content = selection.toString().trim() === lastSelection ? selectionBlocks(selection) : [];
+                browser.runtime.sendMessage({ action: "REQUEST_TTS", text: lastSelection, content });
                 removeFloatingButton();
                 // Clear selection visually to indicate action taken
-                window.getSelection().removeAllRanges();
+                selection.removeAllRanges();
             }
         });
 

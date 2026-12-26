@@ -11,6 +11,7 @@ const filler = '<p>This introduction gives the article enough text to be ' +
 
 describe('spoken article text is found again on the page', () => {
     let parseArticle;
+    let selectionBlocks;
     let painted;
     let scrolled;
 
@@ -35,7 +36,7 @@ describe('spoken article text is found again on the page', () => {
         Element.prototype.scrollIntoView = function (options) {
             scrolled = { id: this.id, block: options.block };
         };
-        ({ parseArticle } = require('../content.js'));
+        ({ parseArticle, selectionBlocks } = require('../content.js'));
     });
 
     function mount(html) {
@@ -338,6 +339,90 @@ describe('spoken article text is found again on the page', () => {
             // Two that can be seen are still not guessed.
             document.getElementById('copy').parentElement.outerHTML = document.getElementById('copy').outerHTML;
             expect(findAll(spoken)).toEqual(Array(3).fill([undefined, undefined]));
+        });
+    });
+
+    describe('a selection (#398)', () => {
+        const select = (startId, start, endId, end) => {
+            const at = id => document.getElementById(id);
+            window.getSelection().setBaseAndExtent(at(startId), start, at(endId), end ?? at(endId).childNodes.length);
+            return selectionBlocks(window.getSelection());
+        };
+        const sentencesOf = blocks => processContent(blocks, segmenter).sentences;
+
+        // jsdom has no styles for MathML.
+        const { getComputedStyle } = window;
+        beforeAll(() => {
+            window.getComputedStyle = element => (element.namespaceURI.endsWith('MathML')
+                ? { display: 'block', visibility: 'visible' } : getComputedStyle(element));
+        });
+        afterAll(() => { window.getComputedStyle = getComputedStyle; });
+
+        test('has a block for each heading, paragraph and list item, and each sentence is found', () => {
+            mount(`<h2 id="a">Overview of it</h2><p id="b">The company was founded in Berlin. It <b>grew</b> quickly.</p>
+                <h3 id="c">Our products</h3><ul><li id="d">Red apples<ul><li id="e">Green pears</li></ul></li></ul>
+                <blockquote><p id="f">All of these are sold today.</p></blockquote>
+                <table><tr><td id="g">First cell</td><td id="h">Second cell</td></tr></table>`);
+            const blocks = select('a', 0, 'h');
+            expect(blocks.map(({ type, content, depth }) => [type, content, depth])).toEqual([
+                ['h2', 'Overview of it', undefined],
+                ['text', 'The company was founded in Berlin. It grew quickly.', undefined],
+                ['h3', 'Our products', undefined],
+                ['list-item', 'Red apples', 0], ['list-item', 'Green pears', 1],
+                ['text', 'All of these are sold today.', undefined],
+                ['text', 'First cell', undefined], ['text', 'Second cell', undefined],
+            ]);
+            expect(blocks.map(b => b.isQuote).indexOf(true)).toBe(5);
+            expect(sentencesOf(blocks).map(s => highlight(s)?.id))
+                .toEqual(['a', 'b', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+        });
+
+        test('has only the selected part of the first and last paragraph', () => {
+            mount('<p id="a">One is here. Two is here.</p><p id="b">Three is here. Four is here.</p>');
+            const text = id => document.getElementById(id).firstChild;
+            window.getSelection().setBaseAndExtent(text('b'), 14, text('a'), 13); // backwards
+            const blocks = selectionBlocks(window.getSelection());
+            expect(blocks.map(b => b.content)).toEqual(['Two is here.', 'Three is here.']);
+            expect(sentencesOf(blocks).map(s => highlight(s)?.id)).toEqual(['a', 'b']);
+            window.getSelection().setBaseAndExtent(text('a'), 4, text('a'), 11);
+            expect(selectionBlocks(window.getSelection()).map(b => b.content)).toEqual(['is here']);
+        });
+
+        test.each([
+            ['a line break', 'One <br>two three.', ['One two three.']],
+            ['a formula', 'One <math display="block"><mi>x</mi><mo>+</mo><mn>1</mn></math> three.', ['One x+1 three.']],
+            ['a drop cap', '<span style="display:block;float:left">O</span>ne two three.', ['One two three.']],
+            ['hidden text', 'One <span style="display:none">secret</span>two <style>.x{}</style>three.', ['One two three.']],
+            ['signs of HTML', 'One &lt;b&gt; two &amp;amp; three.', ['One <b> two &amp; three.']],
+            ['parts shown as blocks', '<span style="display:block">One</span><span style="display:block">two three.</span>',
+                ['One', 'two three.']],
+        ])('%s', (_name, html, expected) => {
+            mount(`<p id="a">${html}</p>`);
+            const blocks = select('a', 0, 'a');
+            expect(blocks.map(b => b.content)).toEqual(expected);
+            const sentences = sentencesOf(blocks);
+            expect(sentences.map(s => s.sourceText)).toEqual(expected);
+            expect(sentences.map(s => highlight(s)?.id)).toEqual(expected.map(() => 'a'));
+        });
+
+        test('a hard line break in preformatted text does not cut the sentence', () => {
+            mount('<pre id="a">One two\nthree.</pre>');
+            expect(select('a', 0, 'a').map(b => [b.type, b.content])).toEqual([['text', 'One two three.']]);
+        });
+
+        test('the background gets the blocks only for the text it asks for', () => {
+            mount('<p id="a">One is here.</p><p id="b">Two is here.</p>');
+            select('a', 0, 'b');
+            const ask = text => {
+                const sendResponse = jest.fn();
+                const [listener] = browser.runtime.onMessage.addListener.mock.calls.at(-1);
+                listener({ action: 'GET_SELECTION', text }, {}, sendResponse);
+                return sendResponse.mock.calls[0][0].content.map(b => b.content);
+            };
+            expect(ask('One is here. Two is here.')).toEqual(['One is here.', 'Two is here.']);
+            expect(ask('Words in a text field')).toEqual([]);
+            window.getSelection().removeAllRanges();
+            expect(ask('One is here. Two is here.')).toEqual([]);
         });
     });
 
