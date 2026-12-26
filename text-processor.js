@@ -258,6 +258,7 @@ export function processContent(blocks, segmenter, {
             const mergedSegments = [];
 
             const abbrevRegex = /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|approx|Vol|Ch|Fig|Ref|Eq|No|pp|p|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.$/i;
+            const titleRegex = /\b(?:Capt|Col|Gen|Gov|Lt|Maj|Rev|Sen|Sgt)\.$/; // "gen." and "rev." are other words
 
             for (const seg of rawSegments) {
                 const segText = seg.segment;
@@ -272,7 +273,7 @@ export function processContent(blocks, segmenter, {
                     const lastText = last.text;
                     const trimmedLast = lastText.trim();
 
-                    const isAbbrev = abbrevRegex.test(trimmedLast);
+                    const isAbbrev = abbrevRegex.test(trimmedLast) || titleRegex.test(trimmedLast);
                     const endsWithStrictDot = lastText.endsWith('.');
                     const isInitial = /(?:^|[\s\.])[A-Z]\.$/.test(trimmedLast);
 
@@ -599,7 +600,10 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(/([xyzabc])\s*³\b/gi, '$1 cubed');
 
                 // Model names / Variables: handle o1, r1 etc
-                spokenText = spokenText.replace(/\b([a-z])(\d+)\b/gi, '$1 $2');
+                // The ONNX voice reads "A4" itself: "A 4" could also be the article (#386).
+                // Not in "A12-15", where the range rule below needs the number.
+                spokenText = spokenText.replace(/\b([a-z])(\d+)\b(-\d)?/gi, (match, letter, digits, range = '') =>
+                    (keepWordHyphens && letter === 'A' && !range ? match : `${letter} ${digits}${range}`));
 
                 // --- Date Normalization Prep ---
                 const monthMap = {
