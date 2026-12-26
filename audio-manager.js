@@ -59,6 +59,11 @@ function speechPayload(text, data, responseFormat = 'mp3', wantsWords = false) {
     };
 }
 
+/** Japanese and Chinese have no spaces, so the words on the screen are not known (#415). */
+function separatesWords(voice) {
+    return !/^\s*[jz]/i.test(voice || '');
+}
+
 export class AudioManager {
     constructor({ localProviderIdleMs = 5 * 60 * 1000 } = {}) {
         if (!Number.isInteger(localProviderIdleMs) || localProviderIdleMs < 1 ||
@@ -102,9 +107,9 @@ export class AudioManager {
 
     /** Where to ask for speech with word times, or null. */
     captionedEndpoint(data, entry) {
-        // No times for Japanese and Chinese, and only servers with the usual address are known.
+        // Only servers with the usual address are known.
         if (!this.wantsWords || !entry?.isPlayed || this.serversWithoutWords.has(data.pendingApiUrl) ||
-            /^\s*[jz]/i.test(data.pendingVoice || '') || !/\/v1\/$/.test(data.pendingApiUrl)) return null;
+            !separatesWords(data.pendingVoice) || !/\/v1\/$/.test(data.pendingApiUrl)) return null;
         return new URL('../dev/captioned_speech', data.pendingApiUrl).href;
     }
 
@@ -479,7 +484,7 @@ export class AudioManager {
             ? onnxVoice : null;
     }
 
-    async localAudio(text, data, backend, isStale = () => false, onSynthesisStart = () => {}) {
+    async localAudio(text, data, backend, isStale = () => false, onSynthesisStart = () => {}, entry = null) {
         const activity = this.beginLocalActivity();
         // Local PCM synthesis runs only in the extension-owned playback page.
         // A clear() starts a new session, but the previous WASM synthesis may
@@ -544,6 +549,8 @@ export class AudioManager {
                 if (generation !== this.generation || isStale()) {
                     throw new DOMException('Local generation cancelled', 'AbortError');
                 }
+                // MediaPipe always gives them, and ONNX never.
+                if (entry && separatesWords(synthesisOptions.voiceId)) entry.words = result.words;
                 const url = URL.createObjectURL(pcmToWavBlob(result.samples, result.sampleRateHz));
                 this.objectUrls.add(url);
                 return url;
@@ -642,7 +649,7 @@ export class AudioManager {
         const backend = globalThis.KokoroTtsProviders.resolveBackend(data.pendingTtsBackend);
         if (backend === globalThis.KokoroTtsProviders.MEDIAPIPE ||
             backend === globalThis.KokoroTtsProviders.ONNX) {
-            return this.localAudio(text, data, backend, isStale, onSynthesisStart);
+            return this.localAudio(text, data, backend, isStale, onSynthesisStart, entry);
         }
         if (backend === globalThis.KokoroTtsProviders.FASTAPI) {
             return this.remoteAudio(text, data, onSynthesisStart, { entry });

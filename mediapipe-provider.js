@@ -195,7 +195,7 @@ export class MediaPipeKokoroProvider {
         // Successful SDK execution alone does not mean it produced usable audio.
         // Never validate a backend with silent, non-finite or unbounded PCM.
         validateKokoroPcm(result?.samples, result?.sampleRateHz);
-        return { samples: result.samples, sampleRateHz: result.sampleRateHz, voiceId };
+        return { samples: result.samples, sampleRateHz: result.sampleRateHz, voiceId, words: result.words };
     }
 
     assertNotCancelled(generation) {

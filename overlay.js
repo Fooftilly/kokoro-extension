@@ -2342,7 +2342,7 @@ function resume() {
 const wordHighlight = createWordHighlight(audioEl, () => (loadedIndex === currentIndex && sentences[currentIndex]
     ? { element: sentences[currentIndex].element, ...audioManager.spokenWords(currentIndex) } : null));
 
-/** Sentences that are already here have no word times, so it starts a few sentences later. */
+/** Sentences of the server that are already here have no word times, so it starts a few sentences later. */
 function highlightWords(isWanted) {
     audioManager.wantsWords = wordHighlight.turn(isWanted);
 }
