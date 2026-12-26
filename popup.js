@@ -496,7 +496,12 @@ async function refreshBackendStatus(apiUrl, {
 
         if (requestApiKey === undefined) {
             try {
-                requestApiKey = (await browser.storage.sync.get({ apiKey: '' })).apiKey;
+                // Both at once: the key may belong to a server saved elsewhere meanwhile.
+                const stored = await browser.storage.sync.get({
+                    apiUrl: POPUP_SYNC_DEFAULTS.apiUrl, apiKey: '',
+                });
+                requestApiKey = normalizeApiUrl(stored.apiUrl) === normalizeApiUrl(requestedUrl)
+                    ? stored.apiKey : '';
             } catch (_) {
                 requestApiKey = '';
             }

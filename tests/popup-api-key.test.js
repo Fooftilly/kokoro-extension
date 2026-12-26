@@ -165,6 +165,24 @@ describe('popup API key', () => {
         expect(byId('retryApi').style.display).not.toBe('none');
     });
 
+    test('a pair saved elsewhere during a check does not send its key to the old server', async () => {
+        await openPopup({ apiUrl: 'https://old.example/v1/', apiKey: 'old-key' });
+        let allow;
+        browser.permissions.contains = jest.fn(() => new Promise((resolve) => { allow = resolve; }));
+        global.fetch = jest.fn(async () => ({
+            ok: true, status: 200, json: async () => ({ status: 'ok', voices: [] }),
+        }));
+        const check = popup.refreshBackendStatus('https://old.example/v1/');
+        await flush();
+        Object.assign(sync, { apiUrl: 'https://new.example/v1/', apiKey: 'new-key' });
+        allow(true);
+        await check;
+        expect(global.fetch).toHaveBeenCalled();
+        for (const [, options] of global.fetch.mock.calls) {
+            expect(options.headers.Authorization).toBeUndefined();
+        }
+    });
+
     test('Save asks for no site permission when it refuses the pair', async () => {
         await openPopup();
         byId('apiUrl').value = 'http://kokoro.example:8880/v1/';
