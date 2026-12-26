@@ -484,13 +484,16 @@ async function saveArticle(tab, status) {
     }
 }
 
-/** Run `task` to its end: Chromium ends a worker after 30 seconds without an extension API call (#373). */
+/**
+ * Run `task` to its end: the browser ends the background after 30 seconds without
+ * an extension API call (#373). In Firefox, also while a player waits for an answer (#406).
+ */
 async function withWorkerAlive(task) {
     const timer = setInterval(() => {
         void Promise.resolve(browser.runtime.getPlatformInfo()).catch(() => { /* only the call counts */ });
     }, 20_000);
     try {
-        await task();
+        return await task();
     } finally {
         clearInterval(timer);
     }
@@ -731,8 +734,7 @@ function ttsBackendCapabilitiesResponse(request) {
 
 /**
  * Players that play server audio while it arrives (#209, server-clip.js), by
- * request id. The port only carries the bytes: the pending answer to
- * FETCH_TTS_AUDIO is what keeps this service worker alive.
+ * request id. The port only carries the bytes.
  */
 const CLIP_PORT_PREFIX = 'kokoro-clip:';
 const clipPorts = new Map();
@@ -1134,8 +1136,8 @@ const MESSAGE_HANDLERS = {
     GO_TO_SOURCE_PAGE: (request, sender) => goToSourcePage(request.source, sender),
     GET_TTS_BACKEND_CAPABILITIES: (request) => ttsBackendCapabilitiesResponse(request),
     CANCEL_FETCH_TTS_AUDIO: (request) => cancelTtsFetch(request.requestId),
-    FETCH_TTS_AUDIO: (request) => fetchTtsAudio(request),
-    SAVE_FILE: (request, sender) => saveFileForPlayer(request, sender),
+    FETCH_TTS_AUDIO: (request) => withWorkerAlive(() => fetchTtsAudio(request)),
+    SAVE_FILE: (request, sender) => withWorkerAlive(() => saveFileForPlayer(request, sender)),
     CANCEL_SAVE_FILE: (request, sender) => {
         if (isPlayer(sender)) savesForPlayers.get(request.id)?.();
     },
