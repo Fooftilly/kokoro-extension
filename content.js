@@ -840,8 +840,16 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     const scrollTextSelector = `${basicTextSelector}, ${looseTextSelector}`;
     /** parseArticle() reads these as one block, whatever elements are in them. */
     const wholeBlockSelector = 'li, table, figure, pre';
-    const textSelectorIn = element => (
-        element.closest(wholeBlockSelector) ? basicTextSelector : scrollTextSelector);
+    /** Elements with a text of their own: a selection is split at every block element (#427). */
+    const textSelectorIn = (element, form) => {
+        if (form === 'selection') return BLOCK_ELEMENTS;
+        return element.closest(wholeBlockSelector) ? basicTextSelector : scrollTextSelector;
+    };
+    const isSearched = {
+        article: el => el.matches(scrollTextSelector) &&
+            !(el.matches(looseTextSelector) && el.closest(wholeBlockSelector)),
+        selection: () => true,
+    };
     const scrollNormalize = value => highlightApi?.normalizePageText
         ? highlightApi.normalizePageText(value)
         : (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
@@ -880,7 +888,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         for (const form of Object.keys(textForms)) {
             const entries = pageScrollTextIndex(form);
             const match = highlightApi.findUniqueTextEntry(entries, sourceText, blockText, options);
-            if (match) return { element: match.element, isLeftOut: textForms[form] };
+            if (match) return { element: match.element, isLeftOut: textForms[form], form };
             // Found more than once: the other form must not decide which one it is.
             if (requireBlockContext && entries.some(({ text }) => text.includes(needle))) return null;
         }
@@ -1005,11 +1013,11 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     }
 
     /** Scroll only if the spoken text is not comfortably in view already. */
-    function scrollToSpokenText({ element, isLeftOut }, sourceText) {
+    function scrollToSpokenText({ element, isLeftOut, form }, sourceText) {
         const viewportHeight = window.innerHeight;
         let rect = element.getBoundingClientRect();
         let isTall = false;
-        if (nestedItemLists(element).length || hasSearchableDescendant(element)) {
+        if (nestedItemLists(element).length || hasSearchableDescendant(element, form)) {
             // The element's own text can be far from the middle of its inner blocks.
             isTall = rect.bottom - rect.top > viewportHeight;
             rect = highlightApi.findSentenceRangeInElement(
@@ -1024,8 +1032,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         }
     }
 
-    function hasSearchableDescendant(element) {
-        const selector = textSelectorIn(element);
+    function hasSearchableDescendant(element, form) {
+        const selector = textSelectorIn(element, form);
         if (!element.querySelector(selector)) return false;
         // A parent list item has its own sentence next to its nested items.
         const lists = nestedItemLists(element);
@@ -1067,15 +1075,15 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         }
 
         if (!scrollTextIndexes[form]) {
-            scrollTextIndexes[form] = [...document.querySelectorAll(scrollTextSelector)]
-                .filter(el => !el.closest('#kokoro-overlay-container') &&
-                    !(el.matches(looseTextSelector) && el.closest(wholeBlockSelector)))
+            scrollTextIndexes[form] = [...document.querySelectorAll(`body, ${BLOCK_ELEMENTS}`)]
+                .filter(el => !el.closest('#kokoro-overlay-container') && isSearched[form](el))
                 .flatMap(el => {
                     // Large article/wrapper ancestors include a smaller searchable
                     // paragraph or text-bearing element. Only the text beside it
                     // is their own.
-                    if (hasSearchableDescendant(el)) {
-                        return highlightApi.looseTexts(el, textSelectorIn(el), textForms[form])
+                    if (hasSearchableDescendant(el, form)) {
+                        return highlightApi.looseTexts(el, textSelectorIn(el, form), textForms[form],
+                            form === 'selection')
                             .map(text => ({ element: el, text }));
                     }
                     return [{ element: el, text: highlightApi.readablePageText(el, textForms[form]) }];

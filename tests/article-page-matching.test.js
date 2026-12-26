@@ -39,6 +39,10 @@ describe('spoken article text is found again on the page', () => {
         ({ parseArticle, selectionBlocks } = require('../content.js'));
     });
 
+    beforeEach(() => { // jsdom has no layout.
+        Range.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 0 });
+    });
+
     function mount(html) {
         document.body.innerHTML =
             '<div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>' +
@@ -356,9 +360,10 @@ describe('spoken article text is found again on the page', () => {
 
         test('text of a details element that is opened later', () => {
             mount(`<ul><li id="target">Alpha <button>Copy</button><details><summary>More</summary>${words}</details></li></ul>`);
-            expect(findAll(select('Alpha CopyMore'))).toEqual([['target', 'target']]);
+            const [item, summary, opened] = ['Alpha Copy', 'More', words].map(text => select(text)[0]);
+            expect(findAll([item, summary])).toEqual([['target', 'target'], ['target', 'target']]);
             document.querySelector('details').open = true;
-            expect(findAll(select(`Alpha CopyMore${words}`))).toEqual([['target', 'target']]);
+            expect(findAll([item, summary, opened])).toEqual(Array(3).fill(['target', 'target']));
         });
 
         test('the title of a picture is spoken in an article', async () => {
@@ -428,6 +433,32 @@ describe('spoken article text is found again on the page', () => {
             expect(blocks.map(b => b.content)).toEqual(['Start', '→', 'Finish']);
             // Without a rule, it is not read.
             expect(sentencesOf(blocks).map(s => s.text)).toEqual(['Start', 'Finish']);
+        });
+
+        test.each([
+            ['details in a list item',
+                '<ul><li><details open><summary id="b">How do I install it?</summary><p id="c">Open the store.</p></details></li></ul>'],
+            ['an aside', '<aside id="b">A note of it.<p id="c">The rest.</p></aside>'],
+            ['an element of the page', '<my-note id="b">A note of it.<p id="c">The rest.</p></my-note>'],
+            ['a header', '<header id="b">Our news.<h1 id="c">Big title</h1></header>'],
+            ['one link', '<a id="b">Some news <h3 id="c">Our title</h3></a>'],
+            ['a definition list in a table cell',
+                '<table><tr><td><dl><dt id="b">A term</dt><dd id="c">What it is.</dd></dl></td></tr></table>'],
+            ['a caption', '<table><caption id="b">All prices</caption><tr><td id="c">First cell</td></tr></table>'],
+            ['an aside directly in the body', '<aside id="b">Only a note.</aside>', ['b']],
+            ['text directly in the body', 'Only some text. <p id="c">The rest.</p>', ['body', 'c']],
+        ])('is found in %s (#427)', (_name, html, expected = ['b', 'c']) => {
+            document.body.innerHTML =
+                `<div id="kokoro-overlay-container"><iframe></iframe></div>${html}`;
+            document.body.id = 'body';
+            window.getSelection().selectAllChildren(document.body);
+            const sentences = sentencesOf(selectionBlocks(window.getSelection()));
+            expect(sentences.map(s => highlight(s)?.id)).toEqual(expected);
+            expect(sentences.map((s) => {
+                send('KOKORO_SCROLL_TO_BLOCK', s);
+                return scrolled !== null;
+            })).toEqual(expected.map(() => true));
+            document.body.removeAttribute('id');
         });
 
         test('has only the selected part of the first and last paragraph', () => {
