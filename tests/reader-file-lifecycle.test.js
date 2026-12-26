@@ -2481,10 +2481,13 @@ describe('EPUB file read/parse lifecycle', () => {
             books.push(book);
             document.getElementById('scanDocumentHeadings').checked = scan;
             selectFile('damaged.epub').succeed();
-            for (let n = 0; n < 40 && !browser.storage.local.set.mock.calls.length; n++) await tick();
+            for (let n = 0; n < 40 && !playedContent(); n++) await tick();
             return book;
         }
-        const played = () => browser.storage.local.set.mock.lastCall[0].pendingContent
+        // The reader also stores its reading position, sometimes after the chapter.
+        const playedContent = () => browser.storage.local.set.mock.calls
+            .map(([stored]) => stored.pendingContent).findLast(Boolean);
+        const played = () => playedContent()
             .map(({ content }) => content.replace(/\s+/g, ' ').trim());
 
         test.each([
