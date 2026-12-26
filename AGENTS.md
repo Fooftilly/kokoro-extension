@@ -29,6 +29,7 @@ Guidance for humans and coding agents working in this repository.
 | `server-clip.js` | Server audio that plays while it still arrives, through a port and MediaSource (#209) |
 | `mp3-to-mp4.js` | Puts arriving MP3 frames into a fragmented MP4, the only form in which Firefox plays them while they arrive (#209) |
 | `audio-export.js` | Scoped audio export (#197): sentence/chapter/article, WAV merge, no MP3 concat |
+| `ogg-opus.js` | Saved audio as one small Opus file with chapter marks (#442) |
 | `skip-rules.js` | Text that is shown but not read aloud: citations, references, links, code, navigation (#203) |
 | `sleep-timer.js` | Sleep timer for the player (#204) |
 | `player-window.js` | Moves the player from a webpage to a window of its own, and back (#207) |

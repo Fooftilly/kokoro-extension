@@ -95,6 +95,7 @@ export default [
       'pdf-reader.js',
       'audio-manager.js',
       'audio-export.js',
+      'ogg-opus.js',
       'sentence-pauses.js',
       'louder-audio.js',
       'spoken-words.js',
