@@ -4,6 +4,7 @@
 // Uses the packaged libraries rather than mocks, as text-normalization-regressions.test.js does.
 import nlp from 'compromise';
 import createDOMPurify from 'dompurify';
+import { parseEnglishLexicon, phonemizeEnglish } from '../english-g2p.js';
 import { processContent } from '../text-processor.js';
 
 describe('units, amounts and abbreviations', () => {
@@ -65,6 +66,45 @@ describe('units, amounts and abbreviations', () => {
         ['It moves 5 nm/s.'],
         ['It gets 6 TW/m².', 'It gets 6 TW per square meter.'],
     ]);
+
+    table('a unit per hour, second or liter (#426)', [
+        ['He drove at 100 km/h today.', 'He drove at 100 kilometers per hour today.'],
+        ['He drove at 100-120 km/h.', 'He drove at 100 to 120 kilometers per hour.'],
+        ['It was 100km/h, or 1,000 km/h.', 'It was 100 kilometers per hour, or 1,000 kilometers per hour.'],
+        ['It runs 10 km/hr.', 'It runs 10 kilometers per hour.'],
+        ['It runs 5 m/h or 5 m/min.', 'It runs 5 meters per hour or 5 meters per minute.'],
+        ['Add 10 g/l or 2.5 g/L.', 'Add 10 grams per liter or 2.5 grams per liter.'],
+        ['We had 12 mm/h of rain.', 'We had 12 millimeters per hour of rain.'],
+        ['It falls at 9.8 m/s² here.', 'It falls at 9.8 meters per second squared here.'],
+        ['It falls at 9.8 m/s2 or 9.8 m/s^2.', 'It falls at 9.8 meters per second squared or 9.8 meters per second squared.'],
+        ['The value is in m/s² or m/s.', 'The value is in meters per second squared or meters per second.'],
+        ['It crawls at 1 km/h or 2.1 km/h.', 'It crawls at 1 kilometer per hour or 2.1 kilometers per hour.'],
+        ['It eats 5 kg/day.', 'It eats 5 kilograms/day.'],
+        ['Open src/m/h/file.js and/or stop.'],
+    ]);
+
+    table('ordinals with a comma (#425)', [
+        ['He is the 1,000th visitor.', 'He is the one thousandth visitor.'],
+        ['The 2,500th one.', 'The two thousand five hundredth one.'],
+        ['The 1,001st one.', 'The one thousand and first one.'],
+        ['The 1,002nd one.', 'The one thousand and second one.'],
+        ['The 100,000th one.', 'The one hundred thousandth one.'],
+        ['The 1000th one.', 'The one thousandth one.'],
+        ["The 1,000th's prize.", "The one thousandth's prize."],
+        ['The 1,000,000th one and the 1000000th.'],
+        ['The 0th one.', 'The 0 t h one.'],
+        ['The 1st,2nd,3rd and 21st.', 'The first,second,third and twenty first.'],
+    ]);
+
+    test('the ONNX voice can read every ordinal (#425)', () => {
+        const words = parseEnglishLexicon([
+            'the DH AH0', 'one W AH1 N', 'zero Z IY1 R OW0', 'million M IH1 L Y AH0 N', 'millionth M IH1 L Y AH0 N TH',
+            't T IY1', 'h EY1 CH', 'thousandth TH AW1 Z AH0 N TH',
+        ].join('\n'));
+        for (const number of ['0th', '1,000th', '1,000,000th']) {
+            expect(() => phonemizeEnglish(speak(`The ${number} one.`), words)).not.toThrow();
+        }
+    });
 
     table('the end of a sentence is not an abbreviation (#356)', [
         ['He identifies as trans.'],

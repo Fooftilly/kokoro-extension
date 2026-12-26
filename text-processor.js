@@ -191,6 +191,25 @@ const DENOMINATORS = Object.freeze({
     10: 'tenth', 12: 'twelfth', 100: 'hundredth',
 });
 
+/** Units after a number. MW and mW are different, so the case counts. */
+const UNIT_NAMES = Object.freeze({
+    "cm": "centimeters", "mm": "millimeters", "km": "kilometers",
+    "kg": "kilograms", "lb": "pounds", "oz": "ounces",
+    "MJ": "megajoules", "mJ": "millijoules", "mj": "millijoules", "kJ": "kilojoules", "kj": "kilojoules",
+    "m": "meters", "g": "grams",
+    "μm": "micrometers", "\u00B5m": "micrometers", // Support both Greek Mu and Micro Sign
+    "mW": "milliwatts", "MW": "megawatts", "kW": "kilowatts", "kw": "kilowatts", "W": "watts", "w": "watts",
+    "Ω": "ohms"
+});
+// The longest first.
+const UNITS = Object.keys(UNIT_NAMES).sort((a, b) => b.length - a.length).join('|');
+const PER_UNITS = Object.freeze({
+    s: 'second', 's²': 'second squared', s2: 'second squared', 's^2': 'second squared',
+    min: 'minute', h: 'hour', hr: 'hour', l: 'liter', L: 'liter',
+});
+/** "100 km/h", but not the path "src/m/h/file.js", and not "5 kg/day" (#426). */
+const UNIT_PER_UNIT = new RegExp(String.raw`(?<![\w.,/])(\d+(?:[.,]\d+)*)\s*(${UNITS})/(s²|s\^?2|s|min|hr?|[lL])(?![\p{L}\p{N}/])`, 'gu');
+
 /** Words for numbers, dates, units, abbreviations and symbols, for a voice that speaks English. */
 function applyEnglishRules(spokenText, keepWordHyphens) {
     // Compromise reads "10in-12in" as a range, but not after the rule below.
@@ -328,10 +347,11 @@ function applyEnglishRules(spokenText, keepWordHyphens) {
         return numStr;
     };
 
-    // Convert ordinals like 1st, 2nd, 20th and handle optional possessives
-    spokenText = spokenText.replace(/\b(\d+)(?:st|nd|rd|th)(['’]s)?\b/gi, (match, num, possessive) => {
-        const expanded = numberToOrdinal(num);
-        if (expanded === num) return match;
+    // Convert ordinals like 1st, 2nd, 20th, 1,000th and handle optional possessives
+    spokenText = spokenText.replace(/\b(\d{1,3}(?:,\d{3})+|\d+)(?:st|nd|rd|th)(['’]s)?\b/gi, (match, num, possessive) => {
+        const digits = num.replaceAll(',', '');
+        const expanded = numberToOrdinal(digits);
+        if (expanded === digits) return match;
         return possessive ? expanded + possessive : expanded;
     });
 
@@ -368,11 +388,14 @@ function applyEnglishRules(spokenText, keepWordHyphens) {
 
     // Math spacing: handle 3xy, xy etc in math-like context (simple heuristic)
     // If we see a sequence of letter-letter or digit-letter that isn't a known unit
-    spokenText = spokenText.replace(/\b(\d+)([a-z]{1,2})\b/gi, (match, n, v) => {
+    spokenText = spokenText.replace(/\b(\d+)([a-z]{1,2})\b/gi, (match, n, v, offset, text) => {
         // Avoid units like 10cm, 5m, 10in, 10ft, 10s, 5h
         const units = new Set(['cm', 'mm', 'km', 'kg', 'lb', 'oz', 'mj', 'kj', 'm', 'g', 'in', 'ft', 's', 'h', 'ms', 'μm']);
         const lowerV = v.toLowerCase();
         if (units.has(lowerV)) return match;
+        // An ordinal that is too large for words of its own: "1,000,000th" (#425).
+        // Not "0th": the ONNX voice has no ordinal for zero, and would leave out the sentence.
+        if (/^(?:st|nd|rd|th)$/.test(lowerV) && /[1-9][\d,]*$/.test(text.slice(0, offset) + n)) return match;
         // Protect decades like 1940s, 80s
         if (lowerV === 's' && (n.length === 4 || n.length === 2)) return match;
 
@@ -426,9 +449,12 @@ function applyEnglishRules(spokenText, keepWordHyphens) {
     spokenText = spokenText.replace(/\/m²/g, ' per square meter').replace(/\bm²/g, 'square meters');
     spokenText = spokenText.replace(/\b(\d+)\s*m2\b/gi, '$1 square meters');
 
-    // 5. Velocity
-    spokenText = spokenText.replace(/(?<!\p{L})([kcm]?)m\/s\b/gu,
-        (_match, prefix) => `${prefixes[prefix] || ''}meters per second`);
+    // 5. Velocity, flow and concentration
+    spokenText = spokenText.replace(UNIT_PER_UNIT, (_match, number, unit, per) =>
+        `${number} ${number === '1' ? UNIT_NAMES[unit].replace(/s$/, '') : UNIT_NAMES[unit]} per ${PER_UNITS[per]}`);
+    // Without a number: "the speed in m/s"
+    spokenText = spokenText.replace(/(?<!\p{L})([kcm]?)m\/s(?:(²|\^?2)(?!\d)|\b)/gu,
+        (_match, prefix, square) => `${prefixes[prefix] || ''}meters per second${square ? ' squared' : ''}`);
 
     // Math Power (Refined): handle x2, y3 etc AFTER specialized units
     // Small letters only: "B2" and "A3" are names (#353).
@@ -811,7 +837,7 @@ function applyEnglishRules(spokenText, keepWordHyphens) {
 
     spokenText = spokenText.replace(/\b(\d+)\s*″/g, '$1 inches');
     spokenText = spokenText.replace(/\b(\d+)\s*′/g, '$1 feet');
-    // (Manual protections merged into unitMap below)
+    // (Manual protections merged into UNIT_NAMES)
     // Improved inches disambiguation: only if preceded by number and optionally followed by period or x/by
     // Improved inches disambiguation: only if preceded by number and optionally followed by period
     spokenText = spokenText.replace(/\b(\d+)\s*in\.?(?![a-zA-Z0-9])/gi, (match, num, offset, fullText) => {
@@ -835,29 +861,16 @@ function applyEnglishRules(spokenText, keepWordHyphens) {
         return `${num} inches`;
     });
 
-    const unitMap = {
-        "cm": "centimeters", "mm": "millimeters", "km": "kilometers",
-        "kg": "kilograms", "lb": "pounds", "oz": "ounces",
-        "MJ": "megajoules", "mJ": "millijoules", "mj": "millijoules", "kJ": "kilojoules", "kj": "kilojoules",
-        "m": "meters", "g": "grams",
-        "μm": "micrometers", "\u00B5m": "micrometers", // Support both Greek Mu and Micro Sign
-        "mW": "milliwatts", "MW": "megawatts", "kW": "kilowatts", "kw": "kilowatts", "W": "watts", "w": "watts",
-        "Ω": "ohms"
-    };
-
-    // Construct regex dynamically from keys to ensure all variations are caught
-    // We no longer use 'i' flag to distinguish between MW and mW
-    const units = Object.keys(unitMap).sort((a, b) => b.length - a.length).join('|');
-    const unitRegex = new RegExp(`\\b(\\d+)\\s*(${units})\\b`, 'g');
+    const unitRegex = new RegExp(`\\b(\\d+)\\s*(${UNITS})\\b`, 'g');
 
     spokenText = spokenText.replace(unitRegex, (match, num, unit, offset, fullText) => {
-        let fullUnit = unitMap[unit];
+        let fullUnit = UNIT_NAMES[unit];
 
         // Fallback for case variation logic if needed
         if (!fullUnit) {
             const lowerKey = unit.toLowerCase();
-            const key = Object.keys(unitMap).find(k => k.toLowerCase() === lowerKey);
-            if (key) fullUnit = unitMap[key];
+            const key = Object.keys(UNIT_NAMES).find(k => k.toLowerCase() === lowerKey);
+            if (key) fullUnit = UNIT_NAMES[key];
         }
 
         let outUnit = fullUnit || unit;
