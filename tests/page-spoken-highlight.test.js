@@ -16,6 +16,8 @@ const {
     intersectClientRects,
     clipClientRectsToVisible,
     applySpokenHighlight,
+    applySpokenWord,
+    findSentenceInElement,
     clearSpokenHighlight,
     refreshSpokenHighlightGeometry,
 } = require('../page-spoken-highlight.js');
@@ -237,6 +239,33 @@ describe('page-spoken-highlight helpers (#199)', () => {
         expect(globals.CSS.highlights.get).toHaveBeenCalledWith(name);
         expect(globals.CSS.highlights.delete).toHaveBeenCalledWith(name);
         expect(registry.has(name)).toBe(false);
+    });
+
+    test('the spoken word is marked on top of the sentence, and goes with it (#415)', () => {
+        document.body.innerHTML = '<p id="p">Before. The  <b>Dr. Sm</b>ith\n <a>pays</a>.<br>After.</p>';
+        const sentence = 'The Dr. Smith pays.';
+        const rangeOf = findSentenceInElement(document.getElementById('p'), sentence);
+        const registry = new Map();
+        const globals = createCssHighlightGlobals(registry);
+        const word = (text) => rangeOf(sentence.indexOf(text), sentence.indexOf(text) + text.length);
+        const marks = () => [...registry.values()].map(({ range }) => range.toString());
+
+        applySpokenWord(word('Smith'), globals); // no sentence is marked yet
+        expect(registry.size).toBe(0);
+        applySpokenHighlight(document, rangeOf(), globals);
+        applySpokenWord(word('Smith'), globals);
+        expect(marks()).toEqual(['The  Dr. Smith\n pays.', 'Smith']);
+        expect([...registry.values()][1].priority).toBe(1);
+        const style = document.getElementById(HIGHLIGHT_STYLE_ID).textContent;
+        for (const name of registry.keys()) expect(style).toContain(`::highlight(${name})`);
+        applySpokenWord(word('pays.'), globals);
+        expect(marks()[1]).toBe('pays.');
+        expect(rangeOf(0, 500)).toBeNull();
+        applySpokenWord(null, globals);
+        expect(marks()).toHaveLength(1);
+        applySpokenWord(word('The'), globals);
+        clearSpokenHighlight(document, globals);
+        expect(registry.size).toBe(0);
     });
 
     test('CSS highlight registration skips generated names already present in the registry', () => {

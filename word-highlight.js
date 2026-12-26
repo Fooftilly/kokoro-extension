@@ -1,4 +1,4 @@
-/** Marks the word that is spoken now, inside the marked sentence of the player (#415). */
+/** Marks the word that is spoken now, inside the marked sentence of the player and the webpage (#415). */
 
 import { placeAt, placeSpokenWords } from './spoken-words.js';
 
@@ -33,36 +33,47 @@ function rangeInText(element, { from, to }) {
 
 /**
  * @param {HTMLAudioElement} audio
- * @param {() => ({ element: Element, words: { word: string, start: number }[], isComplete: boolean }|null)} spoken
- *     the sentence in the audio element, and the words of it that are known so far
+ * @param {() => ({ element: Element, pageText?: string, words: { word: string, start: number }[], isComplete: boolean }|null)} spoken
+ *     the sentence in the audio element, and the words of it that are known so far.
+ *     `pageText` is how the webpage has the sentence, if it is marked there too.
+ * @param {(place: { from: number, to: number }|null) => void} markOnPage gets the place in `pageText`
  */
-export function createWordHighlight(audio, spoken) {
+export function createWordHighlight(audio, spoken, markOnPage = () => {}) {
     let isOn = false;
     let frame = 0;
     let known = null;
     let places = [];
     let shown = null;
+    let pagePlaces = [];
+    let shownOnPage = null;
 
-    function show(place) {
-        if (place === shown) return;
-        shown = place;
-        if (place) CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(rangeInText(known.element, place)));
-        else CSS.highlights.delete(HIGHLIGHT_NAME);
+    function show(place, pagePlace) {
+        if (place !== shown) {
+            shown = place;
+            if (place) CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(rangeInText(known.element, place)));
+            else CSS.highlights.delete(HIGHLIGHT_NAME);
+        }
+        if (pagePlace !== shownOnPage) {
+            shownOnPage = pagePlace;
+            markOnPage(pagePlace);
+        }
     }
 
     function update() {
         const now = spoken();
         if (!now) {
-            show(null);
+            show(null, null);
             return;
         }
-        const { element, words, isComplete } = now;
+        const { element, pageText, words, isComplete } = now;
         // More words can arrive while the sentence plays.
-        if (element !== known?.element || words.length !== known.count || isComplete !== known.isComplete) {
-            known = { element, count: words.length, isComplete };
+        if (element !== known?.element || pageText !== known.pageText ||
+            words.length !== known.count || isComplete !== known.isComplete) {
+            known = { element, pageText, count: words.length, isComplete };
             places = placeSpokenWords(element.textContent, words, { isComplete });
+            pagePlaces = pageText ? placeSpokenWords(pageText, words, { isComplete }) : [];
         }
-        show(placeAt(places, audio.currentTime));
+        show(placeAt(places, audio.currentTime), placeAt(pagePlaces, audio.currentTime));
     }
 
     function step() {
@@ -77,10 +88,13 @@ export function createWordHighlight(audio, spoken) {
     }
 
     function clear() {
-        if (isOn) show(null);
+        if (isOn) show(null, null);
     }
 
-    audio.addEventListener('playing', start);
+    audio.addEventListener('playing', () => {
+        shownOnPage = null; // The page marks nothing during a pause.
+        start();
+    });
     audio.addEventListener('seeked', start);
 
     return {

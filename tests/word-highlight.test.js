@@ -64,6 +64,27 @@ describe('the spoken word is marked in the player (#415)', () => {
         expect(at(1)).toBe('one.');
     });
 
+    test('the webpage gets the place in its own form of the sentence, each word once', () => {
+        // Emoji and references can be missing in the player, so the places differ.
+        const page = 'The Dr. Smith[1] pays €5.';
+        const places = [];
+        const highlight = createWordHighlight(audio, () => sentence, (place) =>
+            places.push(place && page.slice(place.from, place.to)));
+        highlight.turn(true);
+        at(0);
+        expect(places).toEqual([]); // not marked there
+        sentence = { ...sentence, pageText: page };
+        [0, 0.5, 1, 3].forEach(at);
+        expect(places).toEqual(['The', 'Dr.', 'pays']);
+        audio.dispatchEvent(new Event('playing')); // the page marked nothing during a pause
+        at(3);
+        expect(places).toEqual(['The', 'Dr.', 'pays', 'pays']);
+        sentence = { ...sentence, pageText: '' };
+        at(3);
+        expect(places.at(-1)).toBeNull();
+        expect(marked()).toBe('pays');
+    });
+
     test('off, it does nothing; in a browser that can\'t do it, it stays off', () => {
         const highlight = createWordHighlight(audio, () => sentence);
         audio.dispatchEvent(new Event('playing'));
