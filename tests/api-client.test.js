@@ -419,6 +419,33 @@ describe('resolveBackendStatus', () => {
     });
 });
 
+describe('a server that refuses the API key', () => {
+    // As Kokoro-FastAPI: /test is open, and the voice list needs a key.
+    const server = (status, openStatus = 200) => jest.fn(async (url) => {
+        const open = !String(url).endsWith('/audio/voices');
+        const code = open ? openStatus : status;
+        return { ok: code === 200, status: code, json: async () => ({ status: 'ok' }) };
+    });
+    const check = async (fetchImpl, apiKey) => resolveBackendStatus(
+        await probeApiConnection('https://x/v1/', fetchImpl, { apiKey }),
+        await fetchNormalizedVoices('https://x/v1/', fetchImpl, { apiKey }));
+
+    test.each([
+        ['a wrong key', 401, 200, 'wrong', 'key-rejected', /did not accept the API key/],
+        ['a key without access', 403, 200, 'wrong', 'key-rejected', /did not accept the API key/],
+        ['no key', 401, 200, '', 'key-missing', /needs an API key/],
+        ['a wrong key and no status routes', 401, 404, 'wrong', 'key-rejected', /did not accept/],
+        ['every route closed', 401, 401, '', 'key-missing', /needs an API key/],
+        ['a 403 without a key', 403, 200, '', 'http', /HTTP error/],
+        ['another error', 500, 200, 'right', 'http', /HTTP error/],
+    ])('%s', async (_name, status, openStatus, apiKey, kind, message) => {
+        const result = await check(server(status, openStatus), apiKey);
+        expect(result.kind).toBe(kind);
+        expect(result.message).toMatch(message);
+        expect(result.showRetry).toBe(true);
+    });
+});
+
 describe('classifyApiFailure', () => {
     test('maps known shapes including AbortError → network', () => {
         expect(classifyApiFailure(new TypeError('fail'))).toBe('network');

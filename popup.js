@@ -2199,6 +2199,8 @@ const updateVoiceDropdown = () => {
 
     const fetchFailed = voiceFetchStatus.kind === 'network'
         || voiceFetchStatus.kind === 'http'
+        || voiceFetchStatus.kind === 'key-rejected'
+        || voiceFetchStatus.kind === 'key-missing'
         || voiceFetchStatus.kind === 'malformed';
 
     if (fetchFailed && (query.length > 0 || filtered.length === 0)) {

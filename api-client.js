@@ -216,6 +216,18 @@ function classifyApiFailure(error) {
     return 'network';
 }
 
+/**
+ * Like classifyApiFailure, but tells a refused or missing API key from other
+ * HTTP errors. A 403 without a key can have other reasons, so it stays 'http'.
+ * @param {Record<string, string>} headers The headers of the failed request.
+ */
+function classifyRequestFailure(error, headers) {
+    if (headers.Authorization && (error?.status === 401 || error?.status === 403)) {
+        return 'key-rejected';
+    }
+    return error?.status === 401 ? 'key-missing' : classifyApiFailure(error);
+}
+
 function messageForKind(kind, context) {
     const ctx = context || 'API';
     switch (kind) {
@@ -225,6 +237,10 @@ function messageForKind(kind, context) {
             return 'Checking connection…';
         case 'http':
             return `${ctx} returned an HTTP error. Check the URL and server logs.`;
+        case 'key-rejected':
+            return 'The server did not accept the API key. Check the key.';
+        case 'key-missing':
+            return 'This server needs an API key.';
         case 'malformed':
             return `${ctx} responded, but the response format is unsupported.`;
         case 'empty':
@@ -267,7 +283,16 @@ function resolveBackendStatus(probe, voicesResult) {
             showRetry: true,
         };
     }
-    // Both failed — prefer probe classification for the shared host.
+    // Both failed — prefer probe classification for the shared host, but a
+    // problem with the key says more than a missing /health.
+    if (voicesResult?.kind === 'key-rejected' || voicesResult?.kind === 'key-missing') {
+        return {
+            kind: voicesResult.kind,
+            message: messageForKind(voicesResult.kind),
+            voices: [],
+            showRetry: true,
+        };
+    }
     const kind = (probe && probe.kind) || (voicesResult && voicesResult.kind) || 'network';
     return {
         kind,
@@ -393,7 +418,7 @@ async function probeApiConnection(apiUrl, fetchImpl, options) {
         lastFailure = e;
     }
 
-    const kind = classifyApiFailure(lastFailure);
+    const kind = classifyRequestFailure(lastFailure, requestOpts.headers);
     return { ok: false, kind, message: messageForKind(kind, 'API') };
 }
 
@@ -405,10 +430,11 @@ async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
     const opts = options || {};
     const timeoutMs = opts.timeoutMs;
     const baseUrl = apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`;
+    const headers = apiKeyHeaders(opts.apiKey, apiUrl, apiUrl);
     try {
         return await fetchWithTimeout(
             `${baseUrl}audio/voices`,
-            { signal: opts.signal, headers: apiKeyHeaders(opts.apiKey, apiUrl, apiUrl) },
+            { signal: opts.signal, headers },
             fetchImpl,
             timeoutMs,
             async (response) => {
@@ -453,7 +479,7 @@ async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
             }
         );
     } catch (e) {
-        const kind = classifyApiFailure(e);
+        const kind = classifyRequestFailure(e, headers);
         return {
             ok: false,
             kind,
