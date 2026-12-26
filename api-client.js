@@ -275,7 +275,8 @@ function resolveBackendStatus(probe, voicesResult) {
             showRetry: false,
         };
     }
-    if (probe && probe.ok) {
+    // A problem with the key says more than a missing /test or /health.
+    if (probe?.ok || voicesResult?.kind?.startsWith('key-')) {
         return {
             kind: voicesResult.kind,
             message: voicesResult.message || messageForKind(voicesResult.kind, 'Voice list'),
@@ -283,16 +284,7 @@ function resolveBackendStatus(probe, voicesResult) {
             showRetry: true,
         };
     }
-    // Both failed — prefer probe classification for the shared host, but a
-    // problem with the key says more than a missing /health.
-    if (voicesResult?.kind === 'key-rejected' || voicesResult?.kind === 'key-missing') {
-        return {
-            kind: voicesResult.kind,
-            message: messageForKind(voicesResult.kind),
-            voices: [],
-            showRetry: true,
-        };
-    }
+    // Both failed — prefer probe classification for the shared host.
     const kind = (probe && probe.kind) || (voicesResult && voicesResult.kind) || 'network';
     return {
         kind,
