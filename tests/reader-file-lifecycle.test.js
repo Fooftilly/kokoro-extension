@@ -2770,17 +2770,24 @@ describe('EPUB file read/parse lifecycle', () => {
 
     describe('EPUB text outside paragraphs (#348)', () => {
         /** Opens a one-chapter book and gives the blocks of the player and of the whole-document export. */
-        async function readChapter(markup) {
-            const page = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">' +
-                '<body>' + markup + '</body></html>';
-            const section = {
-                href: 'c1.xhtml', url: 'c1.xhtml', index: 0,
-                load: jest.fn(async () => new DOMParser().parseFromString(page, 'application/xhtml+xml')),
-                unload: jest.fn(),
-            };
-            const book = createBookFromSections([section], [{ label: 'One', href: 'c1.xhtml' }]);
+        function readChapter(markup, tocHref = 'c1.xhtml') {
+            return readSections([['c1.xhtml', '<body>' + markup + '</body>']], tocHref);
+        }
+
+        /** The same for a chapter of several spine files, each given as [href, body element]. */
+        async function readSections(files, tocHref) {
             const zip = new (require('jszip'))();
-            zip.file('OPS/c1.xhtml', page);
+            const sections = files.map(([href, body], index) => {
+                const page = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">' +
+                    body + '</html>';
+                zip.file('OPS/' + href, page);
+                return {
+                    href, url: href, index,
+                    load: jest.fn(async () => new DOMParser().parseFromString(page, 'application/xhtml+xml')),
+                    unload: jest.fn(),
+                };
+            });
+            const book = createBookFromSections(sections, [{ label: 'One', href: tocHref }]);
             const archive = new (require('epubjs/lib/archive').default)();
             await archive.open(await zip.generateAsync({ type: 'arraybuffer' }));
             book.resolve = href => '/OPS/' + href;
@@ -2789,11 +2796,12 @@ describe('EPUB file read/parse lifecycle', () => {
             selectFile('loose.epub').succeed();
             for (let n = 0; n < 40 && messages.length === 0; n++) await tick();
             const revision = acknowledgeCurrentChapter();
-            const played = latestPlayerReloadWrite().pendingContent;
+            const write = latestPlayerReloadWrite();
+            const played = write.pendingContent;
             const { responses } = installDocumentExportListener();
             await requestDocumentExport('loose', revision, responses);
             expect(responses[0]).toMatchObject({ ok: true });
-            return { played, exported: responses[0].chapters[0].blocks };
+            return { played, exported: responses[0].chapters[0].blocks, startIndex: write.pendingStartIndex };
         }
 
         // Blocks without an end mark are joined with the next one, as paragraphs always were.
@@ -2841,6 +2849,90 @@ describe('EPUB file read/parse lifecycle', () => {
                 '<div role="doc-pagebreak"><p>14</p></div><p>Last.</p>');
             expect(contents(played).join(' ')).toBe('One two. Last.');
             expect(contents(exported).join(' ')).toBe('One two. Last.');
+        });
+
+        test('leaves out content with the hidden attribute, as reading systems do not show it', async () => {
+            const { played, exported } = await readChapter(
+                '<nav epub:type="toc"><ol><li><a href="c1.xhtml">One</a></li></ol></nav>' +
+                '<nav epub:type="landmarks" hidden=""><h2>Guide</h2><ol><li><a href="c1.xhtml">Start</a></li></ol></nav>' +
+                '<nav epub:type="page-list" hidden="hidden"><ol><li><a href="c1.xhtml#p1">1</a></li></ol></nav>' +
+                '<p hidden="">Not shown.</p><p>Shown <span hidden="">never </span>here.</p>' +
+                '<div hidden="until-found">Found later.</div>');
+            const expected = ['One', 'Shown here.', 'Found later.'];
+            expect(contents(played)).toEqual(expected);
+            expect(contents(exported)).toEqual(expected);
+            expect(played.map(spokenText)).toEqual(expected);
+        });
+
+        test.each([
+            ['an empty hidden element', 'ch2', 1],
+            ['a hidden section', 'sec3', 2],
+            ['a heading inside a hidden section', 'h3', 2],
+            ['a named anchor inside a hidden section', 'n4', 2],
+            ['a hidden span in a paragraph', 'a5', 3],
+        ])('a link to %s still reaches the next shown block', async (_, anchor, startIndex) => {
+            const { played, exported, startIndex: start } = await readChapter(
+                '<p>Before.</p><span id="ch2" hidden=""></span><p>After.</p>' +
+                '<section id="sec3" hidden=""><h2 id="h3">Hidden heading</h2><p><a name="n4">Hidden</a> text.</p></section>' +
+                '<p>Next.</p><p>Last <span id="a5" hidden="">secret </span>one.</p>',
+                'c1.xhtml#' + anchor);
+            const expected = ['Before.', 'After.', 'Next.', 'Last one.'];
+            expect(contents(played)).toEqual(expected);
+            expect(contents(exported)).toEqual(expected);
+            expect(played.map(spokenText)).toEqual(expected);
+            expect(document.getElementById('chapterError').textContent).not.toContain('anchor could not be found');
+            expect(document.getElementById('chapterError').hidden).toBe(true);
+            expect(start).toBe(startIndex);
+            expect(played.map(block => block.ids)).toEqual([[], ['ch2'], ['sec3', 'h3', 'n4'], ['a5']]);
+        });
+
+        test.each([
+            ['hidden', ['Visible.']],
+            ['until-found', ['Visible.', 'Hidden body.']],
+        ])('leaves out a spine file whose body is %s, unless it can be found', async (value, expected) => {
+            const { played, exported } = await readSections([
+                ['c1.xhtml', '<body><p>Visible.</p></body>'],
+                ['c2.xhtml', '<body hidden="' + value + '"><p>Hidden body.</p></body>'],
+            ], 'c1.xhtml');
+            expect(contents(played)).toEqual(expected);
+            expect(contents(exported)).toEqual(expected);
+        });
+
+        test.each(['x', 'n', 'y', 'm'])('a link to the ID or the name %s of hidden content reaches the next block',
+            async (anchor) => {
+                const { played, startIndex } = await readChapter(
+                    '<p>Before.</p><a id="x" name="n" hidden="">Hidden</a>' +
+                    '<div hidden=""><a id="y" name="m">Hidden too</a></div><p>After.</p>',
+                    'c1.xhtml#' + anchor);
+                expect(contents(played)).toEqual(['Before.', 'After.']);
+                expect(played[1].ids).toEqual(['x', 'n', 'y', 'm']);
+                expect(startIndex).toBe(1);
+                expect(document.getElementById('chapterError').hidden).toBe(true);
+            });
+
+        test('keeps the IDs of a hidden page-list with more entries than a call takes as arguments', async () => {
+            // Engines limit how many arguments a call takes (about 120,000 in Node).
+            // A real page-list that long is too slow here, so the limit is made smaller.
+            const limit = 1000;
+            const replaceWith = Element.prototype.replaceWith;
+            const spy = jest.spyOn(Element.prototype, 'replaceWith').mockImplementation(function (...nodes) {
+                if (nodes.length > limit) throw new RangeError('Maximum call stack size exceeded');
+                return replaceWith.apply(this, nodes);
+            });
+            try {
+                const count = limit * 2;
+                let entries = '';
+                for (let n = 1; n <= count; n++) entries += '<li id="p' + n + '"></li>';
+                const { played, exported, startIndex } = await readChapter(
+                    '<p>Before.</p><nav epub:type="page-list" hidden=""><ol>' + entries + '</ol></nav><p>After.</p>',
+                    'c1.xhtml#p' + count);
+                expect(contents(played)).toEqual(['Before.', 'After.']);
+                expect(contents(exported)).toEqual(['Before.', 'After.']);
+                expect(played[1].ids).toHaveLength(count);
+                expect(startIndex).toBe(1);
+            } finally {
+                spy.mockRestore();
+            }
         });
 
         test('keeps the blocks inside a quote or a list item apart', async () => {
