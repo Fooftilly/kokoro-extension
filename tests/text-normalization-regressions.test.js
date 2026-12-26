@@ -300,4 +300,52 @@ describe('text normalization regressions', () => {
         '5 May and february 5 => the fifth of May and February fifth',
         '5 of may and 12 march 2019 => the fifth of May and the twelfth of March, 2019',
     ]);
+
+    table('initials are not Roman numerals (#379)', [
+        'I. M. Pei designed the pyramid.', 'V. S. Naipaul wrote novels.',
+        'W. V. Quine and C. V. Raman never met.', 'E. V. Debs ran. C. I. Lewis wrote.',
+        'It ended. V. S. Naipaul wrote.',
+        'I — THE HISTORICAL BACKGROUND => one , THE HISTORICAL BACKGROUND',
+        'II. Part => two. Part',
+        'IV. Results => four. Results',
+        'V. Results => five. Results',
+        'I. U.S. policy => one. U.S. policy',
+    ]);
+
+    table('degrees, states, recipes and editions have no scholarly abbreviations (#380)', [
+        'He holds a B.Sc. in physics.', 'She lives in San Diego, CA. Her brother lives in Miami, FL.',
+        'They met in Charleston, SC.', 'Add 16 fl. oz of water.', 'Logic (2nd ed.). Oxford. => Logic (second ed.). Oxford.',
+        'She teaches special ed. and gym.', 'He has a high EQ. She does too.',
+    ]);
+
+    table('scholarly abbreviations are still expanded (#380)', [
+        'It dates from ca. 1550. => It dates from circa 1550.',
+        'Ca. 1550 it burned. => circa 1550 it burned.',
+        'The poet (fl. 1200) sang. => The poet (flourished 12 hundred) sang.',
+        'See Eq. 4 and eq. (5). => See Equation 4 and Equation (5).',
+        'As in Eq. (A4), Eq. S5 and Eq. [6], it holds. => As in Equation (A 4), Equation S 5 and Equation [6], it holds.',
+        'Works (ed. A. Smith), and Letters, ed. A. J. Ayer. => Works (edited by A. Smith), and Letters, edited by A. J. Ayer.',
+        'Works (ed. Smith) and Letters, ed. by J. Lee. => Works (edited by Smith) and Letters, edited by J. Lee.',
+    ]);
+
+    table('an amount after a month is not a day (#381)', [
+        'In June 2.5 million people visited the park.', 'In March 25% of voters were undecided.',
+        'In August 10,000 people marched.', 'In May 5 million came, and in July 20 percent left.',
+        'It is February 5. => It is February fifth.',
+        'On February 5 and 25 => On February fifth and twenty fifth',
+        'On May 5, 2023 => On the fifth of May, 2023',
+        'We met on June 2. => We met on June second.',
+    ]);
+
+    table('decimals with four digits stay (#382)', [
+        'The euro rose to 1.1200 against the dollar.', 'The ratio was 0.5000.', 'The correlation was 0.1305.',
+        'In 1905, 1000 languages, 1600 and $1500. => In 19 o 5, 1 thousand languages, 16 hundred and $15 hundred.',
+    ]);
+
+    table('only one has a unit in the singular (#383)', [
+        'It weighs 2.1 kg. => It weighs 2.1 kilograms.',
+        'It is 5.1 km away. => It is 5.1 kilometers away.',
+        'It takes 1,001 kg of steel. => It takes 1,001 kilograms of steel.',
+        'It is 1 kg or 21 kg. => It is 1 kilogram or 21 kilograms.',
+    ]);
 });

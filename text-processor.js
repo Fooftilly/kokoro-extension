@@ -386,9 +386,12 @@ export function processContent(blocks, segmenter, {
                 const headingRomanMap = {
                     "I": "one", "II": "two", "III": "three", "IV": "four", "V": "five", "VI": "six", "VII": "seven", "VIII": "eight", "IX": "nine", "X": "ten"
                 };
-                spokenText = spokenText.replace(/(^|\n|\. |\! |\? )\s*\b(I|II|III|IV|V|VI|VII|VIII|IX|X)\b\s*(—|–|-|:|\.)\s+([A-Z])/g, (match, prefix, rom, sep, nextChar) => {
+                spokenText = spokenText.replace(/(^|\n|\. |\! |\? )\s*\b(I|II|III|IV|V|VI|VII|VIII|IX|X)\b\s*(—|–|-|:|\.)\s+([A-Z])/g, (match, prefix, rom, sep, nextChar, offset, fullText) => {
                     const val = headingRomanMap[rom];
                     if (!val) return match;
+                    // The initials of "I. M. Pei" and "W. V. Quine" (#379), but not "I. U.S. policy".
+                    if (sep === '.' && rom.length === 1 && (/^\.\s/.test(fullText.slice(offset + match.length)) ||
+                        (prefix === '. ' && /\b[A-Z]$/.test(fullText.slice(0, offset))))) return match;
                     const spaceBefore = (sep === '.' || sep === ':') ? '' : ' ';
                     return `${prefix}${val}${spaceBefore}${sep} ${nextChar}`;
                 });
@@ -646,8 +649,8 @@ export function processContent(blocks, segmenter, {
                 // Pattern: 1101-1909 (XX0X format, where middle is 0 and last is non-zero)
                 // We typically say "eighteen o five".
                 // We exclude 2005 (two thousand five) and 1005 (ten o five / one thousand and five).
-                // Regex matches 11-19 followed by 0 followed by 1-9.
-                spokenText = spokenText.replace(/\b(1[1-9])0([1-9])\b/g, '$1 o $2');
+                // Regex matches 11-19 followed by 0 followed by 1-9. Not the decimals of "0.1305" (#382).
+                spokenText = spokenText.replace(/(?<!\d[.,])\b(1[1-9])0([1-9])\b/g, '$1 o $2');
 
                 // Not a part of a phone number or a code: "555-123-4567", "CVE-2024-3094" (#352).
                 const era = String.raw`(?:\s*(?:[Aa][Dd]|[Bb][Cc][Ee]?|[Cc][Ee]))?`;
@@ -833,7 +836,9 @@ export function processContent(blocks, segmenter, {
                 // Date normalization: February 5 or February 5 and 25 or February 5, 10, and 15
                 // Handles full month names and abbreviations (with optional dots)
                 // We use a fairly complex regex to capture lists.
-                const monthDayPlusRegex = new RegExp(`\\b(${fullMonthNames})\\.?\\s+(\\d{1,2})(?:(?:\\s*,\\s*(\\d{1,2}))*(?:\\s*,?\\s*(?:and|&)\\s*(\\d{1,2})))?\\b(?!\\s*,?\\s*\\d{4}\\b)`, 'gi');
+                // Not "In June 2.5 million", "March 25%" or "August 10,000 people" (#381).
+                const notDay = '(?!\\.\\d|,\\d{3}\\b|\\s*%|\\s+(?:per\\s?cent|hundred|thousand|[mbtr]+illion)\\b)';
+                const monthDayPlusRegex = new RegExp(`\\b(${fullMonthNames})\\.?\\s+(\\d{1,2})(?:(?:\\s*,\\s*(\\d{1,2}))*(?:\\s*,?\\s*(?:and|&)\\s*(\\d{1,2})))?\\b${notDay}(?!\\s*,?\\s*\\d{4}\\b)`, 'gi');
                 spokenText = spokenText.replace(monthDayPlusRegex, (match, month, d1, ...rest) => {
                     if (/^(?:may|march)$/.test(month)) return match; // "Protesters march 5 miles" (#355)
                     // Extract all days. The rest array contains captures for optional groups.
@@ -869,8 +874,8 @@ export function processContent(blocks, segmenter, {
                 spokenText = spokenText.replace(keepWordHyphens
                     ? /(?<=[\p{L}\p{N}.])-(?=[\p{N}.])|(?<=[\p{N}.])-(?=\p{L})/gu
                     : /(?<=[\p{L}\p{N}.])-(?=[\p{L}\p{N}.])/gu, ' ');
-                spokenText = spokenText.replace(/\b(\d)000\b/g, '$1 thousand');
-                spokenText = spokenText.replace(/\b(\d{2})00\b/g, '$1 hundred');
+                spokenText = spokenText.replace(/(?<!\d[.,])\b(\d)000\b/g, '$1 thousand');
+                spokenText = spokenText.replace(/(?<!\d[.,])\b(\d{2})00\b/g, '$1 hundred');
 
                 // "fig", "c", "d" and "trans" can also end a sentence (#356). The numeral of "fig. IV" is a word by now.
                 const numeral = Object.values(cardinalRomanMap).join('|');
@@ -882,7 +887,8 @@ export function processContent(blocks, segmenter, {
                     { regex: /\bviz\./gi, replacement: "namely" },
                     { regex: /\bet\s+al\./gi, replacement: "and others" },
                     { regex: /\bibid\./gi, replacement: "ibidem" },
-                    { regex: /\bfl\./gi, replacement: "flourished" },
+                    // Small letters: "FL.", "CA." and "SC." are states, and "B.Sc." is a degree (#380).
+                    { regex: /\bfl\.(?!\s*oz\b)/g, replacement: "flourished" },
                     // Not the software names "VS"/"VSCode". "Vs" was expanded above.
                     { regex: /\bvs\b\.?|\bVS\./g, replacement: "versus" },
                     // "SPAIN VS ITALY", but not "NEW VS CODE UPDATE" (#342).
@@ -893,17 +899,18 @@ export function processContent(blocks, segmenter, {
                     { regex: /\bvol\./gi, replacement: "Volume" },
                     { regex: /\bch\./gi, replacement: "Chapter" },
                     { regex: new RegExp(`\\bF(?:ig|IG)\\.|\\bfig\\.(?=\\s*(?:\\d|[A-Z]\\s?\\d|(?:${numeral})\\b))`, 'g'), replacement: "Figure" },
-                    { regex: /\beq\./gi, replacement: "Equation" },
+                    { regex: /\b[Ee]q\.(?=\s*[([]?(?:[A-Z]\s?)?\.?\d)/g, replacement: "Equation" },
                     { regex: /\bJr\b\.?/g, replacement: "Junior" },
                     { regex: /\bSr\b\.?/g, replacement: "Senior" },
                     { regex: new RegExp(`\\bc\\.(?=\\s*(?:${dated}|(?:AD|the|early|mid|late|[a-z]+(?:[ -][a-z]+)? century)\\b))`, 'g'), replacement: "circa" },
-                    { regex: /\bca\./gi, replacement: "circa" },
+                    { regex: /\bca\.|\bCa\.(?=\s*\d{1,4}\b)/g, replacement: "circa" },
                     { regex: new RegExp(`\\bd\\.(?=\\s*(?:${dated}|(?:AD|the|circa|ca)\\b))|(?<=\\()d\\.(?=\\s*[A-Z])`, 'g'), replacement: "died" },
-                    { regex: /\bed\./g, replacement: "edited by" },
+                    // "(ed. Smith)", but not "2nd ed." or "special ed."
+                    { regex: /(?<=[([,;]\s*)ed\.(?:\s+by\b)?(?=\s+(?!(?:The|An?)\s)[A-Z])/g, replacement: "edited by" },
                     // "Trans." after a sentence stands in a bibliography.
                     { regex: /(?:(?<=^|[([,;]\s*)[Tt]|(?<=[.!?]["”’)]?\s+)T)rans\.(?:\s+by\b)?(?=\s+[A-Z])/g, replacement: "translated by" },
                     { regex: /\brec\./gi, replacement: "recensuit" },
-                    { regex: /\bsc\./gi, replacement: "namely" },
+                    { regex: /(?<!\.)\bsc\./g, replacement: "namely" },
                     { regex: /\bn\./g, replacement: "note" },
                     { regex: /\bno\.\s*(?=\d)/gi, replacement: "Number " },
                     { regex: /\bpp\./gi, replacement: "pages" },
@@ -1001,7 +1008,7 @@ export function processContent(blocks, segmenter, {
                 const units = Object.keys(unitMap).sort((a, b) => b.length - a.length).join('|');
                 const unitRegex = new RegExp(`\\b(\\d+)\\s*(${units})\\b`, 'g');
 
-                spokenText = spokenText.replace(unitRegex, (match, num, unit) => {
+                spokenText = spokenText.replace(unitRegex, (match, num, unit, offset, fullText) => {
                     let fullUnit = unitMap[unit];
 
                     // Fallback for case variation logic if needed
@@ -1012,7 +1019,9 @@ export function processContent(blocks, segmenter, {
                     }
 
                     let outUnit = fullUnit || unit;
-                    if (parseInt(num) === 1 && outUnit.endsWith('s')) {
+                    // "1 kg", but not "2.1 kg" or "1,001 kg" (#383)
+                    const isOne = parseInt(num) === 1 && !/\d[.,]$/.test(fullText.slice(0, offset));
+                    if (isOne && outUnit.endsWith('s')) {
                         outUnit = outUnit.slice(0, -1);
                     }
                     return `${num} ${outUnit}`;
