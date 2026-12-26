@@ -1806,8 +1806,10 @@ describe('overlay.js logic', () => {
                 sent.push(message);
                 return message.action === 'SAVE_FILE' ? answer() : Promise.resolve();
             });
+            // randomUUID() is missing in a page without HTTPS.
+            const { webcrypto } = require('node:crypto');
             Object.defineProperty(globalThis, 'crypto', {
-                value: require('node:crypto').webcrypto, configurable: true,
+                value: { getRandomValues: array => webcrypto.getRandomValues(array) }, configurable: true,
             });
         });
         afterEach(() => { browser.downloads = downloads; });
@@ -1817,6 +1819,7 @@ describe('overlay.js logic', () => {
             expect(sent.map(({ action, saveAs }) => [action, saveAs]))
                 .toEqual([['SAVE_FILE', false], ['SAVE_FILE', false]]);
             expect(sent[0].blob).toBeInstanceOf(Blob);
+            expect(sent[1].id).not.toBe(sent[0].id);
             expect(sent[0].filename).toMatch(/^Test Title-article-[\d-]+\/Test Title-article-part-01-of-02\.mp3$/);
             expect(status()).toMatch(/^2 files are in your downloads/);
         });
