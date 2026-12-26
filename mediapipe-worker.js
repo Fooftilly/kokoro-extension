@@ -26,9 +26,10 @@ const methods = {
         });
     },
     async synthesize(text, options) {
-        const { samples, sampleRateHz } = await engine.synthesize(text, options);
+        const { samples, sampleRateHz, wordTimestamps = [] } = await engine.synthesize(text, options);
         // Only the samples: a view would be sent with all of the memory behind it.
-        return { samples: samples.slice(), sampleRateHz };
+        const words = wordTimestamps.map(({ word, startSec }) => ({ word, start: startSec }));
+        return { samples: samples.slice(), sampleRateHz, words };
     },
     cancel: () => engine.cancel?.(),
     close: () => engine.close(),

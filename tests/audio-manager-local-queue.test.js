@@ -45,6 +45,26 @@ describe('local Kokoro synthesis is serialized across reading-session resets (#5
         manager = new AudioManager();
     });
 
+    test('the player gets the word times of the engine (#415)', async () => {
+        const words = [{ word: 'One', start: 0.25 }];
+        provider.synthesize.mockResolvedValueOnce({ ...pcm(), words }).mockResolvedValueOnce(pcm());
+        manager.setSentences([{ text: 'One' }, { text: 'Two' }]);
+        expect(manager.spokenWords(0)).toEqual({ words: [], isComplete: false });
+        await manager.getAudio(0);
+        await manager.getAudio(1);
+        expect(manager.spokenWords(0)).toEqual({ words, isComplete: true });
+        expect(manager.spokenWords(1)).toEqual({ words: [], isComplete: true });
+    });
+
+    test('Japanese text has no spaces, so its characters are not taken for words (#415)', async () => {
+        provider.synthesize.mockResolvedValueOnce({ ...pcm(), words: [{ word: '今', start: 0 }] });
+        manager.setDefaultSettings({ pendingTtsBackend: 'mediapipe', pendingLocalVoice: 'jf_alpha' });
+        manager.setSentences([{ text: '今日は。' }]);
+        await manager.getAudio(0);
+        expect(provider.synthesize).toHaveBeenCalledWith('今日は。', { voiceId: 'jf_alpha' });
+        expect(manager.spokenWords(0).words).toEqual([]);
+    });
+
     test('new session waits for in-progress WASM synthesis; stale audio is rejected', async () => {
         const firstAudio = deferred();
         const started = deferred();
