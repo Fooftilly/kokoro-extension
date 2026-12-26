@@ -1038,6 +1038,65 @@ describe('background.js logic', () => {
         ua.mockRestore();
     });
 
+    describe('FastAPI download of a selection', () => {
+        const start = (settings) => {
+            browser.downloads = { download: jest.fn(() => Promise.resolve(42)) };
+            browser.storage.sync.get.mockResolvedValue({
+                ttsBackend: 'fastapi', apiUrl: 'http://127.0.0.1:8880/v1/',
+                voice: 'af_sarah', mode: 'download', normalizationOptions: {}, ...settings,
+            });
+            fetch.mockClear();
+            const listener = browser.contextMenus.onClicked.addListener.mock.calls[0][0];
+            return listener({ menuItemId: 'send-to-kokoro', selectionText: 'Hegel wrote, and Hegelian.' },
+                { id: 35, title: 'Page' });
+        };
+        const sent = () => JSON.parse(fetch.mock.calls.find(([url]) =>
+            String(url).includes('/audio/speech'))[1].body).input;
+
+        afterEach(() => {
+            delete browser.downloads;
+            delete browser.runtime.getPlatformInfo;
+        });
+
+        test('uses the pronunciation dictionary (#374)', async () => {
+            const rule = { match: 'Hegel', replacement: 'Haygul', enabled: true };
+            await start({ customPronunciations: { version: 1, rules: [rule] } });
+            expect(sent()).toBe('Haygul wrote, and Hegelian.');
+            await start({ customPronunciations: { version: 1, rules: [{ ...rule, enabled: false }] } });
+            expect(sent()).toBe('Hegel wrote, and Hegelian.');
+            await start({});
+            expect(sent()).toBe('Hegel wrote, and Hegelian.');
+        });
+
+        test.each([
+            ['the file is saved', () => ({ ok: true, blob: async () => new Blob(['mp3']) }), 1, /Generating/],
+            ['the server fails', () => ({ ok: false, status: 500, text: async () => 'broken' }), 0, /500 broken/],
+            ['the connection is lost', () => { throw new Error('Failed to fetch'); }, 0, /Connection failed/],
+        ])('keeps the worker alive until %s (#373)', async (_name, answer, saved, message) => {
+            const original = fetch.getMockImplementation();
+            browser.runtime.getPlatformInfo = jest.fn(() => Promise.reject(new Error('ignored')));
+            jest.useFakeTimers();
+            try {
+                let finish;
+                fetch.mockImplementation((url, options) => (String(url).includes('/audio/speech')
+                    ? new Promise((resolve) => { finish = resolve; }).then(answer)
+                    : original(url, options)));
+                const done = start({});
+                await jest.advanceTimersByTimeAsync(125_000);
+                expect(browser.runtime.getPlatformInfo).toHaveBeenCalledTimes(6);
+                finish();
+                jest.useRealTimers();
+                await done;
+                expect(browser.downloads.download).toHaveBeenCalledTimes(saved);
+                expect(browser.notifications.create).toHaveBeenLastCalledWith(
+                    expect.objectContaining({ message: expect.stringMatching(message) }));
+            } finally {
+                jest.useRealTimers();
+                fetch.mockImplementation(original);
+            }
+        });
+    });
+
     test('FastAPI download uses blob URL on Firefox and defers revoke', async () => {
         const ua = jest.spyOn(navigator, 'userAgent', 'get')
             .mockReturnValue('Mozilla/5.0 Firefox/120.0');

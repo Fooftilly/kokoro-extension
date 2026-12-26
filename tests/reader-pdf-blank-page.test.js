@@ -243,7 +243,10 @@ describe('PDF blank page selection while playing', () => {
         expect(document.getElementById('chapterError').hidden).toBe(false);
         expect(document.getElementById('chapterError').textContent)
             .toMatch(/no extractable text/i);
-        expect(messages.some((entry) => entry.value === 'PAUSE_KOKORO_PLAYER')).toBe(true);
+        // Not the pause of Close, which would also keep page 3 silent (#377).
+        const sent = messages.map((entry) => entry.value);
+        expect(sent).toContain('STOP_KOKORO_CHAPTER');
+        expect(sent).not.toContain('PAUSE_KOKORO_PLAYER');
 
         const blankPublish = latestPlayerContent();
         expect(blankPublish.pendingContent).toEqual([]);
@@ -257,6 +260,7 @@ describe('PDF blank page selection while playing', () => {
         }
         const page3 = latestPlayerContent();
         expect(page3.pendingContent.map((b) => b.content)).toEqual(['Page 3 text.']);
+        expect(page3.pendingAutoplay).toBe(true);
         expect(document.getElementById('chapterError').hidden).toBe(true);
     });
 

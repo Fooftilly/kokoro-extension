@@ -216,11 +216,14 @@ function parseArticle(doc, win = window) {
                         // 1. Try srcset for potentially higher resolution
                         const srcset = node.getAttribute('srcset');
                         if (srcset) {
-                            const parts = srcset.split(',').map(p => p.trim().split(/\s+/));
-                            if (parts.length > 0) {
-                                // Take the last one which is usually the highest resolution
-                                src = parts[parts.length - 1][0];
+                            // Each candidate is an address (everything up to the next white space, so it may
+                            // contain commas) followed by optional descriptors up to the next comma.
+                            // Take the last one which is usually the highest resolution.
+                            let lastUrl = null;
+                            for (const m of srcset.matchAll(/\s*(\S*[^,\s])(?:\s+([^,]+))?\s*(?:,|$)/g)) {
+                                lastUrl = m[1];
                             }
+                            if (lastUrl) src = lastUrl;
                         }
 
                         // 2. Try Substack-specific data-attrs

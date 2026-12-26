@@ -171,6 +171,23 @@ describe('content.js parseArticle', () => {
         expect(img.src).toBe('http://example.com/image.jpg');
     });
 
+    test('should keep commas inside srcset image addresses', async () => {
+        document.body.innerHTML = `
+            <article>
+                <p>This is a substantial paragraph of text so that Readability keeps the image that follows it as part of the article.</p>
+                <img src="https://res.cloudinary.com/demo/image/upload/w_400,c_fill/dog.jpg"
+                     srcset="https://res.cloudinary.com/demo/image/upload/w_400,c_fill/dog.jpg 400w,
+                             https://res.cloudinary.com/demo/image/upload/w_800,c_fill/dog.jpg 800w">
+                <p>Another paragraph to provide context and length to the article content.</p>
+            </article>
+        `;
+
+        const result = await parseArticle(document);
+        const img = result.content.find(b => b.type === 'image');
+        expect(img).toBeDefined();
+        expect(img.src).toBe('https://res.cloudinary.com/demo/image/upload/w_800,c_fill/dog.jpg');
+    });
+
     test('should handle nested lists', async () => {
         document.body.innerHTML = `
             <article>

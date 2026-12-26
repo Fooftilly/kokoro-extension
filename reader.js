@@ -1511,6 +1511,15 @@ function resolvePdfPagePlaybackStart(blocks, forcedStartIndex,
     return { startIndex, startSentence, suppressAutoplay };
 }
 
+/** Stop the chapter that plays, but let the next one start by itself (#377). */
+function stopPlayerChapter() {
+    try {
+        playerFrame.contentWindow.postMessage('STOP_KOKORO_CHAPTER', window.location.origin);
+    } catch {
+        /* ignore */
+    }
+}
+
 async function startPdfPageLoad(href, title, forcedStartIndex = null, options = {}) {
     const source = pdfDocument;
     const requestId = ++chapterRequestId;
@@ -1550,12 +1559,7 @@ async function startPdfPageLoad(href, title, forcedStartIndex = null, options = 
         // cannot keep speaking under the new highlight.
         currentChapterBlocks = [];
         currentChapterCanonicalBlocks = [];
-        try {
-            playerFrame.contentWindow.postMessage(
-                'PAUSE_KOKORO_PLAYER', window.location.origin);
-        } catch {
-            /* ignore */
-        }
+        stopPlayerChapter();
         try {
             await sendToPlayer([], title || source.title,
                 'No extractable text', 0, requestId, null, false, href,
@@ -1892,6 +1896,24 @@ function trackBookTask(source, task) {
     return task;
 }
 
+let chapterFailuresInARow = 0;
+
+/**
+ * Show a chapter that cannot be loaded as an empty one, so that the player is not
+ * left with the chapter before it (#376). Reading on passes an empty chapter.
+ */
+async function chapterFailed(error, { title, href, requestId, source, continuePlaying }) {
+    console.error('EPUB chapter could not be loaded:', error);
+    chapterErrorMsg.textContent = `Failed to load chapter "${title || href}": ` + String(error.message || error);
+    chapterErrorMsg.hidden = false;
+    chapterFailuresInARow++;
+    if (!continuePlaying) stopPlayerChapter();
+    currentChapterBlocks = [];
+    currentChapterCanonicalBlocks = [];
+    await sendToPlayer([], title || 'Chapter', '', 0, requestId, source, continuePlaying, href,
+        { suppressAutoplay: !continuePlaying || chapterFailuresInARow >= MAX_FAILURES_IN_A_ROW });
+}
+
 // A prior book may still have section.load() in progress when its successor
 // is selected. Track chapter work so Book.destroy() waits for those readers.
 function startChapterLoad(href, title, continuePlaying = false, forcedStartIndex = null,
@@ -1899,17 +1921,21 @@ function startChapterLoad(href, title, continuePlaying = false, forcedStartIndex
     const source = book;
     // The file picker is hidden after successful EPUB loading; chapter errors
     // must be shown in the reader, not in the hidden file picker.
-    chapterErrorMsg.hidden = true;
-    chapterErrorMsg.textContent = '';
+    if (!continuePlaying) chapterFailuresInARow = 0;
+    // The message about a chapter that was passed stays beside the one after it.
+    if (!chapterFailuresInARow) {
+        chapterErrorMsg.hidden = true;
+        chapterErrorMsg.textContent = '';
+    }
     const task = loadEpubChapter(href, title, continuePlaying, forcedStartIndex, options);
     const requestId = chapterRequestId;
+    const isCurrent = () => book === source && requestId === chapterRequestId;
     trackBookTask(source, task);
-    void task.catch(error => {
-        if (book !== source || requestId !== chapterRequestId) return;
-        console.error('EPUB chapter could not be loaded:', error);
-        chapterErrorMsg.textContent = 'Failed to load chapter: ' + String(error.message || error);
-        chapterErrorMsg.hidden = false;
-    });
+    void task.then(() => {
+        if (isCurrent()) chapterFailuresInARow = 0;
+    }, error => {
+        if (isCurrent()) return chapterFailed(error, { title, href, requestId, source, continuePlaying });
+    }).catch(error => console.warn('Cannot show the failed chapter as empty', error));
 }
 
 // EPUB.js 0.3.93 Archive.destroy() revokes the cache *keys* (EPUB paths),
@@ -2203,6 +2229,42 @@ async function extractBlocks(section, bodyElement, sourceBook = book, {
     resolveImages = true,
 } = {}) {
     if (!bodyElement) return [];
+
+    // Reading systems do not show elements with the hidden attribute, such as
+    // the landmarks and page-list of an EPUB 3 navigation document in the spine.
+    // Leave them out before the text and its HTML are taken, so they are neither
+    // shown in the player nor read. "until-found" content can still be revealed.
+    // Empty marks keep their IDs and names, so links to them still reach the next block.
+    const isHidden = (element) => element.hasAttribute('hidden') &&
+        element.getAttribute('hidden').trim().toLowerCase() !== 'until-found';
+    const hiddenMarks = (elements) => {
+        const ownerDocument = bodyElement.ownerDocument || bodyElement;
+        const ids = new Set();
+        for (const node of elements) {
+            if (node.id) ids.add(node.id);
+            if (node.getAttribute('name')) ids.add(node.getAttribute('name'));
+        }
+        // One fragment, not one argument for each mark: a long hidden page-list
+        // can have more IDs than a call takes.
+        const marks = ownerDocument.createDocumentFragment();
+        for (const id of ids) {
+            const mark = ownerDocument.createElementNS(bodyElement.namespaceURI, 'span');
+            mark.id = id;
+            marks.append(mark);
+        }
+        return marks;
+    };
+    // The body itself, or its html element, can be hidden too.
+    for (let node = bodyElement; node?.nodeType === Node.ELEMENT_NODE; node = node.parentElement) {
+        if (isHidden(node)) {
+            bodyElement.replaceChildren(hiddenMarks(bodyElement.querySelectorAll('[id], [name]')));
+            break;
+        }
+    }
+    for (const element of bodyElement.querySelectorAll('[hidden]')) {
+        if (!bodyElement.contains(element) || !isHidden(element)) continue;
+        element.replaceWith(hiddenMarks([element, ...element.querySelectorAll('[id], [name]')]));
+    }
 
     // Sanitizing the block HTML later keeps role, but not epub:type.
     for (const link of bodyElement.querySelectorAll('a')) {

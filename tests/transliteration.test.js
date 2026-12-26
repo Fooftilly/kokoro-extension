@@ -69,6 +69,15 @@ describe('transliteration-lite', () => {
     });
 
 
+    test.each([
+        ['Ukrainian', 'Київ — столиця України, її населення росте.', 'Kiyiv — stolicya Ukrayini, yiyi naselennya roste.'],
+        ['Ukrainian capitals', 'Ґанок Є Її І ґава', 'Ganok Ye Yiyi I gava'],
+        ['Belarusian', 'Ўсё быў воўк і снег', 'Wsyo byw vowk i sneg'],
+        ['Macedonian', 'Ѓубре, ќе, ѕвезда, Ќиро, Ѕвезда, ѓон', 'Đubre, će, dzvezda, Ćiro, Dzvezda, đon'],
+    ])('Leaves no Cyrillic letters in %s (#384)', (_language, input, expected) => {
+        expect(window.transliterate(input)).toBe(expected);
+    });
+
     test('Handles empty and null input', () => {
         expect(window.transliterate('')).toBe('');
         expect(window.transliterate(null)).toBe(null);
