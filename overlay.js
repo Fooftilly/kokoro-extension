@@ -623,8 +623,29 @@ function exportSourceKind() {
     return 'article';
 }
 
+const EXPORT_SCOPE_LABELS = Object.freeze({
+    [EXPORT_SCOPE.SENTENCE]: 'Current sentence',
+    [EXPORT_SCOPE.CHAPTER]: 'Current chapter',
+    [EXPORT_SCOPE.ARTICLE]: 'Full article',
+    [EXPORT_SCOPE.DOCUMENT]: 'Entire document',
+});
+
 /** Ending of an export choice that joins the audio of the server into one WAV file. */
 const ONE_FILE = ':one-file';
+
+/** One choice for the scope, or one for each format that the server has for it. */
+function exportOptions(scope, hasFormats) {
+    const option = (ending, format) => {
+        const element = document.createElement('option');
+        element.value = scope.id + ending;
+        element.disabled = scope.available !== true;
+        element.textContent = (EXPORT_SCOPE_LABELS[scope.id] || scope.id) + format;
+        return element;
+    };
+    return hasFormats && scope.id !== EXPORT_SCOPE.SENTENCE
+        ? [option('', ' (MP3 files)'), option(ONE_FILE, ' (one WAV)')]
+        : [option('', '')];
+}
 
 function refreshExportScopeOptions() {
     if (!exportScopeSelect) return;
@@ -636,37 +657,11 @@ function refreshExportScopeOptions() {
     // The server gives MP3, which cannot be joined, or raw samples, which can (#412).
     const hasFormats = !!sessionAudioSettings &&
         resolveExportBackend(sessionAudioSettings) === 'fastapi';
-    exportScopeSelect.textContent = '';
-    for (const scope of scopes) {
+    exportScopeSelect.replaceChildren(...scopes
         // Hide unavailable Entire-document for PDF rather than leaving a
         // disabled dead option in the Save Audio menu.
-        if (scope.id === EXPORT_SCOPE.DOCUMENT && scope.available !== true) {
-            continue;
-        }
-        const option = document.createElement('option');
-        option.value = scope.id;
-        option.disabled = scope.available !== true;
-        if (scope.id === EXPORT_SCOPE.SENTENCE) {
-            option.textContent = 'Current sentence';
-        } else if (scope.id === EXPORT_SCOPE.CHAPTER) {
-            option.textContent = 'Current chapter';
-        } else if (scope.id === EXPORT_SCOPE.ARTICLE) {
-            option.textContent = 'Full article';
-        } else if (scope.id === EXPORT_SCOPE.DOCUMENT) {
-            option.textContent = 'Entire document';
-            option.title = scope.reason || '';
-        } else {
-            option.textContent = scope.id;
-        }
-        exportScopeSelect.appendChild(option);
-        if (hasFormats && scope.id !== EXPORT_SCOPE.SENTENCE) {
-            const oneFile = option.cloneNode(true);
-            oneFile.value += ONE_FILE;
-            oneFile.textContent += ' (one WAV)';
-            option.textContent += ' (MP3 files)';
-            option.after(oneFile);
-        }
-    }
+        .filter(scope => scope.id !== EXPORT_SCOPE.DOCUMENT || scope.available === true)
+        .flatMap(scope => exportOptions(scope, hasFormats)));
     const available = [...exportScopeSelect.options].filter(option => !option.disabled)
         .map(option => option.value);
     exportScopeSelect.value = available.includes(previous)
