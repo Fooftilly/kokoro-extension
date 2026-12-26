@@ -399,6 +399,10 @@ function htmlBlocks(text) {
             const name = node.tagName.toLowerCase();
             if (name === 'hr') {
                 flush();
+            } else if (!/^(?:pre|h[1-6])$/.test(name) && !ignored.has(name) && node.querySelector('pre')) {
+                // Code is a block of its own, so that it can be skipped (#405).
+                flush();
+                visitChildren(node);
             } else if (meaningful.has(name)) {
                 flush();
                 add(block(/^h[1-6]$/.test(name) ? name : 'text',
