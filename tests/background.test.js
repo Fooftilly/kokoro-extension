@@ -1468,6 +1468,78 @@ describe('background.js logic', () => {
         });
     });
 
+    describe('server audio with word times (#415)', () => {
+        const { ReadableStream, TextDecoderStream } = require('node:stream/web');
+        const request = {
+            action: 'FETCH_TTS_AUDIO', requestId: 'w1', wantsWords: true,
+            endpoint: 'http://localhost:8880/dev/captioned_speech', payload: { input: 'Hi' },
+        };
+        const line = (audio, ...words) => JSON.stringify({ audio: btoa(audio), audio_format: 'mp3',
+            timestamps: words.map(([word, start]) => ({ word, start_time: start, end_time: start + 1 })) }) + '\n';
+        const settle = () => new Promise((resolve) => { setTimeout(resolve, 5); });
+        const send = () => browser.runtime.onMessage.addListener.mock.calls[0][0](request, {});
+
+        /** The answer in chunks that end anywhere, as on the network. */
+        function respond(text, size = 7) {
+            const bytes = new TextEncoder().encode(text);
+            fetch.mockResolvedValue({ ok: true, status: 200, headers: { get: () => 'application/json' },
+                body: new ReadableStream({ start(controller) {
+                    for (let i = 0; i < bytes.length; i += size) {
+                        controller.enqueue(Uint8Array.from(bytes.subarray(i, i + size)));
+                    }
+                    controller.close();
+                } }) });
+        }
+
+        beforeEach(() => {
+            global.TextDecoderStream = TextDecoderStream;
+            jest.spyOn(console, 'error').mockImplementation(() => {});
+        });
+        afterEach(() => {
+            delete global.TextDecoderStream;
+            console.error.mockRestore();
+        });
+
+        test('passes each piece on with its words', async () => {
+            respond(line('ab', ['niño', 0], ['two', 0.5]) + '\n' + line('c', ['three', 1]) + line('').trim());
+            let received;
+            const postMessage = jest.fn(() => setTimeout(() => received({ received: true })));
+            browser.runtime.onConnect.addListener.mock.calls[0][0]({
+                name: 'kokoro-clip:w1', sender: { url: 'moz-extension://uuid/overlay.html' }, postMessage,
+                onMessage: { addListener: (listener) => { received = listener; } },
+                onDisconnect: { addListener: jest.fn() },
+            });
+            expect(await send()).toMatchObject({ success: true, sentBytes: 3 });
+            expect(postMessage.mock.calls).toEqual([
+                [{ chunk: btoa('ab'), words: [{ word: 'niño', start: 0 }, { word: 'two', start: 0.5 }] }],
+                [{ chunk: btoa('c'), words: [{ word: 'three', start: 1 }] }],
+            ]);
+        });
+
+        test('gives the whole clip to a player that cannot play pieces', async () => {
+            respond(line('ab', ['one', 0]) + line('c', ['two', 1]));
+            expect(await send()).toEqual({
+                success: true, dataUrl: expect.stringMatching(/^data:audio\/mpeg/),
+                words: [{ word: 'one', start: 0 }, { word: 'two', start: 1 }],
+            });
+        });
+
+        test('leaves out word times that make no sense', async () => {
+            respond(JSON.stringify({ audio: btoa('a'), timestamps: [null, { word: 5, start_time: 1 }, { word: 'x' },
+                { word: 'ok', start_time: 2 }] }));
+            expect((await send()).words).toEqual([{ word: 'ok', start: 2 }]);
+            respond(JSON.stringify({ audio: btoa('a'), timestamps: null }));
+            expect((await send()).words).toEqual([]);
+        });
+
+        test.each([['no JSON', '<html>'], ['no audio', '{"detail":"x"}'], ['nothing', '']])('%s is an error', async (_, text) => {
+            respond(text);
+            const answer = await send();
+            await settle();
+            expect(answer).toMatchObject({ success: false, error: expect.any(String) });
+        });
+    });
+
     test('CANCEL_FETCH_TTS_AUDIO aborts an in-flight FETCH_TTS_AUDIO', async () => {
         const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
         let fetchSignal;

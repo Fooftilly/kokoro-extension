@@ -28,7 +28,7 @@ function installBackground() {
         return new Promise((resolve) => {
             requests.push({
                 message, port: ownPort, answer: resolve,
-                send: (text) => ownPort.receive({ chunk: btoa(text) }),
+                send: (text, words) => ownPort.receive({ chunk: btoa(text), words }),
             });
         });
     });
@@ -138,4 +138,113 @@ test('clear() stops the request and releases the clip', async () => {
         { action: 'CANCEL_FETCH_TTS_AUDIO', requestId });
     requests[0].answer({ success: false, aborted: true, error: 'Aborted' });
     await expect(clip.complete).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+describe('word times (#415)', () => {
+    const settings = { pendingVoice: 'af_heart', pendingApiUrl: 'http://localhost:8880/v1/', pendingTtsBackend: 'fastapi' };
+    const asked = () => requests.map(({ message }) => message.endpoint);
+    const NORMAL = 'http://localhost:8880/v1/audio/speech';
+    const CAPTIONED = 'http://localhost:8880/dev/captioned_speech';
+
+    beforeEach(() => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        manager.setDefaultSettings(settings);
+        manager.wantsWords = true;
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    test('come with the pieces of the clip', async () => {
+        const playback = manager.getPlayback(0);
+        await flush();
+        expect(asked()).toEqual([CAPTIONED]);
+        expect(requests[0].message).toMatchObject({
+            wantsWords: true, payload: { input: 'One.', stream: true, return_timestamps: true },
+        });
+        requests[0].send('abc', [{ word: 'One', start: 0 }]);
+        const clip = await playback;
+        expect(manager.spokenWords(0)).toEqual({ words: [{ word: 'One', start: 0 }], isComplete: false });
+        requests[0].send('de', [{ word: '.', start: 1 }]);
+        requests[0].answer({ success: true, sentBytes: 5 });
+        await clip.complete;
+        expect(manager.spokenWords(0)).toEqual({
+            words: [{ word: 'One', start: 0 }, { word: '.', start: 1 }], isComplete: true,
+        });
+        expect(manager.spokenWords(1)).toEqual({ words: [], isComplete: false });
+    });
+
+    test('a server without them is asked once, and speaks as usual', async () => {
+        const playback = manager.getPlayback(0);
+        await flush();
+        requests[0].answer({ success: false, error: 'API Error: 404' });
+        await flush();
+        expect(asked()).toEqual([CAPTIONED, NORMAL]);
+        expect(requests[1].message.wantsWords).toBeUndefined();
+        expect(requests[1].message.payload.return_timestamps).toBeUndefined();
+        requests[1].send('abc');
+        const clip = await playback; // still plays while it arrives
+        requests[1].answer({ success: true, sentBytes: 3 });
+        await clip.complete;
+        expect(manager.spokenWords(0).words).toEqual([]);
+        void manager.getAudio(1);
+        await flush();
+        expect(asked()).toEqual([CAPTIONED, NORMAL, NORMAL]);
+    });
+
+    test('a server that is down is not taken for one without them', async () => {
+        const audio = manager.getAudio(0);
+        audio.catch(() => {});
+        await flush();
+        requests[0].answer({ success: false, error: 'Failed to fetch' });
+        await flush();
+        requests[1].answer({ success: false, error: 'Failed to fetch' });
+        await expect(audio).rejects.toThrow(/Connection failed/);
+        void manager.getAudio(0);
+        await flush();
+        expect(asked().at(-1)).toBe(CAPTIONED);
+    });
+
+    test('a clip that breaks off is an error, and a cancelled one is not asked for again', async () => {
+        const audio = manager.getAudio(0);
+        audio.catch(() => {});
+        await flush();
+        requests[0].send('abc', []);
+        requests[0].answer({ success: false, error: 'connection lost' });
+        await expect(audio).rejects.toThrow('connection lost');
+        const next = manager.getAudio(1);
+        next.catch(() => {});
+        await flush();
+        requests[1].answer({ success: false, aborted: true });
+        await expect(next).rejects.toMatchObject({ name: 'AbortError' });
+        expect(asked()).toEqual([CAPTIONED, CAPTIONED]);
+    });
+
+    test('an answer without any word times counts as a server without them', async () => {
+        const audio = manager.getAudio(0);
+        await flush();
+        requests[0].answer({ success: true, dataUrl: 'data:audio/mpeg;base64,AAA=', words: [] });
+        await audio;
+        void manager.getAudio(1);
+        await flush();
+        expect(asked()).toEqual([CAPTIONED, NORMAL]);
+    });
+
+    test.each([
+        ['the setting is off', {}, false],
+        ['the voice is Japanese', { pendingVoice: 'jf_alpha' }, true],
+        ['the voice is Chinese', { pendingVoice: 'zf_xiaobei(1)+af_heart(1)' }, true],
+        ['the address is unusual', { pendingApiUrl: 'http://localhost:8880/tts/' }, true],
+    ])('are not asked for if %s', async (_, changes, wantsWords) => {
+        manager.wantsWords = wantsWords;
+        manager.setDefaultSettings({ ...settings, ...changes });
+        void manager.getAudio(0);
+        await flush();
+        expect(asked()).toEqual([expect.stringMatching(/\/audio\/speech$/)]);
+        expect(requests[0].message).not.toHaveProperty('wantsWords');
+    });
+
+    test('are not asked for to save audio', async () => {
+        void manager.exportAudioForText('Save this.');
+        await flush();
+        expect(asked()).toEqual([NORMAL]);
+    });
 });

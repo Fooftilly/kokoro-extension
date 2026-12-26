@@ -97,6 +97,8 @@ export default [
       'audio-export.js',
       'sentence-pauses.js',
       'louder-audio.js',
+      'spoken-words.js',
+      'word-highlight.js',
       'sleep-timer.js',
       'time-left.js',
       'player-window.js',

@@ -31,6 +31,7 @@ export function canPlayWhileArriving() {
 export class ServerClip {
     constructor() {
         this.chunks = [];
+        this.words = []; // { word, start }, if they were asked for (#415)
         this.bytes = 0;
         this.isComplete = false;
         this.error = null;
@@ -40,7 +41,8 @@ export class ServerClip {
         this.completed = new Promise((resolve) => { this.end = resolve; }); // or failed
     }
 
-    add(chunk) {
+    add(chunk, words = []) {
+        this.words.push(...words);
         this.times.received ??= performance.now();
         this.chunks.push(chunk);
         this.bytes += chunk.byteLength;
@@ -83,8 +85,8 @@ export class ServerClip {
 export function receiveClip(requestId, clip) {
     clip.times.requested = performance.now();
     const port = browser.runtime.connect({ name: CLIP_PORT_PREFIX + requestId });
-    port.onMessage.addListener(({ chunk }) => {
-        clip.add(Uint8Array.from(atob(chunk), (char) => char.charCodeAt(0)));
+    port.onMessage.addListener(({ chunk, words }) => {
+        clip.add(Uint8Array.from(atob(chunk), (char) => char.charCodeAt(0)), words);
         port.postMessage({ received: true }); // the background waits for this
     });
     return () => port.disconnect();

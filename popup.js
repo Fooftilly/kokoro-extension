@@ -108,6 +108,7 @@ function readPopupFormSettings() {
         defaultVolume: document.getElementById('defaultVolume').value,
         autoScroll: document.getElementById('autoScroll').checked,
         highlightOnPage: document.getElementById('highlightOnPage').checked,
+        highlightWords: document.getElementById('highlightWords').checked,
         autoplayReader: document.getElementById('autoplayReader').checked,
         continuousReader: document.getElementById('continuousReader').checked,
         structurePauses: document.getElementById('structurePauses').value,
@@ -1099,12 +1100,12 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         return { ok: false, error: true };
     }
     const {
-        defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        defaultSpeed, defaultVolume, autoScroll, highlightOnPage, highlightWords,
         autoplayReader, continuousReader, structurePauses, showFloatingButton,
         normalizationOptions, skipRules, theme,
     } = form;
     const settings = {
-        mode: form.mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        mode: form.mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage, highlightWords,
         autoplayReader, continuousReader, structurePauses, showFloatingButton,
         normalizationOptions, skipRules, theme,
     };
@@ -1138,7 +1139,7 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         const site = editedSite;
         await persistPopupSettings(settings, ttsBackend, selectionVersion);
         await mirrorSettingsLocally({
-            defaultSpeed, defaultVolume, autoScroll, highlightOnPage, autoplayReader,
+            defaultSpeed, defaultVolume, autoScroll, highlightOnPage, highlightWords, autoplayReader,
             continuousReader, structurePauses, showFloatingButton, normalizationOptions, skipRules, theme,
         }, site);
 
@@ -1177,6 +1178,7 @@ const POPUP_SYNC_DEFAULTS = {
     defaultVolume: '1.0',
     autoScroll: false,
     highlightOnPage: false,
+    highlightWords: false,
     autoplayReader: false,
     continuousReader: false,
     structurePauses: 'off',
@@ -1286,6 +1288,7 @@ function applyGeneralFormFields(items) {
     showDefaultVolume();
     document.getElementById('autoScroll').checked = items.autoScroll;
     document.getElementById('highlightOnPage').checked = items.highlightOnPage === true;
+    document.getElementById('highlightWords').checked = items.highlightWords === true;
     document.getElementById('autoplayReader').checked = items.autoplayReader;
     document.getElementById('continuousReader').checked = items.continuousReader === true;
     const pauses = document.getElementById('structurePauses');

@@ -444,6 +444,17 @@ audio {
     border-radius: 2px;
 }
 
+/* The spoken word. Variables are not reliable here, so the colors stand for themselves. */
+::highlight(kokoro-word) {
+    background-color: #1565c0;
+    color: #fff;
+}
+
+.dark-theme ::highlight(kokoro-word) {
+    background-color: #bbdefb;
+    color: #0d47a1;
+}
+
 .sentence {
     cursor: pointer;
 }

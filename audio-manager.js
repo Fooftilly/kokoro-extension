@@ -46,6 +46,19 @@ export function allocateRemoteRequestId() {
     return 'tts-' + remoteRequestSeq + '-' + hex;
 }
 
+/** What the server gets for a sentence. */
+function speechPayload(text, data, responseFormat = 'mp3', wantsWords = false) {
+    return {
+        model: 'kokoro',
+        input: text,
+        voice: data.pendingVoice,
+        response_format: responseFormat,
+        speed: 1.0,
+        normalization_options: data.pendingNormalizationOptions,
+        ...(wantsWords && { stream: true, return_timestamps: true }),
+    };
+}
+
 export class AudioManager {
     constructor({ localProviderIdleMs = 5 * 60 * 1000 } = {}) {
         if (!Number.isInteger(localProviderIdleMs) || localProviderIdleMs < 1 ||
@@ -76,6 +89,23 @@ export class AudioManager {
         // Export and playback share it so cross-tab pending* writes cannot
         // redirect synthesis until the next initialize()/clear().
         this.defaultSettings = null;
+        /** Ask the server also when each word is spoken (#415). */
+        this.wantsWords = false;
+        this.serversWithoutWords = new Set();
+    }
+
+    /** The words of a sentence and their times, as far as they are here. */
+    spokenWords(index) {
+        const entry = this.audioCache.get(index);
+        return { words: entry?.words || entry?.clip?.words || [], isComplete: Boolean(entry?.url) };
+    }
+
+    /** Where to ask for speech with word times, or null. */
+    captionedEndpoint(data, entry) {
+        // No times for Japanese and Chinese, and only servers with the usual address are known.
+        if (!this.wantsWords || !entry?.isPlayed || this.serversWithoutWords.has(data.pendingApiUrl) ||
+            /^\s*[jz]/i.test(data.pendingVoice || '') || !/\/v1\/$/.test(data.pendingApiUrl)) return null;
+        return new URL('../dev/captioned_speech', data.pendingApiUrl).href;
     }
 
     setDefaultSettings(settings) {
@@ -330,6 +360,8 @@ export class AudioManager {
             pending: true, speculative, executing: false,
             settingsKey: wantKey,
             remoteRequestId: null,
+            isPlayed: true,
+            words: null,
             clip: canPlayWhileArriving() ? new ServerClip() : null,
         };
         // Export AbortSignal is honored by the overlay awaitAbortable race and
@@ -534,9 +566,36 @@ export class AudioManager {
         return url;
     }
 
+    /** Speech of the server, with the times of its words if they are wanted and it has them. */
     async remoteAudio(text, data, onRequestStart = () => {}, { entry = null } = {}) {
         if (!data.pendingApiUrl) throw new Error('Missing API URL');
         const endpoint = new URL('audio/speech', data.pendingApiUrl).href;
+        const captioned = this.captionedEndpoint(data, entry);
+        try {
+            if (!captioned) return await this.requestAudio(endpoint, text, data, onRequestStart, { entry });
+            const spoken = await this.captionedAudio(captioned, text, data, onRequestStart, entry);
+            const url = spoken || await this.requestAudio(endpoint, text, data, () => {}, { entry });
+            // The server works, but not with word times. Don't ask it again for each sentence.
+            if (!entry.words?.length && /\p{L}/u.test(text)) this.serversWithoutWords.add(data.pendingApiUrl);
+            return url;
+        } catch (error) {
+            entry?.clip?.fail(error);
+            throw error;
+        }
+    }
+
+    /** Speech with the times of its words, or null if the usual request has to do. */
+    async captionedAudio(endpoint, text, data, onRequestStart, entry) {
+        try {
+            return await this.requestAudio(endpoint, text, data, onRequestStart, { entry, wantsWords: true });
+        } catch (error) {
+            // Not after a part of it was played.
+            if (error.name === 'AbortError' || entry.clip?.bytes) throw error;
+            return null;
+        }
+    }
+
+    async requestAudio(endpoint, text, data, onRequestStart, { entry = null, wantsWords = false } = {}) {
         // Tag the cache entry so export cancel can CANCEL_FETCH_TTS_AUDIO
         // without cloning AbortSignal across the MV3 messaging boundary.
         const requestId = allocateRemoteRequestId();
@@ -558,25 +617,16 @@ export class AudioManager {
                 backend: 'fastapi',
                 requestId,
                 endpoint,
-                payload: {
-                    model: 'kokoro',
-                    input: text,
-                    voice: data.pendingVoice,
-                    response_format: entry?.responseFormat || 'mp3',
-                    speed: 1.0,
-                    normalization_options: data.pendingNormalizationOptions,
-                },
+                ...(wantsWords && { wantsWords }),
+                payload: speechPayload(text, data, entry?.responseFormat, wantsWords),
             });
             if (result?.aborted || entry?.evicted) {
                 throw new DOMException('Audio request cancelled', 'AbortError');
             }
-            if (!result || !result.success) {
-                throw new Error(result?.error || 'Background fetch failed');
-            }
-            return result.dataUrl || this.completeClip(clip, result.sentBytes);
-        } catch (error) {
-            clip?.fail(error);
-            throw error;
+            if (!result?.success) throw new Error(result?.error || 'Background fetch failed');
+            const url = result.dataUrl || this.completeClip(clip, result.sentBytes);
+            if (wantsWords) entry.words = result.words || clip.words;
+            return url;
         } finally {
             closePort?.();
             if (entry && entry.remoteRequestId === requestId) {

@@ -760,8 +760,63 @@ function toBase64(bytes) {
     return btoa(binary);
 }
 
-/** Pass a response on, reading each piece only after the player has the last one. */
-async function sendClip(response, port, started, signal) {
+/** Reads a body of audio as pieces in base64. */
+function audioPieces(body) {
+    const reader = body.getReader();
+    return {
+        async read() {
+            const { done, value } = await reader.read();
+            return { done, value: value && { chunk: toBase64(value), byteLength: value.byteLength } };
+        },
+        cancel: () => reader.cancel(),
+    };
+}
+
+/** One line has about 30 seconds of audio at most, which is far less than this. */
+const MAX_CAPTION_LINE = 16 * 1024 * 1024;
+
+/**
+ * Reads the answer of /dev/captioned_speech (#415): one JSON object on each line, with a
+ * piece of audio and the words in it.
+ */
+function captionedPieces(body) {
+    const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+    let text = '';
+    let isLast = false;
+    const nextLine = async () => {
+        while (true) {
+            const end = text.indexOf('\n');
+            if (end >= 0 || isLast) {
+                const line = end >= 0 ? text.slice(0, end) : text;
+                text = end >= 0 ? text.slice(end + 1) : '';
+                if (line.trim()) return line;
+                if (end < 0) return null;
+                continue;
+            }
+            if (text.length > MAX_CAPTION_LINE) throw new Error('Too much audio in one piece');
+            const { done, value } = await reader.read();
+            if (done) isLast = true;
+            else text += value;
+        }
+    };
+    return {
+        async read() {
+            const line = await nextLine();
+            if (line === null) return { done: true };
+            const { audio, timestamps } = JSON.parse(line);
+            if (typeof audio !== 'string') throw new Error('No audio in the answer');
+            const words = (Array.isArray(timestamps) ? timestamps : [])
+                .filter((entry) => typeof entry?.word === 'string' && Number.isFinite(entry.start_time))
+                .map((entry) => ({ word: entry.word, start: entry.start_time }));
+            const padding = /=*$/.exec(audio.slice(-2))[0].length;
+            return { done: false, value: { chunk: audio, words, byteLength: audio.length / 4 * 3 - padding } };
+        },
+        cancel: () => reader.cancel(),
+    };
+}
+
+/** Pass the pieces on, reading each one only after the player has the last one. */
+async function sendClip(reader, port, started, signal) {
     let received;
     let stop;
     const stopped = new Promise((_, reject) => {
@@ -770,7 +825,6 @@ async function sendClip(response, port, started, signal) {
     stopped.catch(() => {});
     port.onMessage.addListener(() => received?.());
     signal.addEventListener('abort', stop, { once: true });
-    const reader = response.body.getReader();
     let sentBytes = 0;
     let firstBodyByteMs = null;
     try {
@@ -780,7 +834,7 @@ async function sendClip(response, port, started, signal) {
             if (!value?.byteLength) continue;
             firstBodyByteMs ??= performance.now() - started;
             const isReceived = new Promise((resolve) => { received = resolve; });
-            port.postMessage({ chunk: toBase64(value) });
+            port.postMessage({ chunk: value.chunk, words: value.words });
             await Promise.race([isReceived, stopped]);
             sentBytes += value.byteLength;
         }
@@ -790,6 +844,36 @@ async function sendClip(response, port, started, signal) {
     } finally {
         signal.removeEventListener('abort', stop);
     }
+}
+
+/** For a player that does not play audio while it arrives. */
+async function joinPieces(reader) {
+    const chunks = [];
+    const words = [];
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(Uint8Array.from(atob(value.chunk), (char) => char.charCodeAt(0)));
+        words.push(...value.words);
+    }
+    if (!chunks.length) throw new Error('No audio in the answer');
+    return { dataUrl: await blobToDataUrl(new Blob(chunks, { type: 'audio/mpeg' })), words };
+}
+
+/** The audio of a response: in pieces if the player has a port for them, else as a data URL. */
+async function passOnAudio({ requestId, wantsWords }, response, started, signal) {
+    const port = clipPorts.get(requestId);
+    if (wantsWords) {
+        const pieces = captionedPieces(response.body);
+        return port ? sendClip(pieces, port, started, signal) : joinPieces(pieces);
+    }
+    if (port && response.body?.getReader &&
+        /^audio\/mpeg\b/i.test(response.headers.get('Content-Type') || '')) {
+        return sendClip(audioPieces(response.body), port, started, signal);
+    }
+    // Stream the body so firstBodyByteMs is time-to-first-byte, not
+    // full-buffer completion. This is TTFB, not decoded/playable TTFA.
+    return readTtsResponseAsDataUrl(response, started, signal);
 }
 
 async function fetchTtsAudio(request) {
@@ -840,16 +924,7 @@ async function fetchTtsAudio(request) {
             const errText = await response.text();
             throw new Error(`API Error: ${response.status} ${errText}`);
         }
-        const port = clipPorts.get(requestId);
-        if (port && response.body?.getReader &&
-            /^audio\/mpeg\b/i.test(response.headers.get('Content-Type') || '')) {
-            return { success: true, ...await sendClip(response, port, started, fetchController.signal) };
-        }
-        // Stream the body so firstBodyByteMs is time-to-first-byte, not
-        // full-buffer completion. This is TTFB, not decoded/playable TTFA.
-        const { dataUrl, firstBodyByteMs } =
-            await readTtsResponseAsDataUrl(response, started, fetchController.signal);
-        return { success: true, dataUrl, firstBodyByteMs };
+        return { success: true, ...await passOnAudio(request, response, started, fetchController.signal) };
     } catch (e) {
         if (e?.name === 'AbortError' || fetchController.signal.aborted) {
             return { success: false, aborted: true, error: 'Aborted' };
