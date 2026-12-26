@@ -300,15 +300,38 @@ const TITLES = Object.freeze({
 /** These are also words or names: "Gen Z", "Rev Up". */
 const TITLES_WITH_DOT = new Set(['Col', 'Gen', 'Gov', 'Maj', 'Rev', 'Sen']);
 /** Words that begin a sentence after "Main St.", and words before a name with "Saint" ("Mount St. Helens"). */
-const SENTENCE_START = /^(?:An?|And|At|But|He|Her|His|I|If|In|It|Its|On|She|That|The|Their|Then|There|They|This|We|When|You)\b/i;
-const BEFORE_SAINT = /^(?:Cape|East|Fort|Lake|Mount|Mt|New|North|Old|Point|Port|South|West)$/;
+const SENTENCE_START = new RegExp('^(?:After|All|An?|And|Any|Are|As|At|Before|Both|But|By|Did|Do|Does|Each|Every|Everybody|' +
+    'Everyone|Few|For|From|Had|Has|He|Her|Here|His|How|However|I|If|In|Is|It|Its|Later|Many|Most|My|No|Nobody|Not|Nothing|' +
+    'Now|On|Once|One|Our|She|Since|So|Some|Somebody|Someone|Soon|That|The|Their|Then|There|These|They|This|Those|To|Today|' +
+    "Two|Until|Was|We|Were|What|When|Where|While|Who|Why|With|You|Your)(?![\\w'’.])", 'i');
+const BEFORE_SAINT = /^(?:Cape|East|Fort|Gulf|Lake|Mount|Mt|New|North|Old|Point|Port|South|West|Mrs?|Ms|Prof|Dr)$/;
+/** "New York St. Patrick's Day": after these, "St." is a street only with "on" or a number. */
+const SAINT = new RegExp('^(?:Alban|Andrew|Anthony|Augustine|Bernard|Catherine|Charles|Clair|Cloud|Croix|Elizabeth|Francis|' +
+    'George|Helen|Ives|James|John|Joseph|Jude|Kitts|Lawrence|Louis|Lucia|Luke|Mark|Martin|Mary|Michael|Moritz|Nicholas|' +
+    "Patrick|Paul|Peter|Petersburg|Stephen|Thomas|Tropez|Valentine|Vincent)(?:['’]?s)?\\b", 'i');
+/** "On Friday St. Louis won": no streets. */
+const DAY_OR_MONTH = /^(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July|August|(?:Septem|Octo|Novem|Decem)ber|Christmas|Easter)$/;
+const ORDINAL = '(?:(?<!\\b[Aa]t )first|second|third|(?:four|fif|six|seven|eigh|nin|ten|eleven|twelf|' +
+    '(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)tie|hundred)th)';
+const AFTER_ORDINAL = new RegExp(`\\b${ORDINAL}\\s+$`);
+const AFTER_NUMBER = /\d[a-z]*\s+(?:[A-Z][\w']*\s+){1,3}$/;
+const AFTER_PREPOSITION = /\b(?:[Oo]n|[Aa]long|[Oo]ff|[Dd]own|[Aa]cross|[Nn]ear)\s+(?:[A-Z][\w']*\s+){1,3}$/;
 
-/** Whether "St." or "Dr." is the end of an address: "on Main St.", "12 Elm Dr.", "42nd St." */
-function isStreet(title, before, after) {
-    if (SENTENCE_START.test(after)) return true;
-    if (/\b(?:first|second|third|[a-z]+th)\s+$/.test(before)) return true;
-    const name = /(?:\d[a-z]*|\b(?:[Oo]n|[Aa]long|[Oo]ff|[Dd]own|[Aa]cross|[Nn]ear))\s+(?:[A-Z][\w']*\s+){0,2}([A-Z][\w']*)\s+$/.exec(before)?.[1];
-    return Boolean(name) && !(title === 'St' && BEFORE_SAINT.test(name));
+/**
+ * Whether "St." or "Dr." is the end of an address: "to Main St.", "12 Elm Dr.",
+ * "42nd St." That needs a name or number before it. Without a number, a name
+ * after "Dr." is that of a doctor.
+ */
+function isStreet({ title, dot, before, after }) {
+    if (title === 'St' && AFTER_ORDINAL.test(before)) return true;
+    const name = /(?:^|\s)([A-Z][\w'’]*)\s+$/.exec(before)?.[1];
+    if (!name || DAY_OR_MONTH.test(name) || (title === 'St' && BEFORE_SAINT.test(name))) return false;
+    if (SENTENCE_START.test(after) || AFTER_NUMBER.test(before)) return true;
+    if (title === 'Dr') return false;
+    if (AFTER_PREPOSITION.test(before)) return true;
+    // "Ask St. Peter": the first word of a sentence has a capital anyway.
+    const isFirstWord = /(?:^|[.!?:;"“”(]\s*)\S+\s+$/.test(before);
+    return Boolean(dot) && !isFirstWord && /[a-z]/.test(name) && !SAINT.test(after);
 }
 
 /** "Dr. Smith" as "doctor Smith", without the pause that the dot would make (#385). */
@@ -319,8 +342,11 @@ function readTitle(scan, dictionary) {
     const title = written === written.toUpperCase() ? written[0] + written.slice(1).toLowerCase() : written;
     const phones = Object.hasOwn(TITLES, title) && dictionary.get(TITLES[title]);
     if (!phones || (!dot && TITLES_WITH_DOT.has(title))) return false;
-    if ((title === 'St' || title === 'Dr') && isStreet(title, scan.input.slice(Math.max(0, scan.offset - 40), scan.offset),
-        scan.input.slice(scan.offset + text.length).trimStart())) return false;
+    if ((title === 'St' || title === 'Dr') && isStreet({
+        title, dot,
+        before: scan.input.slice(Math.max(0, scan.offset - 60), scan.offset),
+        after: scan.input.slice(scan.offset + text.length, scan.offset + text.length + 20).trimStart(),
+    })) return false;
     scan.tokens.push({ type: 'word', text: TITLES[title], phones });
     scan.offset += text.length;
     return true;

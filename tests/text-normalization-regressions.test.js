@@ -259,6 +259,7 @@ describe('text normalization regressions', () => {
         const say = (content) => processContent([{ type: 'text', content }], segmenter, options).sentences[0].text;
         expect(say('A4 paper and B52')).toBe('A4 paper and B 52');
         expect(speak('A4 paper')).toBe('A 4 paper');
+        expect(say('Gates A12-15 and B12-15')).toBe('Gates A 12 to 15 and B 12 to 15');
     });
 
     table('fractions, ratings and addresses are not dates (#349)', [

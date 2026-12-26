@@ -357,7 +357,7 @@ describe('ONNX English G2P punctuation and letters', () => {
             'professor P R AH0 F EH1 S ER0', 'lieutenant L UW0 T EH1 N AH0 N T', 'colonel K ER1 N AH0 L',
             'general JH EH1 N ER0 AH0 L', 'king K IH1 NG', 'john JH AA1 N', 'main M EY1 N', 'mount M AW1 N T', 'elm EH1 L M',
             'ask AE1 S K', 'on AA1 N', 'he HH IY1', 'met M EH1 T', 'the DH AH0', 'end EH1 N D', 'second S EH1 K AH0 N D',
-            'and AE1 N D',
+            'and AE1 N D', 'with W IH1 DH', 'monday M AH1 N D IY0', 'to T UW1', 'nobody N OW1 B AA2 D IY0', 'an AE1 N', 'a AH0',
         ].join('\n'));
         const [DOCTOR, SAINT, KING, JOHN] = ['dˈɑktɚ', 'sˈeɪnt', 'kˈɪŋ', 'ʤˈɑn'];
 
@@ -369,7 +369,15 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['He met Mount St. John.', `hˈi mˈɛt mˈaʊnt ${SAINT} ${JOHN}.`],
             ['He met John Dr King and Mr St John.', `hˈi mˈɛt ${JOHN} ${DOCTOR} ${KING} ˈænd mˈɪstɚ ${SAINT} ${JOHN}.`],
             ['DR. KING MET ST. JOHN.', `${DOCTOR} ${KING} mˈɛt ${SAINT} ${JOHN}.`],
+            ['He met John with Dr. King and with St. John.',
+                `hˈi mˈɛt ${JOHN} wˈɪð ${DOCTOR} ${KING} ˈænd wˈɪð ${SAINT} ${JOHN}.`],
+            ['On Monday Dr. King met St. John.', `ˈɑn mˈʌndi ${DOCTOR} ${KING} mˈɛt ${SAINT} ${JOHN}.`],
+            ['On Monday St. John met King.', `ˈɑn mˈʌndi ${SAINT} ${JOHN} mˈɛt ${KING}.`],
+            ['On Elm Main Dr. King met John.', `ˈɑn ˈɛlm mˈeɪn ${DOCTOR} ${KING} mˈɛt ${JOHN}.`],
+            ['Dr. A. King met Dr. An John and Dr. He.', `${DOCTOR} ˈeɪ. ${KING} mˈɛt ${DOCTOR} ˈæn ${JOHN} ˈænd ${DOCTOR} hˈi.`],
             // Streets, and words that are no title.
+            ['He met John with Main St. King met John.', `hˈi mˈɛt ${JOHN} wˈɪð mˈeɪn stɹˈit. ${KING} mˈɛt ${JOHN}.`],
+            ['He met Elm Dr. Nobody met John.', `hˈi mˈɛt ˈɛlm dɹˈaɪv. nˈoʊbˌɑdi mˈɛt ${JOHN}.`],
             ['He met John on Main St.', `hˈi mˈɛt ${JOHN} ˈɑn mˈeɪn stɹˈit.`],
             ['On Main St. King met John.', `ˈɑn mˈeɪn stɹˈit. ${KING} mˈɛt ${JOHN}.`],
             ['Main St. He met John.', `mˈeɪn stɹˈit. hˈi mˈɛt ${JOHN}.`],

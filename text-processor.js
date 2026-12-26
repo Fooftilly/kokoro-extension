@@ -598,8 +598,9 @@ export function processContent(blocks, segmenter, {
 
                 // Model names / Variables: handle o1, r1 etc
                 // The ONNX voice reads "A4" itself: "A 4" could also be the article (#386).
-                spokenText = spokenText.replace(/\b([a-z])(\d+)\b/gi, (match, letter, digits) =>
-                    (keepWordHyphens && letter === 'A' ? match : `${letter} ${digits}`));
+                // Not in "A12-15", where the range rule below needs the number.
+                spokenText = spokenText.replace(/\b([a-z])(\d+)\b(-\d)?/gi, (match, letter, digits, range = '') =>
+                    (keepWordHyphens && letter === 'A' && !range ? match : `${letter} ${digits}${range}`));
 
                 // --- Date Normalization Prep ---
                 const monthMap = {
