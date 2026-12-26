@@ -315,6 +315,26 @@ describe('spoken article text is found again on the page', () => {
             expect(findAll(select(first, `Bravo ${inSelection}is second.`, 'Charlie is third.'))).toEqual(allFound);
         });
 
+        test('a copy without a box of its own can be seen', () => {
+            // jsdom does not have this function of the browsers.
+            Element.prototype.checkVisibility = function () {
+                for (let el = this; el; el = el.parentElement) {
+                    if (getComputedStyle(el).display === 'none') return false;
+                }
+                return getComputedStyle(this).display !== 'contents';
+            };
+            const copy = paragraph('').replace('id="target"', 'id="copy" style="display:contents"');
+            const spoken = select(first);
+            try {
+                mount(`${copy}${paragraph('')}`);
+                expect(findAll(spoken)).toEqual([[undefined, undefined]]);
+                mount(`${sheet}<div class="away">${copy}</div>${paragraph('')}`);
+                expect(findAll(spoken)).toEqual([['target', 'target']]);
+            } finally {
+                delete Element.prototype.checkVisibility;
+            }
+        });
+
         test('text that another window width shows', () => {
             const at = width => `<style id="width">.${width} { display: none; }</style>`;
             mount(at('wide') + paragraph('<span class="wide">long</span><span class="narrow">short</span>'));
