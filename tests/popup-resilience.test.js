@@ -487,6 +487,21 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(dropdown.textContent).not.toMatch(/reach/i);
     });
 
+    test('emoji and capitals have the defaults of the server, also with older settings (#410)', async () => {
+        const checked = (id) => document.getElementById(id).checked;
+        const saved = () => browser.storage.sync.set.mock.calls.at(-1)[0].normalizationOptions;
+        document.dispatchEvent(new Event('DOMContentLoaded')); // settings without the two keys
+        await flushAsync();
+        expect([checked('norm_emoji'), checked('norm_caps')]).toEqual([false, true]);
+
+        document.getElementById('norm_emoji').click();
+        await flushAsync();
+        expect(saved()).toMatchObject({ remove_emoji: true, caps_normalization: true });
+        document.getElementById('norm_caps').click();
+        await flushAsync();
+        expect(saved()).toMatchObject({ remove_emoji: true, caps_normalization: false });
+    });
+
     test('permission denial is not overwritten by a network refresh', async () => {
         browser.permissions.contains.mockResolvedValue(false);
         browser.permissions.request.mockResolvedValue(false);

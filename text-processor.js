@@ -107,6 +107,8 @@ function renderBlockFor(block, content) {
     if (block.type === 'list-item') {
         renderBlock.depth = block.depth || 0;
         renderBlock.listType = block.listType || 'ul';
+        if (Number.isInteger(block.number)) renderBlock.number = block.number;
+        if (block.isContinued) renderBlock.isContinued = true;
     }
     return renderBlock;
 }
