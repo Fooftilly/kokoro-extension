@@ -992,6 +992,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     /** Marks the characters `from` to `to` of the marked sentence, or none (#415). */
     function markSpokenWord({ from, to }) {
         if (!activePageHighlight) return;
+        activePageHighlight.word = { from, to };
         const isPlace = Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from;
         let range = null;
         try {
@@ -1042,21 +1043,26 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         });
     }
 
+    /**
+     * Rematch even when the prior element was replaced (SPA re-render);
+     * applyPageSpokenHighlight fail-closes when no unique match remains.
+     */
+    function highlightOnPageAgain() {
+        const { sourceText, blockText, word } = activePageHighlight;
+        applyPageSpokenHighlight(sourceText, blockText);
+        if (word) markSpokenWord(word); // The player sends each word only once (#415).
+    }
+
     function scheduleHighlightRevalidation() {
         if (!activePageHighlight || highlightMutationRaf) return;
         const view = document.defaultView;
         if (!view?.requestAnimationFrame) {
-            const ctx = activePageHighlight;
-            // Rematch even when the prior element was replaced (SPA re-render);
-            // applyPageSpokenHighlight fail-closes when no unique match remains.
-            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+            highlightOnPageAgain();
             return;
         }
         highlightMutationRaf = view.requestAnimationFrame(() => {
             highlightMutationRaf = 0;
-            const ctx = activePageHighlight;
-            if (!ctx) return;
-            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+            if (activePageHighlight) highlightOnPageAgain();
         });
     }
 

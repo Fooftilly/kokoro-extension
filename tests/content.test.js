@@ -423,12 +423,14 @@ describe('content.js parseArticle', () => {
         const iframe = mountHighlightHost(
             '<div id="root"><p id="target">SPA spoken sentence stays.</p></div>');
         const restoreRects = stubHighlightClientRects();
+        const mark = jest.spyOn(globalThis.KokoroPageSpokenHighlight, 'applySpokenWord');
         await withMockRaf(async (raf) => {
             postFromOverlayIframe(iframe, {
                 action: 'KOKORO_HIGHLIGHT_ON_PAGE',
                 text: 'SPA spoken sentence stays.',
                 blockText: 'SPA spoken sentence stays.',
             });
+            postFromOverlayIframe(iframe, { action: 'KOKORO_HIGHLIGHT_WORD_ON_PAGE', from: 4, to: 10 });
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
             // SPA re-render replaces the paragraph with an equivalent node.
             document.getElementById('root').innerHTML =
@@ -439,7 +441,12 @@ describe('content.js parseArticle', () => {
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
             expect(document.getElementById('target2').textContent)
                 .toBe('SPA spoken sentence stays.');
+            // The player sends a word only once (#415).
+            const word = mark.mock.calls.at(-1)[0];
+            expect(word.toString()).toBe('spoken');
+            expect(document.getElementById('target2').contains(word.startContainer)).toBe(true);
         });
+        mark.mockRestore();
         restoreRects();
     });
 
