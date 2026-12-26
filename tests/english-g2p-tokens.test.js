@@ -351,6 +351,48 @@ describe('ONNX English G2P punctuation and letters', () => {
         });
     });
 
+    describe('decimals without a zero (#424)', () => {
+        const words = parseEnglishLexicon([
+            'by B AY1', 'percent P ER0 S EH1 N T', 'hit HH IH1 T', 'this DH IH1 S', 'a AH0', 'rifle R AY1 F AH0 L', 'p P IY1',
+            'from F R AH1 M', 'to T UW1', 'is IH1 Z', 'equals IY1 K W AH0 L Z', 'hitter HH IH1 T ER0', 'version V ER1 ZH AH0 N',
+            'no N OW1', 'smith S M IH1 TH', 'the DH AH0', 'end EH1 N D', 'less L EH1 S', 'than DH AE1 N',
+            'zero Z IY1 R OW0', 'point P OY1 N T', 'one W AH1 N', 'two T UW1', 'three TH R IY1', 'four F AO1 R', 'five F AY1 V',
+            'six S IH1 K S', 'eight EY1 T', 'nine N AY1 N', 'fifty F IH1 F T IY0', 'hundred HH AH1 N D R AH0 D',
+            'sixty S IH1 K S T IY0', 'ninety N AY1 N T IY0', 'cents S EH1 N T S', 'minus M AY1 N AH0 S',
+            'plus P L AH1 S', 'or AO1 R', 'degrees D IH0 G R IY1 Z',
+        ].join('\n'));
+        const ZERO = phonemizeEnglish('0', words);
+
+        test.each([
+            ['by .3 percent', 'by 0.3 percent'],
+            ['hit .300 this', 'hit 0.300 this'],
+            ['a .22 rifle', 'a 0.22 rifle'],
+            ['from .5 to .9', 'from 0.5 to 0.9'],
+            ['-.5', '-0.5'],
+            ['equals .01', 'equals 0.01'],
+            ['p < .05', 'p < 0.05'],
+            ['p=.01', 'p=0.01'],
+            ['a ".300 hitter"', 'a "0.300 hitter"'],
+            ['a “.300 hitter”', 'a “0.300 hitter”'],
+            ['(.5)', '(0.5)'],
+            ['.5%', '0.5%'],
+            ['±.5', '±0.5'],
+            ['.5', '0.5'],
+            ['".300"', '"0.300"'],
+        ])('%s', (text, withZero) => {
+            expect(phonemizeEnglish(text, words)).toBe(phonemizeEnglish(withZero, words));
+            expect(phonemizeEnglish(text, words)).toContain(ZERO);
+        });
+
+        test.each(['Version 2.1.1', '192.168.1.1', '3.14', 'No.5', '(Smith).5', '... 5', '...5', '“no.”.5', 'the end".5',
+            '5%.3 the end', '5°.3', 'the end».3'])(
+            '%s has no zero', (text) => expect(phonemizeEnglish(text, words)).not.toContain(ZERO));
+
+        test('50 cents', () => {
+            expect(phonemizeEnglish('$.50', words)).toBe(phonemizeEnglish('50 cents', words));
+        });
+    });
+
     describe('titles before a name (#385)', () => {
         const words = parseEnglishLexicon([
             'dr D R AY1 V', 'st S T R IY1 T', 'mr M IH1 S T ER0', 'gen JH EH1 N', 'doctor D AA1 K T ER0', 'saint S EY1 N T',
