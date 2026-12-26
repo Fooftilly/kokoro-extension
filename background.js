@@ -9,6 +9,7 @@ try {
         // Classic catalog lite + readiness (Chrome SW cannot dynamic-import ES modules).
         importScripts('model-catalog-lite.js');
         importScripts('local-model-readiness.js');
+        importScripts('pronunciation-dictionary.js');
     }
 } catch (e) {
     console.error("Polyfill load error:", e);
@@ -34,6 +35,9 @@ const ToolbarStatus = typeof require === 'function'
 const LocalModelReadiness = typeof require === 'function'
     ? require('./local-model-readiness.js')
     : globalThis.KokoroLocalModelReadiness;
+const PronunciationDictionary = typeof require === 'function'
+    ? require('./pronunciation-dictionary.js')
+    : globalThis.KokoroPronunciationDictionary;
 
 browser.runtime.onInstalled.addListener(() => {
     // Not used any more.
@@ -472,6 +476,61 @@ async function saveArticle(tab, status) {
     }
 }
 
+/** Run `task` to its end: Chromium ends a worker after 30 seconds without an extension API call (#373). */
+async function withWorkerAlive(task) {
+    const timer = setInterval(() => {
+        void Promise.resolve(browser.runtime.getPlatformInfo()).catch(() => { /* only the call counts */ });
+    }, 20_000);
+    try {
+        await task();
+    } finally {
+        clearInterval(timer);
+    }
+}
+
+/** Download mode with the Kokoro server: save the selected text as an MP3 file. */
+function downloadSelection(text, settings, apiUrl, title) {
+    const { rules } = PronunciationDictionary.normalizeStored(settings.customPronunciations);
+    const body = {
+        model: 'kokoro',
+        input: PronunciationDictionary.applyRules(text, rules),
+        voice: settings.voice,
+        response_format: 'mp3',
+        normalization_options: settings.normalizationOptions
+    };
+    return withWorkerAlive(async () => {
+        notify("Kokoro TTS", "Generating audio...");
+        const response = await fetch(new URL('audio/speech', apiUrl).href, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(body)
+        });
+
+        if (!response.ok) {
+            const errText = await response.text();
+            notify("Kokoro TTS Error", "API Error: " + response.status + " " + errText);
+            return;
+        }
+
+        const blob = await response.blob();
+        const filename = sanitizeFilename(title || "audio") + ".mp3";
+
+        if (typeof browser.downloads === 'undefined') {
+            console.error("Downloads API not available");
+            notify("Kokoro TTS Error", "Downloads API is unavailable.");
+            return;
+        }
+        try {
+            await downloadFastApiMp3(blob, filename);
+        } catch (downloadError) {
+            notify("Kokoro TTS Error",
+                "Download failed: " + (downloadError?.message || downloadError));
+        }
+    });
+}
+
 async function handleTtsAction(tab, actionType, selectionText = "") {
     let text = "";
     let structuredContent = null;
@@ -555,45 +614,7 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
 
     try {
         if (backend === TtsProviders.FASTAPI && settings.mode === 'download' && !isArticleMode) {
-            const endpoint = new URL('audio/speech', apiUrl).href;
-            const body = {
-                model: 'kokoro',
-                input: text,
-                voice: settings.voice,
-                response_format: 'mp3',
-                normalization_options: settings.normalizationOptions
-            };
-            notify("Kokoro TTS", "Generating audio...");
-            const response = await fetch(endpoint, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(body)
-            });
-
-            if (!response.ok) {
-                const errText = await response.text();
-                notify("Kokoro TTS Error", "API Error: " + response.status + " " + errText);
-                return;
-            }
-
-            const blob = await response.blob();
-            const filename = sanitizeFilename(tab.title || "audio") + ".mp3";
-
-            if (typeof browser.downloads === 'undefined') {
-                console.error("Downloads API not available");
-                notify("Kokoro TTS Error", "Downloads API is unavailable.");
-                return;
-            }
-            try {
-                await downloadFastApiMp3(blob, filename);
-            } catch (downloadError) {
-                notify("Kokoro TTS Error",
-                    "Download failed: " + (downloadError?.message || downloadError));
-                return;
-            }
-
+            await downloadSelection(text, settings, apiUrl, tab.title);
         } else {
             // Stream mode: Trigger overlay in the content script
             const reading = {

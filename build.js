@@ -283,6 +283,7 @@ function createManifest(browser) {
                 "toolbar-status.js",
                 "model-catalog-lite.js",
                 "local-model-readiness.js",
+                "pronunciation-dictionary.js",
                 "background.js",
             ]
         };
