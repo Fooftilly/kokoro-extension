@@ -323,6 +323,8 @@ describe('text normalization regressions', () => {
         'Ca. 1550 it burned. => circa 1550 it burned.',
         'The poet (fl. 1200) sang. => The poet (flourished 12 hundred) sang.',
         'See Eq. 4 and eq. (5). => See Equation 4 and Equation (5).',
+        'As in Eq. (A4), Eq. S5 and Eq. [6], it holds. => As in Equation (A 4), Equation S 5 and Equation [6], it holds.',
+        'Works (ed. A. Smith), and Letters, ed. A. J. Ayer. => Works (edited by A. Smith), and Letters, edited by A. J. Ayer.',
         'Works (ed. Smith) and Letters, ed. by J. Lee. => Works (edited by Smith) and Letters, edited by J. Lee.',
     ]);
 

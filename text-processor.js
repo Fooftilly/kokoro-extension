@@ -899,14 +899,14 @@ export function processContent(blocks, segmenter, {
                     { regex: /\bvol\./gi, replacement: "Volume" },
                     { regex: /\bch\./gi, replacement: "Chapter" },
                     { regex: new RegExp(`\\bF(?:ig|IG)\\.|\\bfig\\.(?=\\s*(?:\\d|[A-Z]\\s?\\d|(?:${numeral})\\b))`, 'g'), replacement: "Figure" },
-                    { regex: /\b[Ee]q\.(?=\s*\(?[A-Z]?\.?\d)/g, replacement: "Equation" },
+                    { regex: /\b[Ee]q\.(?=\s*[([]?(?:[A-Z]\s?)?\.?\d)/g, replacement: "Equation" },
                     { regex: /\bJr\b\.?/g, replacement: "Junior" },
                     { regex: /\bSr\b\.?/g, replacement: "Senior" },
                     { regex: new RegExp(`\\bc\\.(?=\\s*(?:${dated}|(?:AD|the|early|mid|late|[a-z]+(?:[ -][a-z]+)? century)\\b))`, 'g'), replacement: "circa" },
                     { regex: /\bca\.|\bCa\.(?=\s*\d{1,4}\b)/g, replacement: "circa" },
                     { regex: new RegExp(`\\bd\\.(?=\\s*(?:${dated}|(?:AD|the|circa|ca)\\b))|(?<=\\()d\\.(?=\\s*[A-Z])`, 'g'), replacement: "died" },
                     // "(ed. Smith)", but not "2nd ed." or "special ed."
-                    { regex: /(?<=[([,;]\s*)ed\.(?:\s+by\b)?(?=\s+(?!(?:The|An?)\b)[A-Z])/g, replacement: "edited by" },
+                    { regex: /(?<=[([,;]\s*)ed\.(?:\s+by\b)?(?=\s+(?!(?:The|An?)\s)[A-Z])/g, replacement: "edited by" },
                     // "Trans." after a sentence stands in a bibliography.
                     { regex: /(?:(?<=^|[([,;]\s*)[Tt]|(?<=[.!?]["”’)]?\s+)T)rans\.(?:\s+by\b)?(?=\s+[A-Z])/g, replacement: "translated by" },
                     { regex: /\brec\./gi, replacement: "recensuit" },
