@@ -78,11 +78,16 @@ function normalizeApiUrl(raw) {
  * A reusable API key sent over plaintext HTTP to a non-loopback host is
  * observable and replayable by network observers, so that pair requires
  * HTTPS. Loopback HTTP keeps working for the default local server.
+ * A key that no request can have, whatever the address, is a problem too (#428).
  * @returns {string|null} error message, or null when the pair is fine
  */
 function apiKeyUrlProblem(apiUrl, apiKey) {
     const key = (apiKey || '').trim();
     if (!key) return null;
+    if (!globalThis.KokoroTtsProviders.isPlainApiKey(key)) {
+        return 'The API key has a character that a key cannot have, such as a long dash, ' +
+            'a curly quotation mark or an accented letter. Check the key.';
+    }
     try {
         new URL(apiUrl);
     } catch {
