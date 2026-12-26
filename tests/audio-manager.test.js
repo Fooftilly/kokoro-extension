@@ -173,6 +173,17 @@ describe('AudioManager', () => {
         expect(actions().slice(2)).toEqual(['FETCH_TTS_AUDIO']);
     });
 
+    test('an export can ask the server for PCM, playback asks for MP3 (#412)', async () => {
+        browser.runtime.sendMessage.mockResolvedValue({ success: true, dataUrl: 'data:audio/pcm;base64,AAA=' });
+        const { url } = await audioManager.exportAudioForText('One.', { responseFormat: 'pcm' });
+        expect(url).toBe('data:audio/pcm;base64,AAA=');
+        await audioManager.exportAudioForText('One.');
+        audioManager.setSentences([{ text: 'Two.' }]);
+        await audioManager.getAudio(0);
+        expect(browser.runtime.sendMessage.mock.calls.filter(([{ action }]) => action === 'FETCH_TTS_AUDIO')
+            .map(([{ payload }]) => payload.response_format)).toEqual(['pcm', 'mp3', 'mp3']);
+    });
+
     test('a failed sentence request is retried rather than permanently cached', async () => {
         const logger = jest.spyOn(console, 'error').mockImplementation(() => {});
         try {

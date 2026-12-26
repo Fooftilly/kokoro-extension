@@ -22,6 +22,7 @@ const {
     mergeMonoPcm16Wavs,
     looksLikeMp3,
     runScopedAudioExport,
+    wavFromServerPcm,
 } = require('../audio-export.js');
 
 function pcmTone(samples, amplitude = 0.25) {
@@ -416,6 +417,7 @@ describe('audio-export scopes and bounds (#197)', () => {
         expect(exportPackaging('mediapipe', EXPORT_SCOPE.ARTICLE)).toBe('merged-wav');
         expect(exportPackaging('onnx', EXPORT_SCOPE.CHAPTER)).toBe('merged-wav');
         expect(exportPackaging('fastapi', EXPORT_SCOPE.ARTICLE)).toBe('separate-files');
+        expect(exportPackaging('fastapi', EXPORT_SCOPE.ARTICLE, true)).toBe('merged-wav');
         expect(exportPackaging('fastapi', EXPORT_SCOPE.SENTENCE)).toBe('single');
         expect(exportPackaging('mediapipe', EXPORT_SCOPE.SENTENCE)).toBe('single');
     });
@@ -563,6 +565,42 @@ describe('runScopedAudioExport orchestration (#197)', () => {
         expect(new Set(downloads.map(d => d.folder)).size).toBe(1);
         expect(downloads.every(d => d.length === 417)).toBe(true);
         expect(downloads.map(d => d.byte4)).toEqual([0x20, 0x21, 0x22]);
+    });
+
+    test('the PCM of the server becomes one WAV in order (#412)', async () => {
+        const pcm = [[1, 2], [3], [4, -5]];
+        const downloads = [];
+        const result = await runScopedAudioExport({
+            scope: EXPORT_SCOPE.ARTICLE,
+            currentIndex: 0,
+            sentences: [{ text: 'A' }, { text: 'B' }, { text: 'C' }],
+            backend: 'fastapi',
+            isOneFile: true,
+            title: 'Remote',
+            fetchAudioBytes: async (index) => ({
+                bytes: wavFromServerPcm({
+                    bytes: new Int16Array(pcm[index]).buffer, contentType: 'audio/pcm',
+                }),
+                contentType: 'audio/wav',
+            }),
+            downloadFile: async (file) => { downloads.push(file); },
+        });
+        expect(result).toEqual({ packaging: 'merged-wav', format: 'wav', files: 1 });
+        expect(downloads.map(({ filename, folder }) => [filename, folder])).toEqual([['Remote-article.wav', undefined]]);
+        const { sampleRateHz, pcmInt16 } = readWavPcm16Mono(downloads[0].bytes.buffer);
+        expect([sampleRateHz, [...pcmInt16]]).toEqual([24000, [1, 2, 3, 4, -5]]);
+    });
+
+    test.each([
+        ['an odd number of bytes', 'audio/pcm', [1, 2, 3], /odd number/],
+        ['no bytes', 'audio/pcm', [], /no audio/],
+        ['an error text', 'application/json', [0x7B, 0x7D], /no PCM audio \(got application\/json\)/],
+        ['MP3', 'audio/mpeg', [0xFF, 0xF3, 0, 0], /no PCM audio/],
+        ['no Content-Type', '', [1, 2], /no Content-Type/],
+        ['a WAV file', 'audio/pcm', [...'RIFF1234'].map(letter => letter.charCodeAt(0)), /another audio format/],
+        ['an MP3 file with a tag', 'audio/pcm', [...'ID3x'].map(letter => letter.charCodeAt(0)), /another audio format/],
+    ])('%s is not saved as PCM (#412)', (_name, contentType, bytes, message) => {
+        expect(() => wavFromServerPcm({ bytes: new Uint8Array(bytes), contentType })).toThrow(message);
     });
 
     test('one MP3 file gets no folder, so the browser asks where to save it', async () => {
