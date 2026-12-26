@@ -423,12 +423,14 @@ describe('content.js parseArticle', () => {
         const iframe = mountHighlightHost(
             '<div id="root"><p id="target">SPA spoken sentence stays.</p></div>');
         const restoreRects = stubHighlightClientRects();
+        const mark = jest.spyOn(globalThis.KokoroPageSpokenHighlight, 'applySpokenWord');
         await withMockRaf(async (raf) => {
             postFromOverlayIframe(iframe, {
                 action: 'KOKORO_HIGHLIGHT_ON_PAGE',
                 text: 'SPA spoken sentence stays.',
                 blockText: 'SPA spoken sentence stays.',
             });
+            postFromOverlayIframe(iframe, { action: 'KOKORO_HIGHLIGHT_WORD_ON_PAGE', from: 4, to: 10 });
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
             // SPA re-render replaces the paragraph with an equivalent node.
             document.getElementById('root').innerHTML =
@@ -439,7 +441,40 @@ describe('content.js parseArticle', () => {
             expect(document.getElementById('kokoro-spoken-highlight-layer')).not.toBeNull();
             expect(document.getElementById('target2').textContent)
                 .toBe('SPA spoken sentence stays.');
+            // The player sends a word only once (#415).
+            const word = mark.mock.calls.at(-1)[0];
+            expect(word.toString()).toBe('spoken');
+            expect(document.getElementById('target2').contains(word.startContainer)).toBe(true);
         });
+        mark.mockRestore();
+        restoreRects();
+    });
+
+    test('the spoken word is marked inside the marked sentence only (#415)', () => {
+        const iframe = mountHighlightHost('<p id="target">First one. The <b>Dr. Sm</b>ith pays.</p>');
+        const mark = jest.spyOn(globalThis.KokoroPageSpokenHighlight, 'applySpokenWord');
+        const post = (action, data) => {
+            mark.mockClear();
+            postFromOverlayIframe(iframe, { action, ...data });
+            return mark.mock.calls.at(-1)?.[0]?.toString();
+        };
+        const word = (from, to) => post('KOKORO_HIGHLIGHT_WORD_ON_PAGE', { from, to });
+        const restoreRects = stubHighlightClientRects();
+        post('KOKORO_CLEAR_PAGE_HIGHLIGHT');
+        mark.mockClear();
+        word(8, 13);
+        expect(mark).not.toHaveBeenCalled(); // no sentence is marked
+        const text = 'The Dr. Smith pays.';
+        post('KOKORO_HIGHLIGHT_ON_PAGE', { text, blockText: 'First one. ' + text });
+        expect(word(8, 13)).toBe('Smith');
+        for (const [from, to] of [[], [-2, 3], [3, 3], [0, 99], ['0', 3], [0.5, 3]]) {
+            expect(word(from, to)).toBeUndefined();
+            expect(mark).toHaveBeenCalledWith(null);
+        }
+        post('KOKORO_CLEAR_PAGE_HIGHLIGHT');
+        word(8, 13);
+        expect(mark).not.toHaveBeenCalledWith(expect.any(Range));
+        mark.mockRestore();
         restoreRects();
     });
 

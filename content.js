@@ -956,7 +956,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
 
     function applyPageSpokenHighlight(sourceText, blockText) {
         if (!highlightApi?.findUniqueTextEntry ||
-            !highlightApi?.findSentenceRangeInElement ||
+            !highlightApi?.findSentenceInElement ||
             !highlightApi?.applySpokenHighlight) {
             clearPageSpokenHighlight();
             return;
@@ -966,8 +966,9 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             clearPageSpokenHighlight();
             return;
         }
-        const range = highlightApi.findSentenceRangeInElement(
+        const rangeOf = highlightApi.findSentenceInElement(
             match.element, sourceText, match.isLeftOut);
+        const range = rangeOf?.();
         if (!range) {
             clearPageSpokenHighlight();
             return;
@@ -984,7 +985,20 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             sourceText,
             blockText,
             element: match.element,
+            rangeOf,
         };
+    }
+
+    /** Marks the characters `from` to `to` of the marked sentence, or none (#415). */
+    function markSpokenWord({ from, to }) {
+        if (!activePageHighlight) return;
+        activePageHighlight.word = { from, to };
+        const isPlace = Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from;
+        let range = null;
+        try {
+            range = isPlace ? activePageHighlight.rangeOf(from, to) : null;
+        } catch { /* The page has just changed: the sentence is looked for again. */ }
+        highlightApi.applySpokenWord(range);
     }
 
     function isExtensionOwnedDomMutation(record) {
@@ -1029,21 +1043,26 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         });
     }
 
+    /**
+     * Rematch even when the prior element was replaced (SPA re-render);
+     * applyPageSpokenHighlight fail-closes when no unique match remains.
+     */
+    function highlightOnPageAgain() {
+        const { sourceText, blockText, word } = activePageHighlight;
+        applyPageSpokenHighlight(sourceText, blockText);
+        if (word) markSpokenWord(word); // The player sends each word only once (#415).
+    }
+
     function scheduleHighlightRevalidation() {
         if (!activePageHighlight || highlightMutationRaf) return;
         const view = document.defaultView;
         if (!view?.requestAnimationFrame) {
-            const ctx = activePageHighlight;
-            // Rematch even when the prior element was replaced (SPA re-render);
-            // applyPageSpokenHighlight fail-closes when no unique match remains.
-            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+            highlightOnPageAgain();
             return;
         }
         highlightMutationRaf = view.requestAnimationFrame(() => {
             highlightMutationRaf = 0;
-            const ctx = activePageHighlight;
-            if (!ctx) return;
-            applyPageSpokenHighlight(ctx.sourceText, ctx.blockText);
+            if (activePageHighlight) highlightOnPageAgain();
         });
     }
 
@@ -1187,6 +1206,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             if (match) scrollToSpokenText(match, sourceText);
         } else if (event.data && event.data.action === 'KOKORO_HIGHLIGHT_ON_PAGE') {
             applyPageSpokenHighlight(event.data.text, event.data.blockText);
+        } else if (event.data && event.data.action === 'KOKORO_HIGHLIGHT_WORD_ON_PAGE') {
+            markSpokenWord(event.data);
         } else if (event.data && event.data.action === 'KOKORO_CLEAR_PAGE_HIGHLIGHT') {
             clearPageSpokenHighlight();
         }

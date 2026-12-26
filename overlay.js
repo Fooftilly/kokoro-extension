@@ -2339,8 +2339,16 @@ function resume() {
 }
 
 /** Marks a sentence as the current one and shows it. */
-const wordHighlight = createWordHighlight(audioEl, () => (loadedIndex === currentIndex && sentences[currentIndex]
-    ? { element: sentences[currentIndex].element, ...audioManager.spokenWords(currentIndex) } : null));
+const wordHighlight = createWordHighlight(audioEl, () => {
+    if (loadedIndex !== currentIndex || !sentences[currentIndex]) return null;
+    const { element, sourceText } = sentences[currentIndex];
+    const isOnPage = window.kokoroHighlightOnPage && onOriginWebpage();
+    // As page-spoken-highlight.js looks for it.
+    const pageText = isOnPage ? sourceText?.replace(/\s+/g, ' ').trim() : '';
+    return { element, pageText, ...audioManager.spokenWords(currentIndex) };
+}, (place) => {
+    postToHostPage({ action: 'KOKORO_HIGHLIGHT_WORD_ON_PAGE', from: place?.from, to: place?.to });
+});
 
 /** Sentences of the server that are already here have no word times, so it starts a few sentences later. */
 function highlightWords(isWanted) {

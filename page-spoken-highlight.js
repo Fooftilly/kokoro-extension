@@ -16,6 +16,7 @@
     let ownedStyle = null;
     let ownedCssHighlight = null;
     let ownedHighlightName = '';
+    let ownedWordHighlight = null;
     let activeRange = null;
     let activeDoc = null;
     let activeGlobals = null;
@@ -227,12 +228,13 @@
     }
 
     /**
-     * Build a Range for `needle` inside `element` using whitespace-normalized
-     * search while preserving original DOM spelling/offsets. Refuses ambiguous
-     * duplicates inside the element. Pass the same `isLeftOut` that was used
-     * for the element's index text.
+     * Finds `needle` inside `element` using whitespace-normalized search while
+     * preserving original DOM spelling/offsets. Refuses ambiguous duplicates
+     * inside the element. Pass the same `isLeftOut` that was used for the
+     * element's index text. Returns null, or a function that gives the Range of
+     * the sentence, or of the characters `from` to `to` of its normalized text.
      */
-    function findSentenceRangeInElement(element, needle, isLeftOut) {
+    function findSentenceInElement(element, needle, isLeftOut) {
         const target = normalizePageText(needle);
         if (!element || !target) return null;
 
@@ -246,14 +248,20 @@
         // A range across a nested list would paint items that are not spoken.
         if (removedLists.some(at => at > first && at < first + target.length)) return null;
 
-        const start = map[first];
-        const end = map[first + target.length - 1];
-        if (!start || !end) return null;
+        return (from = 0, to = target.length) => {
+            const start = map[first + from];
+            const end = map[first + to - 1];
+            // A line break is no text node, and a sentence neither starts nor ends with it.
+            if (!start?.node?.nodeType || !end?.node?.nodeType) return null;
+            const range = element.ownerDocument.createRange();
+            range.setStart(start.node, start.offset);
+            range.setEnd(end.node, end.offset + 1);
+            return range;
+        };
+    }
 
-        const range = element.ownerDocument.createRange();
-        range.setStart(start.node, start.offset);
-        range.setEnd(end.node, end.offset + 1);
-        return range;
+    function findSentenceRangeInElement(element, needle, isLeftOut) {
+        return findSentenceInElement(element, needle, isLeftOut)?.() || null;
     }
 
     function cssHighlightApiAvailable(globalObj = globalThis) {
@@ -264,11 +272,20 @@
             typeof globalObj.CSS.highlights.delete === 'function';
     }
 
+    /** The spoken word has a highlight of its own on top of that of the sentence (#415). */
+    function wordHighlightName(highlightName) {
+        return highlightName + '-word';
+    }
+
     function buildOwnedStyleText(highlightName) {
         return highlightName
             ? `::highlight(${highlightName}) {` +
                 ' background-color: rgba(255, 214, 10, 0.45);' +
                 ' color: inherit;' +
+                '}' +
+                `::highlight(${wordHighlightName(highlightName)}) {` +
+                ' background-color: #ffb300;' +
+                ' color: #000;' +
                 '}'
             : '';
     }
@@ -299,7 +316,8 @@
         do {
             highlightNameCounter += 1;
             const candidate = `${HIGHLIGHT_NAME}-${highlightNameCounter}`;
-            if (registry?.get?.(candidate) == null) return candidate;
+            if (registry?.get?.(candidate) == null &&
+                registry?.get?.(wordHighlightName(candidate)) == null) return candidate;
         } while (true);
     }
 
@@ -359,7 +377,25 @@
         scheduleRectRepaint();
     }
 
+    /**
+     * Marks `range` inside the marked sentence, or nothing if it is null. Only with
+     * the CSS Highlight API: the player gives no words in a browser without it (#415).
+     */
+    function applySpokenWord(range, globals = globalThis) {
+        const registry = globals?.CSS?.highlights;
+        const name = wordHighlightName(ownedHighlightName);
+        if (ownedWordHighlight) {
+            if (registry?.get?.(name) === ownedWordHighlight) registry.delete(name);
+            ownedWordHighlight = null;
+        }
+        if (!range || activeMode !== 'css-highlight') return;
+        ownedWordHighlight = new globals.Highlight(range);
+        ownedWordHighlight.priority = 1;
+        registry.set(name, ownedWordHighlight);
+    }
+
     function clearSpokenHighlight(doc, globals = globalThis) {
+        applySpokenWord(null, globals);
         unbindLayoutListeners();
         activeRange = null;
         activeDoc = null;
@@ -578,12 +614,14 @@
         readablePageText,
         looseTexts,
         findUniqueTextEntry,
+        findSentenceInElement,
         findSentenceRangeInElement,
         cssHighlightApiAvailable,
         intersectClientRects,
         visibleClipForRange,
         clipClientRectsToVisible,
         applySpokenHighlight,
+        applySpokenWord,
         clearSpokenHighlight,
         refreshSpokenHighlightGeometry,
     };
