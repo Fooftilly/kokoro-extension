@@ -72,7 +72,14 @@
                     </div>
                     <div class="url-input-container">
                         <input type="text" id="apiUrl">
-                        <button id="saveApiUrl" title="Save URL">Save</button>
+                        <button id="saveApiUrl" title="Save URL and API key">Save</button>
+                    </div>
+                    <div class="label-row">
+                        <label for="apiKey">API Key</label>
+                    </div>
+                    <div class="url-input-container">
+                        <input type="password" id="apiKey" autocomplete="off"
+                            placeholder="Optional — sent to the server as a Bearer token">
                     </div>
                     <div id="apiStatusRow" class="api-status-row" style="display: none;">
                         <div id="apiStatus" class="note mt-2"></div>

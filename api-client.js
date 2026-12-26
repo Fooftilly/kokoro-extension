@@ -10,6 +10,17 @@ const VOICE_PREFIXES = ['am_', 'af_', 'bm_', 'bf_'];
 /** Match background.js health-check timeout. */
 const DEFAULT_FETCH_TIMEOUT_MS = 3000;
 
+/**
+ * Optional Kokoro API key as a Bearer authorization header.
+ * An empty or missing key sends no header, so keyless servers behave as before.
+ * @param {string} [apiKey]
+ * @returns {Record<string, string>}
+ */
+function authHeaders(apiKey) {
+    const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+    return key ? { Authorization: `Bearer ${key}` } : {};
+}
+
 function makeAbortError(message) {
     const err = new Error(message || 'The operation was aborted');
     err.name = 'AbortError';
@@ -280,7 +291,7 @@ async function tryProbeTest(baseUrl, fetchImpl, requestOpts, timeoutMs) {
         `${baseUrl}test`,
         {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: { Accept: 'application/json', ...(requestOpts.headers || {}) },
             signal: requestOpts.signal,
         },
         fetchImpl,
@@ -318,7 +329,7 @@ async function tryProbeHealth(apiUrl, fetchImpl, requestOpts, timeoutMs) {
         healthUrl,
         {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: { Accept: 'application/json', ...(requestOpts.headers || {}) },
             signal: requestOpts.signal,
         },
         fetchImpl,
@@ -351,12 +362,12 @@ async function tryProbeHealth(apiUrl, fetchImpl, requestOpts, timeoutMs) {
 
 /**
  * Probe connectivity: GET {apiUrl}test, then /health fallback (same as background.js).
- * Options: { signal, timeoutMs }
+ * Options: { signal, timeoutMs, apiKey }
  */
 async function probeApiConnection(apiUrl, fetchImpl, options) {
     const opts = options || {};
     const timeoutMs = opts.timeoutMs;
-    const requestOpts = { signal: opts.signal };
+    const requestOpts = { signal: opts.signal, headers: authHeaders(opts.apiKey) };
     const baseUrl = apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`;
     let lastFailure = null;
 
@@ -395,7 +406,7 @@ async function probeApiConnection(apiUrl, fetchImpl, options) {
 
 /**
  * Fetch and normalize voice IDs from GET {apiUrl}audio/voices.
- * Options: { signal, timeoutMs }
+ * Options: { signal, timeoutMs, apiKey }
  */
 async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
     const opts = options || {};
@@ -404,7 +415,7 @@ async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
     try {
         return await fetchWithTimeout(
             `${baseUrl}audio/voices`,
-            { signal: opts.signal },
+            { signal: opts.signal, headers: authHeaders(opts.apiKey) },
             fetchImpl,
             timeoutMs,
             async (response) => {
@@ -463,6 +474,7 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         VOICE_PREFIXES,
         DEFAULT_FETCH_TIMEOUT_MS,
+        authHeaders,
         fetchWithTimeout,
         normalizeVoiceEntry,
         normalizeVoiceIds,

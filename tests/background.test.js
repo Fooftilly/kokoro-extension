@@ -1216,6 +1216,64 @@ describe('background.js logic', () => {
         );
     });
 
+    test('FETCH_TTS_AUDIO sends the stored API key as a Bearer header', async () => {
+        browser.storage.sync.get.mockResolvedValue({
+            ttsBackend: 'fastapi', apiKey: 'kok-1',
+        });
+        const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        const result = await onMessageListener({
+            action: 'FETCH_TTS_AUDIO',
+            endpoint: 'http://localhost:8880/v1/audio/speech',
+            payload: { input: 'Test' },
+        }, {});
+        expect(result.success).toBe(true);
+        expect(global.fetch).toHaveBeenCalledWith(
+            'http://localhost:8880/v1/audio/speech',
+            expect.objectContaining({
+                headers: expect.objectContaining({
+                    'Content-Type': 'application/json',
+                    Authorization: 'Bearer kok-1',
+                }),
+            })
+        );
+    });
+
+    test('FETCH_TTS_AUDIO without a key sends no Authorization header', async () => {
+        const onMessageListener = browser.runtime.onMessage.addListener.mock.calls[0][0];
+        await onMessageListener({
+            action: 'FETCH_TTS_AUDIO',
+            endpoint: 'http://localhost:8880/v1/audio/speech',
+            payload: { input: 'Test' },
+        }, {});
+        const [, options] = global.fetch.mock.calls.find(
+            ([url]) => url === 'http://localhost:8880/v1/audio/speech');
+        expect(options.headers).toEqual({ 'Content-Type': 'application/json' });
+    });
+
+    test('the toolbar probe authenticates with the stored API key', async () => {
+        const { probeFastApiToolbarStatus } = require('../background.js');
+        global.fetch.mockResolvedValue({
+            ok: true, json: async () => ({ status: 'ok' }),
+        });
+        const status = await probeFastApiToolbarStatus('http://localhost:8880/v1/', 'kok-1');
+        expect(status.kind).toBe('ready');
+        expect(global.fetch).toHaveBeenCalledWith(
+            'http://localhost:8880/v1/test',
+            expect.objectContaining({
+                headers: { Authorization: 'Bearer kok-1' },
+            })
+        );
+    });
+
+    test('the toolbar probe sends no header without a key', async () => {
+        const { probeFastApiToolbarStatus } = require('../background.js');
+        global.fetch.mockResolvedValue({
+            ok: true, json: async () => ({ status: 'ok' }),
+        });
+        await probeFastApiToolbarStatus('http://localhost:8880/v1/');
+        expect(global.fetch.mock.calls[0][1].headers).toEqual({});
+    });
+
     describe('server audio that is passed on while it arrives (#209)', () => {
         const request = {
             action: 'FETCH_TTS_AUDIO', requestId: 'r1',

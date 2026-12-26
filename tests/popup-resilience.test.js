@@ -182,17 +182,20 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(document.getElementById('status').textContent).toBe('Settings saved.');
     });
 
-    test('Retry commits the API URL it checks (#263)', async () => {
+    test('Retry commits the API URL and key it checks (#263)', async () => {
         document.dispatchEvent(new Event('DOMContentLoaded'));
         await flushAsync();
         browser.storage.sync.set.mockClear();
         document.getElementById('apiUrl').value = 'http://192.168.1.10:8880/v1/';
+        document.getElementById('apiKey').value = ' kok-9 ';
         document.getElementById('retryApi').click();
         await flushAsync();
         expect(browser.permissions.request).toHaveBeenCalled();
         expect(browser.storage.sync.set).toHaveBeenCalledWith({
             apiUrl: 'http://192.168.1.10:8880/v1/',
+            apiKey: 'kok-9',
         });
+        expect(document.getElementById('apiKey').value).toBe('kok-9');
     });
 
     test('invalid saved backend displays a controlled save error without reverting to FastAPI', async () => {

@@ -360,6 +360,7 @@ async function refreshBackendStatus(apiUrl, {
     hideOkAfterMs = 0,
     timeoutMs,
     permissionRequestPromise = null,
+    apiKey,
 } = {}) {
     const generation = ++refreshGeneration;
     const requestedUrl = apiUrl;
@@ -427,7 +428,17 @@ async function refreshBackendStatus(apiUrl, {
             }
         }
 
-        const requestOpts = { signal: controller.signal, timeoutMs };
+        // Probes must use the same key as playback; default to the stored one.
+        let requestApiKey = apiKey;
+        if (requestApiKey === undefined) {
+            try {
+                requestApiKey = (await browser.storage.sync.get({ apiKey: '' })).apiKey;
+            } catch (_) {
+                requestApiKey = '';
+            }
+        }
+
+        const requestOpts = { signal: controller.signal, timeoutMs, apiKey: requestApiKey };
         const probe = await probeApiConnection(requestedUrl, fetch, requestOpts);
         if (shouldDiscardResults() || probe.aborted) return;
 
@@ -1019,6 +1030,10 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         const apiUrlInput = document.getElementById('apiUrl');
         settings.apiUrl = normalizeApiUrl(apiUrlInput.value);
         apiUrlInput.value = settings.apiUrl;
+        // The key is committed with the URL: probes and playback use the stored pair.
+        const apiKeyInput = document.getElementById('apiKey');
+        settings.apiKey = (apiKeyInput.value || '').trim();
+        apiKeyInput.value = settings.apiKey;
     }
     attachVoicePreference(settings, ttsBackend);
 
@@ -1071,6 +1086,8 @@ const saveOptions = async (isDebounced = false, options = {}) => {
 
 const POPUP_SYNC_DEFAULTS = {
     apiUrl: 'http://127.0.0.1:8880/v1/',
+    // Optional Bearer key for the FastAPI server. Empty means no auth header.
+    apiKey: '',
     ttsBackend: 'fastapi',
     voice: 'af_sarah(0.5)+af_nicole(0.3)+af_sky(0.2)',
     // storage.get() leaves out keys without a default. Empty means unset, so that
@@ -1213,6 +1230,8 @@ const restoreOptions = async () => {
 
         applyThemeFromSettings(items.theme);
         document.getElementById('apiUrl').value = items.apiUrl;
+        const apiKeyInput = document.getElementById('apiKey');
+        if (apiKeyInput) apiKeyInput.value = items.apiKey || '';
         for (const radio of document.querySelectorAll('input[name="ttsBackend"]')) {
             radio.checked = radio.value === items.ttsBackend;
         }
@@ -2205,6 +2224,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const inputs = document.querySelectorAll('input, select');
     inputs.forEach(input => {
         if (input.id === 'voiceSearch' || input.id === 'apiUrl' ||
+            input.id === 'apiKey' ||
             input.id === 'mediaPipeVoice' || input.id === 'mediaPipeVoiceCustom' ||
             input.id === 'onnxVoiceAsset' ||
             input.name === 'ttsBackend' ||
@@ -2344,15 +2364,19 @@ document.addEventListener('DOMContentLoaded', () => {
         retryApiBtn.addEventListener('click', async () => {
             const url = normalizeApiUrl(document.getElementById('apiUrl').value);
             document.getElementById('apiUrl').value = url;
+            const apiKeyInput = document.getElementById('apiKey');
+            const apiKey = (apiKeyInput.value || '').trim();
+            apiKeyInput.value = apiKey;
             // User gesture: start request synchronously before any await.
             const permissionRequestPromise = beginHostPermissionRequest(url);
-            // Playback must use the server that this status describes.
-            void persistPopupSettings({ apiUrl: url }).catch(error => {
+            // Playback must use the server and key that this status describes.
+            void persistPopupSettings({ apiUrl: url, apiKey }).catch(error => {
                 console.error('Error saving API URL', error);
             });
             await refreshBackendStatus(url, {
                 hideOkAfterMs: 3000,
                 permissionRequestPromise,
+                apiKey,
             });
         });
     }

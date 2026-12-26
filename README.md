@@ -43,7 +43,7 @@ Read highlighted text or a whole article with an in-page overlay and playback co
 
 Verified against the current source (not aspirational):
 
-- **Kokoro-FastAPI TTS** — speech generation via the OpenAI-compatible `/v1/audio/speech` API on a **user-configured** endpoint (default `http://127.0.0.1:8880/v1/`; localhost, LAN, or remote).
+- **Kokoro-FastAPI TTS** — speech generation via the OpenAI-compatible `/v1/audio/speech` API on a **user-configured** endpoint (default `http://127.0.0.1:8880/v1/`; localhost, LAN, or remote). An optional **API key** can be stored with the URL and is sent to the server as a `Bearer` token; leave it empty for keyless servers.
 - **Chrome & Firefox (MV3)** — separate builds under `dist/chrome` and `dist/firefox`.
 - **Selection or whole article** — context menus “Send to Kokoro TTS” (selection) and “Read Article with Kokoro TTS” (Readability-based article extract).
 - **Stream or download** — stream audio into the overlay player, or download a file. Server audio starts while the sentence still arrives; if the browser or the server's format does not allow that, it starts once the sentence is complete.
@@ -130,7 +130,7 @@ Other commands:
 
 ## Usage
 
-1. Configure the API base URL in the popup (default `http://127.0.0.1:8880/v1/`) and ensure Kokoro-FastAPI is reachable.
+1. Configure the API base URL in the popup (default `http://127.0.0.1:8880/v1/`) and ensure Kokoro-FastAPI is reachable. If your server requires a key, enter it in **API Key** — it is sent as a `Bearer` token with every request.
 2. **Highlighted text:** select text → right-click → **Send to Kokoro TTS**.
 3. **Whole article:** right-click the page → **Read Article with Kokoro TTS** (or use the read-article shortcut).
 4. Choose **Stream** or **Download** in settings; adjust voice mixer, speed, volume, and normalization as needed.

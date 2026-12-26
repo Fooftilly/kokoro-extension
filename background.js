@@ -167,7 +167,13 @@ async function probeLocalToolbarStatus(backend, settings) {
     }
 }
 
-async function probeFastApiToolbarStatus(apiUrl) {
+/** Optional Kokoro API key as a Bearer authorization header (empty sends none). */
+function fastApiAuthHeaders(apiKey) {
+    const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+    return key ? { Authorization: 'Bearer ' + key } : {};
+}
+
+async function probeFastApiToolbarStatus(apiUrl, apiKey) {
     let normalized = apiUrl;
     if (!normalized.endsWith('/')) normalized += '/';
 
@@ -175,7 +181,10 @@ async function probeFastApiToolbarStatus(apiUrl) {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 3000);
         try {
-            return await fetch(url, { signal: controller.signal });
+            return await fetch(url, {
+                signal: controller.signal,
+                headers: fastApiAuthHeaders(apiKey),
+            });
         } finally {
             clearTimeout(timeoutId);
         }
@@ -210,7 +219,10 @@ async function probeFastApiToolbarStatus(apiUrl) {
         const timeoutId = setTimeout(() => controller.abort(), 3000);
         try {
             const modelsUrl = new URL('models', normalized).href;
-            const resp = await fetch(modelsUrl, { signal: controller.signal });
+            const resp = await fetch(modelsUrl, {
+                signal: controller.signal,
+                headers: fastApiAuthHeaders(apiKey),
+            });
             if (resp.ok) {
                 const json = await resp.json();
                 if (json && Array.isArray(json.data)) connected = true;
@@ -241,6 +253,7 @@ const checkApiStatus = async () => {
                 pendingToolbarCheck = false;
                 const settings = await browser.storage.sync.get({
                     apiUrl: 'http://127.0.0.1:8880/v1/',
+                    apiKey: '',
                     ttsBackend: TtsProviders.FASTAPI,
                     mediaPipeVariant: 'cpu',
                     onnxVoiceAsset: 'voices/af.bin',
@@ -262,7 +275,7 @@ const checkApiStatus = async () => {
                     // Do not probe an HTTP server when a local engine was selected.
                     status = await probeLocalToolbarStatus(backend, settings);
                 } else {
-                    status = await probeFastApiToolbarStatus(settings.apiUrl);
+                    status = await probeFastApiToolbarStatus(settings.apiUrl, settings.apiKey);
                 }
 
                 // If prefs changed during the probe, skip applying the stale result
@@ -350,6 +363,7 @@ browser.alarms.onAlarm.addListener((alarm) => {
 browser.storage.onChanged.addListener((changes, area) => {
     if (area === 'sync' && (
         changes.apiUrl ||
+        changes.apiKey ||
         changes.ttsBackend ||
         changes.mediaPipeVariant ||
         changes.onnxVoiceAsset
@@ -503,7 +517,8 @@ function downloadSelection(text, settings, apiUrl, title) {
         const response = await fetch(new URL('audio/speech', apiUrl).href, {
             method: 'POST',
             headers: {
-                'Content-Type': 'application/json'
+                'Content-Type': 'application/json',
+                ...fastApiAuthHeaders(settings.apiKey),
             },
             body: JSON.stringify(body)
         });
@@ -550,6 +565,7 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
     // Get settings
     const settings = await browser.storage.sync.get({
         apiUrl: 'http://127.0.0.1:8880/v1/',
+        apiKey: '',
         ttsBackend: TtsProviders.FASTAPI,
         mediaPipeVariant: 'cpu',
         // Without a default, get() leaves the key out. Empty falls back to localVoice.
@@ -600,7 +616,9 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
     if (backend === TtsProviders.FASTAPI) {
         try {
             const statusUrl = new URL('models', apiUrl).href;
-            const statusResp = await fetch(statusUrl);
+            const statusResp = await fetch(statusUrl, {
+                headers: fastApiAuthHeaders(settings.apiKey),
+            });
             if (!statusResp.ok) {
                 console.warn("Status check returned " + statusResp.status);
             }
@@ -769,7 +787,10 @@ async function fetchTtsAudio(request) {
         ttsFetchControllers.set(requestId, fetchController);
     }
     try {
-        const selected = await browser.storage.sync.get({ ttsBackend: TtsProviders.FASTAPI });
+        const selected = await browser.storage.sync.get({
+            ttsBackend: TtsProviders.FASTAPI,
+            apiKey: '',
+        });
         const selectedBackend = TtsProviders.resolveBackend(selected.ttsBackend);
         const requestedBackend = TtsProviders.resolveBackend(request.backend);
         if (selectedBackend !== TtsProviders.FASTAPI ||
@@ -786,7 +807,10 @@ async function fetchTtsAudio(request) {
         const started = performance.now();
         const response = await fetch(request.endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                ...fastApiAuthHeaders(selected.apiKey),
+            },
             body: JSON.stringify(request.payload),
             signal: fetchController.signal,
         });
