@@ -571,20 +571,27 @@ export class AudioManager {
         if (!data.pendingApiUrl) throw new Error('Missing API URL');
         const endpoint = new URL('audio/speech', data.pendingApiUrl).href;
         const captioned = this.captionedEndpoint(data, entry);
-        if (!captioned) return this.requestAudio(endpoint, text, data, onRequestStart, { entry });
         try {
-            const url = await this.requestAudio(captioned, text, data, onRequestStart,
-                { entry, wantsWords: true });
-            if (!entry.words.length && /\p{L}/u.test(text)) this.serversWithoutWords.add(data.pendingApiUrl);
+            if (!captioned) return await this.requestAudio(endpoint, text, data, onRequestStart, { entry });
+            const spoken = await this.captionedAudio(captioned, text, data, onRequestStart, entry);
+            const url = spoken || await this.requestAudio(endpoint, text, data, () => {}, { entry });
+            // The server works, but not with word times. Don't ask it again for each sentence.
+            if (!entry.words?.length && /\p{L}/u.test(text)) this.serversWithoutWords.add(data.pendingApiUrl);
             return url;
+        } catch (error) {
+            entry?.clip?.fail(error);
+            throw error;
+        }
+    }
+
+    /** Speech with the times of its words, or null if the usual request has to do. */
+    async captionedAudio(endpoint, text, data, onRequestStart, entry) {
+        try {
+            return await this.requestAudio(endpoint, text, data, onRequestStart, { entry, wantsWords: true });
         } catch (error) {
             // Not after a part of it was played.
             if (error.name === 'AbortError' || entry.clip?.bytes) throw error;
-            entry.words = null;
-            const url = await this.requestAudio(endpoint, text, data, () => {}, { entry });
-            // The server works, but not with word times. Don't ask it again for each sentence.
-            this.serversWithoutWords.add(data.pendingApiUrl);
-            return url;
+            return null;
         }
     }
 
@@ -620,10 +627,6 @@ export class AudioManager {
             const url = result.dataUrl || this.completeClip(clip, result.sentBytes);
             if (wantsWords) entry.words = result.words || clip.words;
             return url;
-        } catch (error) {
-            // Without a first piece, the usual request follows, with the same clip.
-            if (!wantsWords || clip?.bytes || error.name === 'AbortError') clip?.fail(error);
-            throw error;
         } finally {
             closePort?.();
             if (entry && entry.remoteRequestId === requestId) {
