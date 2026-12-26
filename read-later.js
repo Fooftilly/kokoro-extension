@@ -17,7 +17,7 @@
 
     /** Images and tables would load from the website later, so they are not kept. */
     const KEPT_BLOCK = /^(?:text|h[1-6]|list-item|code)$/;
-    const KEPT_FIELDS = ['type', 'content', 'role', 'depth', 'listType', 'isQuote'];
+    const KEPT_FIELDS = ['type', 'content', 'role', 'depth', 'listType', 'number', 'isContinued', 'isQuote'];
 
     const textKey = (id) => TEXT_KEY_PREFIX + id;
     /** Where the reader keeps the position in this article (reader-progress.js). */

@@ -55,6 +55,16 @@ describe('reading list storage (#201)', () => {
         expect(store['readLaterText:' + first.id]).toBeDefined();
     });
 
+    test('a list keeps its numbers (#404)', async () => {
+        const content = [
+            { type: 'list-item', content: 'Clean up', depth: 0, listType: 'ol', number: 4 },
+            { type: 'list-item', content: 'Remove it.', depth: 0, listType: 'ol', isContinued: true },
+        ];
+        const { item } = await ReadLater.addArticle(storage, {
+            title: 'A', url: 'https://a.test/', text: 'A', content: content.map(b => ({ ...b, html: '<b>x</b>' })) }, 'saved');
+        expect(store['readLaterText:' + item.id]).toEqual(content);
+    });
+
     test('empty and too long articles are refused', async () => {
         await expect(add('A', { text: '  ' })).rejects.toThrow(/no article text/);
         await expect(add('A', { text: 'a'.repeat(ReadLater.MAX_ARTICLE_CHARACTERS + 1) }))

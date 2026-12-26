@@ -562,7 +562,7 @@ export class AudioManager {
                     model: 'kokoro',
                     input: text,
                     voice: data.pendingVoice,
-                    response_format: 'mp3',
+                    response_format: entry?.responseFormat || 'mp3',
                     speed: 1.0,
                     normalization_options: data.pendingNormalizationOptions,
                 },
@@ -602,12 +602,14 @@ export class AudioManager {
     /**
      * Synthesize one export utterance without touching the playback sentence
      * list or index-keyed cache (#197 entire-document). Shares the same
-     * provider / request lanes as normal playback.
+     * provider / request lanes as normal playback. The Kokoro server gives the
+     * `responseFormat`; the local backends always give WAV.
      */
     async exportAudioForText(text, {
         settings = null,
         signal = null,
         onSynthesisStart = null,
+        responseFormat = 'mp3',
     } = {}) {
         if (typeof text !== 'string' || !text.trim()) {
             throw new TypeError('Export text required');
@@ -618,7 +620,7 @@ export class AudioManager {
         const entry = {
             promise: null, evicted: false, url: null,
             pending: true, speculative: false, executing: false,
-            settingsKey: null, remoteRequestId: null,
+            settingsKey: null, remoteRequestId: null, responseFormat,
         };
         const onAbort = () => {
             // Cancel before marking evicted — cancelPendingSynthesis no-ops

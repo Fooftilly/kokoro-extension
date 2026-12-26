@@ -1,4 +1,4 @@
-import { processContent } from './text-processor.js';
+import { isEnglishVoice, processContent } from './text-processor.js';
 import { findSkippedBlocks, normalizeSkipRules } from './skip-rules.js';
 import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
@@ -9,6 +9,7 @@ import {
     assertExportBounds,
     listAvailableScopes,
     runScopedAudioExport,
+    wavFromServerPcm,
 } from './audio-export.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
@@ -622,6 +623,30 @@ function exportSourceKind() {
     return 'article';
 }
 
+const EXPORT_SCOPE_LABELS = Object.freeze({
+    [EXPORT_SCOPE.SENTENCE]: 'Current sentence',
+    [EXPORT_SCOPE.CHAPTER]: 'Current chapter',
+    [EXPORT_SCOPE.ARTICLE]: 'Full article',
+    [EXPORT_SCOPE.DOCUMENT]: 'Entire document',
+});
+
+/** Ending of an export choice that joins the audio of the server into one WAV file. */
+const ONE_FILE = ':one-file';
+
+/** One choice for the scope, or one for each format that the server has for it. */
+function exportOptions(scope, hasFormats) {
+    const option = (ending, format) => {
+        const element = document.createElement('option');
+        element.value = scope.id + ending;
+        element.disabled = scope.available !== true;
+        element.textContent = (EXPORT_SCOPE_LABELS[scope.id] || scope.id) + format;
+        return element;
+    };
+    return hasFormats && scope.id !== EXPORT_SCOPE.SENTENCE
+        ? [option('', ' (MP3 files)'), option(ONE_FILE, ' (one WAV)')]
+        : [option('', '')];
+}
+
 function refreshExportScopeOptions() {
     if (!exportScopeSelect) return;
     const previous = exportScopeSelect.value || EXPORT_SCOPE.SENTENCE;
@@ -629,34 +654,26 @@ function refreshExportScopeOptions() {
         sourceKind: exportSourceKind(),
         documentExportAvailable,
     });
-    exportScopeSelect.textContent = '';
-    for (const scope of scopes) {
+    // The server gives MP3, which cannot be joined, or raw samples, which can (#412).
+    const hasFormats = !!sessionAudioSettings &&
+        resolveExportBackend(sessionAudioSettings) === 'fastapi';
+    exportScopeSelect.replaceChildren(...scopes
         // Hide unavailable Entire-document for PDF rather than leaving a
         // disabled dead option in the Save Audio menu.
-        if (scope.id === EXPORT_SCOPE.DOCUMENT && scope.available !== true) {
-            continue;
-        }
-        const option = document.createElement('option');
-        option.value = scope.id;
-        option.disabled = scope.available !== true;
-        if (scope.id === EXPORT_SCOPE.SENTENCE) {
-            option.textContent = 'Current sentence';
-        } else if (scope.id === EXPORT_SCOPE.CHAPTER) {
-            option.textContent = 'Current chapter';
-        } else if (scope.id === EXPORT_SCOPE.ARTICLE) {
-            option.textContent = 'Full article';
-        } else if (scope.id === EXPORT_SCOPE.DOCUMENT) {
-            option.textContent = 'Entire document';
-            option.title = scope.reason || '';
-        } else {
-            option.textContent = scope.id;
-        }
-        exportScopeSelect.appendChild(option);
-    }
-    const availableIds = scopes.filter(s => s.available).map(s => s.id);
-    exportScopeSelect.value = availableIds.includes(previous)
+        .filter(scope => scope.id !== EXPORT_SCOPE.DOCUMENT || scope.available === true)
+        .flatMap(scope => exportOptions(scope, hasFormats)));
+    const available = [...exportScopeSelect.options].filter(option => !option.disabled)
+        .map(option => option.value);
+    exportScopeSelect.value = available.includes(previous)
         ? previous
-        : (availableIds[0] || EXPORT_SCOPE.SENTENCE);
+        : (available[0] || EXPORT_SCOPE.SENTENCE);
+}
+
+/** What to save, and whether the audio of the server becomes one file. */
+function chosenExport() {
+    const value = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    const isOneFile = value.endsWith(ONE_FILE);
+    return { scope: isOneFile ? value.slice(0, -ONE_FILE.length) : value, isOneFile };
 }
 
 function maxOutstandingExportDownloads() {
@@ -939,12 +956,13 @@ const ONNX_NOTHING_TO_READ =
 
 /** ONNX is English-only: one sentence in another script would stop it. */
 function processContentForBackend(blocks, segmenter, settingsSnapshot, chapterPlan = {}) {
-    return resolveExportBackend(settingsSnapshot) === 'onnx'
-        ? processContent(blocks, segmenter, {
-            latinOnly: true, keepWordHyphens: true, keepAccents: true,
-            skipRules: activeSkipRules(), ...chapterPlan,
-        })
-        : processContent(blocks, segmenter, { skipRules: activeSkipRules(), ...chapterPlan });
+    const backend = resolveExportBackend(settingsSnapshot);
+    const voice = settingsSnapshot[backend === 'mediapipe' ? 'pendingLocalVoice' : 'pendingVoice'];
+    return processContent(blocks, segmenter, {
+        ...(backend === 'onnx' ? { latinOnly: true, keepWordHyphens: true, keepAccents: true }
+            : { isEnglish: isEnglishVoice(voice) }),
+        skipRules: activeSkipRules(), ...chapterPlan,
+    });
 }
 
 /** What the popup says to skip, and whether this document is read in full anyway. */
@@ -1050,7 +1068,7 @@ function canStartSaveAudioExport() {
         setExportUiBusy(false);
         return false;
     }
-    const scope = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    const { scope } = chosenExport();
     // Entire-document collection decides readability; an image-only opening
     // chapter must not block Save when later chapters have speakable text.
     if (!sentences.length &&
@@ -1176,6 +1194,7 @@ async function executeScopedSaveAudioExport({
     controller,
     exportGeneration,
     scope,
+    isOneFile,
     exportCurrentIndex,
     exportSentences,
     saved,
@@ -1226,7 +1245,8 @@ async function executeScopedSaveAudioExport({
         }
     }
 
-    const fetchAudioBytes = scope === EXPORT_SCOPE.DOCUMENT
+    // The player has only MP3 of the server, so PCM is always asked for anew.
+    const fetchAudioBytes = scope === EXPORT_SCOPE.DOCUMENT || isOneFile
         ? async (index) => {
             if (!isExportSessionLive(
                 controller, exportGeneration, settingsSnapshot)) {
@@ -1247,6 +1267,7 @@ async function executeScopedSaveAudioExport({
                         onSynthesisStart: (entry) => {
                             exportOwnedEntry = entry;
                         },
+                        responseFormat: isOneFile ? 'pcm' : 'mp3',
                     }),
                     controller.signal,
                 );
@@ -1259,13 +1280,11 @@ async function executeScopedSaveAudioExport({
                     controller, exportGeneration, settingsSnapshot)) {
                     throwIfExportCancelled();
                 }
+                const audio = isOneFile
+                    ? { bytes: wavFromServerPcm(fetched), contentType: 'audio/wav' } : fetched;
                 const release = synthesized.release;
                 synthesized = null; // ownership transferred to the orchestrator
-                return {
-                    bytes: fetched.bytes,
-                    contentType: fetched.contentType,
-                    release,
-                };
+                return { ...audio, release };
             } catch (error) {
                 synthesized?.release?.();
                 throw error;
@@ -1290,6 +1309,7 @@ async function executeScopedSaveAudioExport({
         }),
         sentences: sentencesForExport,
         backend: resolveExportBackend(settingsSnapshot),
+        isOneFile,
         title: titleForExport,
         signal: controller.signal,
         isSessionValid: () =>
@@ -1318,7 +1338,7 @@ async function executeScopedSaveAudioExport({
 /** Run one Save Audio click: fence generation, synthesize, download. */
 async function handleSaveAudioExportClick() {
     if (!canStartSaveAudioExport()) return;
-    const scope = exportScopeSelect?.value || EXPORT_SCOPE.SENTENCE;
+    const { scope, isOneFile } = chosenExport();
     const controller = new AbortController();
     exportAbortController = controller;
     // Fence chapter/document reloads: initialize() bumps generation via clear().
@@ -1342,6 +1362,7 @@ async function handleSaveAudioExportClick() {
             controller,
             exportGeneration,
             scope,
+            isOneFile,
             exportCurrentIndex,
             exportSentences,
             saved,
@@ -1354,7 +1375,7 @@ async function handleSaveAudioExportClick() {
 }
 
 // Scoped export (#197): sentence / chapter / article from the loaded player
-// content. Local backends merge WAV; FastAPI downloads separate MP3 parts.
+// content. Local backends merge WAV; FastAPI downloads separate MP3 parts, or merges PCM.
 if (saveAudioBtn) {
     saveAudioBtn.addEventListener('click', () => {
         void handleSaveAudioExportClick();
@@ -2074,6 +2095,9 @@ function createOverlayListItemContainer(block, listState) {
     }
     const container = document.createElement('li');
     container.style.marginBottom = '8px';
+    // Code between two items ends the list here, but not its numbers.
+    if (block.number !== undefined) container.value = block.number;
+    if (block.isContinued) container.style.listStyleType = 'none';
     listState.currentList.appendChild(container);
     return container;
 }

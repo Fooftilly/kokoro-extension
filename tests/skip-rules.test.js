@@ -171,6 +171,13 @@ describe('skip rules (#203)', () => {
         expect(result.sentences.map((s) => s.sourceText).join(' ')).toMatch(/Story\..*One.*Two/);
     });
 
+    test('code in a list item of an HTML file is skipped, and the text around it is read apart (#405)', () => {
+        const html = '<ol><li><p>Install it with this:</p><pre>npm install</pre><p>Then wait until it ends.</p></li></ol>';
+        const blocks = parseTextDocument('html', html);
+        expect(spoken(blocks)).toEqual(['Install it with this:', 'Then wait until it ends.']);
+        expect(spoken(blocks, {})).toEqual(['Install it with this:', 'npm install', 'Then wait until it ends.']);
+    });
+
     test('note marks in an HTML file are not read, and its text stays escaped', () => {
         const mark = '<sup><a href="#f1">1</a></sup>';
         const blocks = parseTextDocument('html',

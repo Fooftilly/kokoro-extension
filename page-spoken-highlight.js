@@ -176,9 +176,10 @@
 
     /**
      * Text that stands directly in `element` before, between or after its blocks,
-     * as the article reader has it: one entry for each run (#372).
+     * as the article reader has it: one entry for each run (#372). With `isInlineSearched`,
+     * also text in an element that is no block but has one in it: `<a>News <h3>Title</h3></a>`.
      */
-    function looseTexts(element, blockSelector, isLeftOut = () => false) {
+    function looseTexts(element, blockSelector, isLeftOut = () => false, isInlineSearched = false) {
         const texts = [];
         let run = [];
         const finishRun = () => {
@@ -187,11 +188,17 @@
             if (/[\p{L}\p{N}]/u.test(text)) texts.push(text);
             run = [];
         };
-        for (const node of element.childNodes) {
-            if (node.nodeType === 1 && isLeftOut(node)) continue;
-            if (node.nodeType === 1 && (node.matches(blockSelector) || node.querySelector(blockSelector))) finishRun();
-            else run.push(node);
-        }
+        const addNode = (node) => {
+            if (node.nodeType === 1 && isLeftOut(node)) return;
+            if (node.nodeType !== 1 || !(node.matches(blockSelector) || node.querySelector(blockSelector))) {
+                run.push(node);
+            } else if (isInlineSearched && !node.matches(blockSelector)) {
+                node.childNodes.forEach(addNode);
+            } else {
+                finishRun();
+            }
+        };
+        element.childNodes.forEach(addNode);
         finishRun();
         return texts;
     }
