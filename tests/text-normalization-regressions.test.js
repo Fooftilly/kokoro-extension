@@ -248,6 +248,18 @@ describe('text normalization regressions', () => {
             expect(speakOther(text)).toBe(text);
         });
 
+        test('gets numbers in the words of its language, but not where the user set a pronunciation (#447)', () => {
+            window.kokoroCustomPronunciations = { version: 1, rules: [{ match: '5 kg', replacement: 'cinco kilos', enabled: true }] };
+            try {
+                const [sentence] = processContent([{ type: 'text', content: 'Pesa 5 kg y mide 3 km.' }], segmenter,
+                    { isEnglish: false, voice: 'ef_dora' }).sentences;
+                expect(sentence.text).toBe('Pesa cinco kilos y mide 3 kilómetros.');
+                expect(sentence.sourceText).toBe('Pesa 5 kg y mide 3 km.');
+            } finally {
+                delete window.kokoroCustomPronunciations;
+            }
+        });
+
         test('gets Cyrillic and Greek in Latin letters', () => {
             expect(speakOther('«Живот» и λόγος.')).toBe('«Život» i logos.');
         });

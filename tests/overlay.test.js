@@ -1221,6 +1221,8 @@ describe('overlay.js logic', () => {
         const { processContent } = require('../text-processor.js');
         await withDocumentReaderOverlay(10, async () => {
             expect(processContent.mock.calls.at(-1)[2].isEnglish).toBe(isEnglish);
+            expect(processContent.mock.calls.at(-1)[2].voice).toBe(
+                { mediapipe: local, fastapi: server, onnx: undefined }[backend]);
         }, { pendingTtsBackend: backend, pendingLocalVoice: local, pendingVoice: server });
     });
 
