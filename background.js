@@ -599,7 +599,9 @@ async function handleTtsAction(tab, actionType, selectionText = "", selectionCon
             email_normalization: true,
             optional_pluralization_normalization: true,
             phone_normalization: true,
-            replace_remaining_symbols: true
+            replace_remaining_symbols: true,
+            remove_emoji: false,
+            caps_normalization: true,
         },
         customPronunciations: {}
     });

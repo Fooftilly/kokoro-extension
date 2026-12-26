@@ -965,7 +965,9 @@ function readNormalizationOptionsFromForm() {
         email_normalization: document.getElementById('norm_email').checked,
         optional_pluralization_normalization: document.getElementById('norm_plural').checked,
         phone_normalization: document.getElementById('norm_phone').checked,
-        replace_remaining_symbols: document.getElementById('norm_symbol').checked
+        replace_remaining_symbols: document.getElementById('norm_symbol').checked,
+        remove_emoji: document.getElementById('norm_emoji').checked,
+        caps_normalization: document.getElementById('norm_caps').checked,
     };
 }
 
@@ -1174,7 +1176,9 @@ const POPUP_SYNC_DEFAULTS = {
         email_normalization: true,
         optional_pluralization_normalization: true,
         phone_normalization: true,
-        replace_remaining_symbols: true
+        replace_remaining_symbols: true,
+        remove_emoji: false,
+        caps_normalization: true,
     },
     skipRules: {},
     customPronunciations: { version: 1, rules: [] },
@@ -1277,6 +1281,9 @@ function applyGeneralFormFields(items) {
     document.getElementById('norm_plural').checked = norm.optional_pluralization_normalization;
     document.getElementById('norm_phone').checked = norm.phone_normalization;
     document.getElementById('norm_symbol').checked = norm.replace_remaining_symbols;
+    // Settings saved before these options existed have the defaults of the server (#410).
+    document.getElementById('norm_emoji').checked = norm.remove_emoji === true;
+    document.getElementById('norm_caps').checked = norm.caps_normalization !== false;
 }
 
 function popupDefaults() {
