@@ -359,6 +359,7 @@ describe('ONNX English G2P punctuation and letters', () => {
             'zero Z IY1 R OW0', 'point P OY1 N T', 'one W AH1 N', 'two T UW1', 'three TH R IY1', 'four F AO1 R', 'five F AY1 V',
             'six S IH1 K S', 'eight EY1 T', 'nine N AY1 N', 'fifty F IH1 F T IY0', 'hundred HH AH1 N D R AH0 D',
             'sixty S IH1 K S T IY0', 'ninety N AY1 N T IY0', 'cents S EH1 N T S', 'minus M AY1 N AH0 S',
+            'plus P L AH1 S', 'or AO1 R', 'degrees D IH0 G R IY1 Z',
         ].join('\n'));
         const ZERO = phonemizeEnglish('0', words);
 
@@ -374,6 +375,8 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['a ".300 hitter"', 'a "0.300 hitter"'],
             ['a “.300 hitter”', 'a “0.300 hitter”'],
             ['(.5)', '(0.5)'],
+            ['.5%', '0.5%'],
+            ['±.5', '±0.5'],
             ['.5', '0.5'],
             ['".300"', '"0.300"'],
         ])('%s', (text, withZero) => {
@@ -381,7 +384,8 @@ describe('ONNX English G2P punctuation and letters', () => {
             expect(phonemizeEnglish(text, words)).toContain(ZERO);
         });
 
-        test.each(['Version 2.1.1', '192.168.1.1', '3.14', 'No.5', '(Smith).5', '... 5', '...5', '“no.”.5', 'the end".5'])(
+        test.each(['Version 2.1.1', '192.168.1.1', '3.14', 'No.5', '(Smith).5', '... 5', '...5', '“no.”.5', 'the end".5',
+            '5%.3 the end', '5°.3', 'the end».3'])(
             '%s has no zero', (text) => expect(phonemizeEnglish(text, words)).not.toContain(ZERO));
 
         test('50 cents', () => {
