@@ -601,7 +601,8 @@ async function downloadPinnedSentence(url, filename, release, {
  * the file for it. Same contract as downloadPinnedSentence with awaitTerminal.
  */
 async function saveThroughBackground(blob, request, release, signal) {
-    const id = crypto.randomUUID();
+    // Not randomUUID(): it is missing in a page without HTTPS.
+    const id = [...crypto.getRandomValues(new Uint32Array(4))].join('-');
     const send = message => browser.runtime.sendMessage({ ...message, id });
     const cancel = () => void send({ action: 'CANCEL_SAVE_FILE' }).catch(() => {});
     const saved = send({ action: 'SAVE_FILE', blob, ...request })
