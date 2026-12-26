@@ -278,9 +278,16 @@ function letterA(word, { input, offset }) {
     if (word === 'As') return besideAnd ? withSuffixS(LETTER_NAMES.A) : null;
     // The article has a small letter inside a sentence. In a title ("A Man and
     // A Plan") the next word has a capital too.
-    const inSentence = /[a-z\d],?\s+$/i.test(input.slice(Math.max(0, start - 4), start)) &&
-        /^(?:\s+[a-z]|\s*(?:[.,!?;:)"”]|$))/.test(input.slice(offset, offset + 4));
-    return besideAnd || inSentence ? LETTER_NAMES.A : null;
+    const before = input.slice(Math.max(0, start - 4), start);
+    const after = input.slice(offset, offset + 4);
+    const inSentence = /[a-z\d],?\s+$/i.test(before) &&
+        /^(?:\s+[a-z]|\s*(?:[.,!?;:)"”]|$))/.test(after);
+    // "Audi A3", and "A 4" where text-processor.js has split "A4". Nothing before
+    // it means a title or the start of a sentence ("A 5-year plan failed.").
+    const beforeNumber = /[a-z\d],?\s+$/i.test(before) && /^\s\d/.test(after);
+    // Initials: "A. A. Milne", "by A. Milne". The article is never followed by a dot.
+    const initial = /^\.\s*[A-Z]/.test(input.slice(offset, offset + 16));
+    return besideAnd || inSentence || beforeNumber || initial ? LETTER_NAMES.A : null;
 }
 
 function readWord(scan, dictionary) {
@@ -289,6 +296,11 @@ function readWord(scan, dictionary) {
     if (!word) return false;
     const start = scan.offset;
     scan.offset += word.length;
+    // "AT&T" is read as the letters A and T, not as the word "at".
+    if (word === 'AT' && scan.input[scan.offset] === '&') {
+        scan.tokens.push(...letterTokens(word));
+        return true;
+    }
     const inCapitals = isInCapitals(scan, start, scan.offset, dictionary);
     const letters = abbreviationTokens(word, inCapitals);
     if (letters) {
