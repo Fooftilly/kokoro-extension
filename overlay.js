@@ -1406,6 +1406,13 @@ window.addEventListener('message', (event) => {
         pause();
         activePlayer.stop();
     } else if (event.source === window.parent && event.origin === window.location.origin &&
+        event.data === 'STOP_KOKORO_CHAPTER') {
+        // Its text is not shown any more. Nobody asked for a pause, so the next
+        // chapter may start by itself and the sleep timer goes on (#377).
+        navigationRequestId++;
+        spinnerEl.style.display = 'none';
+        pause();
+    } else if (event.source === window.parent && event.origin === window.location.origin &&
         event.data === 'RESUME_READER_AUTOPLAY') {
         readerPauseRequested = false;
         awaitingNextChapter = false; // a new document replaces that chapter
@@ -1882,6 +1889,12 @@ function findStartSentence(startBlock, sentenceInBlock) {
     return index;
 }
 
+/** Play in a chapter without text, such as one that could not be loaded, reads on (#376). */
+function canPassEmptyChapter() {
+    return sentences.length === 0 && continuousReaderEnabled && !isLastChapter &&
+        !readerSnapshot?.pendingIsReadingList && Number.isSafeInteger(activeReaderRevision);
+}
+
 /** The reading list can go on to its next article (#201). */
 function reportPlaybackFailure() {
     if (!Number.isSafeInteger(activeReaderRevision)) return;
@@ -2185,6 +2198,13 @@ function showPlaybackEnd() {
 
 function resume() {
     reachedEnd = false;
+    if (canPassEmptyChapter()) {
+        isPaused = false;
+        playPauseBtn.textContent = 'Pause';
+        syncPlayPauseLabel();
+        requestNextChapter();
+        return;
+    }
     if (loadedIndex !== currentIndex) {
         // The element still holds an earlier sentence, or none.
         void navigate(currentIndex, true, loadingPosition);
