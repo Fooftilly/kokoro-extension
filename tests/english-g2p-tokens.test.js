@@ -222,7 +222,7 @@ describe('ONNX English G2P punctuation and letters', () => {
             'led L EH1 D', 'tell T EH1 L', 'now N AW1', 'he HH IY1', 'is IH1 Z', 'left L EH1 F T', 'and AE1 N D',
             're R EY1', 'do D UW1', 'mi M IY1', 'enter EH1 N T ER0', 'research R IY0 S ER1 CH', 'a AH0', 'grade G R EY1 D',
             'plan P L AE1 N', 'man M AE1 N', 'one W AH1 N', 'day D EY1', 'known N OW1 N', 'well W EH1 L',
-            'nato N EY1 T OW0', 'ice AY1 S', 'minus M AY1 N AH0 S', 'five F AY1 V', 'an AE1 N', "'s EH1 S",
+            'nato N EY1 T OW0', 'ice AY1 S', 'minus M AY1 N AH0 S', 'five F AY1 V', 'at AE1 T', 'an AE1 N', "'s EH1 S",
         ].join('\n'));
         const spell = (text) => phonemizeEnglish(text, words, { spellUnknownWords: true });
         const [US, UN, WHO, IT] = ['jˈu ˈɛs', 'jˈu ˈɛn', 'dˈʌbəlju ˈeɪʧ ˈoʊ', 'ˈaɪ tˈi'];
@@ -277,7 +277,15 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['Plan A met.', 'plˈæn ˈeɪ mˈɛt.'],
             ['He met plan A.', 'hˈi mˈɛt plˈæn ˈeɪ.'],
             ['Plan five, A and one', 'plˈæn fˈaɪv, ˈeɪ ˈænd wˈʌn'],
+            // Before a mark, and before a number (#386).
+            ['A. A. Mi met us.', 'ˈeɪ. ˈeɪ. mˈi mˈɛt ˈʌs.'],
+            ['He met A. A. Mi.', 'hˈi mˈɛt ˈeɪ. ˈeɪ. mˈi.'],
+            ['A, one and five', 'ˈeɪ, wˈʌn ˈænd fˈaɪv'],
+            ['A5 is one', 'ˈeɪ fˈaɪv ˈɪz wˈʌn'],
+            ['He met A 5.', 'hˈi mˈɛt ˈeɪ fˈaɪv.'],
             // The article.
+            ['A 5 man plan', 'ə fˈaɪv mˈæn plˈæn'],
+            ['A... man', 'ə... mˈæn'],
             ['A man left', 'ə mˈæn lˈɛft'],
             ['He left. A man met us.', 'hˈi lˈɛft. ə mˈæn mˈɛt ˈʌs.'],
             ['He left (A man met us).', 'hˈi lˈɛft (ə mˈæn mˈɛt ˈʌs).'],
@@ -285,6 +293,21 @@ describe('ONNX English G2P punctuation and letters', () => {
             ['one-a-day', 'wˈʌn ə dˈeɪ'],
             ['ONE-A-DAY', 'wˈʌn ə dˈeɪ'],
         ])('the letter A or the article: %s (#339)', (text, expected) => {
+            expect(spell(text)).toBe(expected);
+        });
+
+        test('"AT&T" has letters, and "at" is a word (#386)', () => {
+            expect(spell('AT&T met us.')).toBe('ˈeɪ tˈi ˈænd tˈi mˈɛt ˈʌs.');
+            expect(spell('MET US AT ONE')).toBe('mˈɛt ˈʌs ˈæt wˈʌn');
+        });
+
+        test.each([
+            ['The Zvi A 1 met us.', 'ðə zˈi vˈi ˈaɪ ˈeɪ wˈʌn mˈɛt ˈʌs.'],
+            ['He met Zvi A 1.', 'hˈi mˈɛt zˈi vˈi ˈaɪ ˈeɪ wˈʌn.'],
+            ['Who Left A 1-Man Plan', 'hˈu lˈɛft ə wˈʌn mˈæn plˈæn'],
+            ['Met A 5 Man Plan', 'mˈɛt ə fˈaɪv mˈæn plˈæn'],
+            ['AT & T met us.', 'ˈeɪ tˈi ˈænd tˈi mˈɛt ˈʌs.'],
+        ])('A before a separate number in a sentence or a title: %s (#386)', (text, expected) => {
             expect(spell(text)).toBe(expected);
         });
 
@@ -325,6 +348,49 @@ describe('ONNX English G2P punctuation and letters', () => {
 
         test('one hyphen in a word or before a number does not change (#340)', () => {
             expect(spell('Well-known -5')).toBe('wˈɛl nˈoʊn mˈaɪnəs fˈaɪv');
+        });
+    });
+
+    describe('titles before a name (#385)', () => {
+        const words = parseEnglishLexicon([
+            'dr D R AY1 V', 'st S T R IY1 T', 'mr M IH1 S T ER0', 'gen JH EH1 N', 'doctor D AA1 K T ER0', 'saint S EY1 N T',
+            'professor P R AH0 F EH1 S ER0', 'lieutenant L UW0 T EH1 N AH0 N T', 'colonel K ER1 N AH0 L',
+            'general JH EH1 N ER0 AH0 L', 'king K IH1 NG', 'john JH AA1 N', 'main M EY1 N', 'mount M AW1 N T', 'elm EH1 L M',
+            'ask AE1 S K', 'on AA1 N', 'he HH IY1', 'met M EH1 T', 'the DH AH0', 'end EH1 N D', 'second S EH1 K AH0 N D',
+            'and AE1 N D', 'with W IH1 DH', 'monday M AH1 N D IY0', 'to T UW1', 'nobody N OW1 B AA2 D IY0', 'an AE1 N', 'a AH0', 'wall W AO1 L',
+        ].join('\n'));
+        const [DOCTOR, SAINT, KING, JOHN] = ['dˈɑktɚ', 'sˈeɪnt', 'kˈɪŋ', 'ʤˈɑn'];
+
+        test.each([
+            ['Dr. King met St. John.', `${DOCTOR} ${KING} mˈɛt ${SAINT} ${JOHN}.`],
+            ['He met Prof. King and Mr. John.', `hˈi mˈɛt pɹəfˈɛsɚ ${KING} ˈænd mˈɪstɚ ${JOHN}.`],
+            ['Lt. Col. King met Gen. John.', `lutˈɛnənt kˈɚnəl ${KING} mˈɛt ʤˈɛnɚəl ${JOHN}.`],
+            ['Ask Dr. King. Ask Dr John.', `ˈæsk ${DOCTOR} ${KING}. ˈæsk ${DOCTOR} ${JOHN}.`],
+            ['He met Mount St. John.', `hˈi mˈɛt mˈaʊnt ${SAINT} ${JOHN}.`],
+            ['He met John Dr King and Mr St John.', `hˈi mˈɛt ${JOHN} ${DOCTOR} ${KING} ˈænd mˈɪstɚ ${SAINT} ${JOHN}.`],
+            ['DR. KING MET ST. JOHN.', `${DOCTOR} ${KING} mˈɛt ${SAINT} ${JOHN}.`],
+            ['He met John with Dr. King and with St. John.',
+                `hˈi mˈɛt ${JOHN} wˈɪð ${DOCTOR} ${KING} ˈænd wˈɪð ${SAINT} ${JOHN}.`],
+            ['On Monday Dr. King met St. John.', `ˈɑn mˈʌndi ${DOCTOR} ${KING} mˈɛt ${SAINT} ${JOHN}.`],
+            ['On Monday St. John met King.', `ˈɑn mˈʌndi ${SAINT} ${JOHN} mˈɛt ${KING}.`],
+            ['On Elm Main Dr. King met John.', `ˈɑn ˈɛlm mˈeɪn ${DOCTOR} ${KING} mˈɛt ${JOHN}.`],
+            ['Dr. A. King met Dr. An John and Dr. He.', `${DOCTOR} ˈeɪ. ${KING} mˈɛt ${DOCTOR} ˈæn ${JOHN} ˈænd ${DOCTOR} hˈi.`],
+            ['With Dr. An King he met the Dr. He.', `wˈɪð ${DOCTOR} ˈæn ${KING} hˈi mˈɛt ðə ${DOCTOR} hˈi.`],
+            ['The Dr. He met John.', `ðə ${DOCTOR} hˈi mˈɛt ${JOHN}.`],
+            ['The second St. John met King.', `ðə sˈɛkənd ${SAINT} ${JOHN} mˈɛt ${KING}.`],
+            // Streets, and words that are no title.
+            ['Main St. King met John.', `mˈeɪn stɹˈit. ${KING} mˈɛt ${JOHN}.`],
+            ['The Wall St King met John.', `ðə wˈɔl stɹˈit ${KING} mˈɛt ${JOHN}.`],
+            ['He met John with Main St. King met John.', `hˈi mˈɛt ${JOHN} wˈɪð mˈeɪn stɹˈit. ${KING} mˈɛt ${JOHN}.`],
+            ['He met Elm Dr. Nobody met John.', `hˈi mˈɛt ˈɛlm dɹˈaɪv. nˈoʊbˌɑdi mˈɛt ${JOHN}.`],
+            ['He met John on Main St.', `hˈi mˈɛt ${JOHN} ˈɑn mˈeɪn stɹˈit.`],
+            ['On Main St. King met John.', `ˈɑn mˈeɪn stɹˈit. ${KING} mˈɛt ${JOHN}.`],
+            ['Main St. He met John.', `mˈeɪn stɹˈit. hˈi mˈɛt ${JOHN}.`],
+            ['On Elm Dr. The end.', 'ˈɑn ˈɛlm dɹˈaɪv. ðə ˈɛnd.'],
+            ['On second St. King met John.', `ˈɑn sˈɛkənd stɹˈit. ${KING} mˈɛt ${JOHN}.`],
+            ['Gen King met John.', `ʤˈɛn ${KING} mˈɛt ${JOHN}.`],
+        ])('%s', (text, expected) => {
+            expect(phonemizeEnglish(text, words)).toBe(expected);
         });
     });
 

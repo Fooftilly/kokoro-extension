@@ -273,36 +273,98 @@ function readNumberOrCode(scan, dictionary) {
 /** The A of "Q&A", "Q&As", "A&E" and "Vitamin A" is the letter, not the article. */
 function letterA(word, { input, offset }) {
     if (!/^As?$/.test(word)) return null;
+    // "A. A. Milne", "A, B and C": no article stands before a mark. "A... man" has one.
+    if (word === 'A' && /^(?:\.(?!\.)|[,;:)])/.test(input.slice(offset, offset + 2))) return LETTER_NAMES.A;
     const start = offset - word.length;
     const besideAnd = input[start - 1] === '&' || input[offset] === '&';
     if (word === 'As') return besideAnd ? withSuffixS(LETTER_NAMES.A) : null;
     // The article has a small letter inside a sentence. In a title ("A Man and
     // A Plan") the next word has a capital too.
-    const before = input.slice(Math.max(0, start - 4), start);
-    const after = input.slice(offset, offset + 4);
-    const inSentence = /[a-z\d],?\s+$/i.test(before) &&
-        /^(?:\s+[a-z]|\s*(?:[.,!?;:)"”]|$))/.test(after);
-    // "Audi A3", and "A 4" where text-processor.js has split "A4". Nothing before
-    // it means a title or the start of a sentence ("A 5-year plan failed.").
-    const beforeNumber = /[a-z\d],?\s+$/i.test(before) && /^\s\d/.test(after);
-    // Initials: "A. A. Milne", "by A. Milne". The article is never followed by a dot.
-    const initial = /^\.\s*[A-Z]/.test(input.slice(offset, offset + 16));
-    return besideAnd || inSentence || beforeNumber || initial ? LETTER_NAMES.A : null;
+    const inSentence = /[a-z\d],?\s+$/i.test(input.slice(Math.max(0, start - 4), start)) &&
+        /^(?:\s+[a-z]|\s*(?:[.,!?;:)"”]|$))/.test(input.slice(offset, offset + 4));
+    // "A-1" comes here as "A 1". After a small word ("the A 1 road") it is the
+    // letter. After a capitalized one it is the letter if the sentence goes on in
+    // small letters ("an Audi A 3 and"), not in a title ("Why A 4-Day Week Works").
+    const beforeNumber = /(?:^|\s)[a-z]+\s+$/.test(input.slice(Math.max(0, start - 20), start)) ?
+        /^\s+\d/.test(input.slice(offset, offset + 4)) :
+        /[A-Za-z\d],?\s+$/.test(input.slice(Math.max(0, start - 4), start)) &&
+            /^\s+\d+(?:\s+[a-z]|\s*[.,!?;:)])/.test(input.slice(offset, offset + 16));
+    return besideAnd || inSentence || beforeNumber ? LETTER_NAMES.A : null;
+}
+
+const TITLES = Object.freeze({
+    Capt: 'captain', Col: 'colonel', Dr: 'doctor', Gen: 'general', Gov: 'governor', Lt: 'lieutenant',
+    Maj: 'major', Mr: 'mr', Mrs: 'mrs', Ms: 'ms', Prof: 'professor', Rev: 'reverend', Sen: 'senator',
+    Sgt: 'sergeant', St: 'saint',
+});
+/** These are also words or names: "Gen Z", "Rev Up". */
+const TITLES_WITH_DOT = new Set(['Col', 'Gen', 'Gov', 'Maj', 'Rev', 'Sen']);
+/** Words that begin a sentence after "Main St.", and words before a name with "Saint" ("Mount St. Helens"). */
+const SENTENCE_START = new RegExp('^(?:After|All|An?|And|Any|Are|As|At|Before|Both|But|By|Did|Do|Does|Each|Every|Everybody|' +
+    'Everyone|Few|For|From|Had|Has|He|Her|Here|His|How|However|I|If|In|Is|It|Its|Later|Many|Most|My|No|Nobody|Not|Nothing|' +
+    'Now|On|Once|One|Our|She|Since|So|Some|Somebody|Someone|Soon|That|The|Their|Then|There|These|They|This|Those|To|Today|' +
+    "Two|Until|Was|We|Were|What|When|Where|While|Who|Why|With|You|Your)(?![\\w'’.])", 'i');
+const BEFORE_SAINT = /^(?:Cape|East|Fort|Gulf|Lake|Mount|Mt|New|North|Old|Point|Port|South|West|Mrs?|Ms|Prof|Dr)$/;
+/** "New York St. Patrick's Day": before these, "St." is a street only with "on" or a number. */
+const SAINT = new RegExp('^(?:Alban|Andrew|Anne?|Anthony|Augustine|Bart|Barbara|Basil|Benedict|Bernard|Catherine|Charles|' +
+    'Christopher|Clair|Clare|Clement|Cloud|Croix|David|Dominic|Elizabeth|Francis|George|Gregory|Helen|Ignatius|Ives|James|' +
+    'Jerome|John|Joseph|Jude|Kitts|Lawrence|Louis|Lucia|Luke|Margaret|Mark|Martin|Mary|Matthew|Michael|Moritz|Nicholas|' +
+    'Patrick|Paul|Peter|Petersburg|Philip|Sebastian|Stephen|Teresa|Thomas|Tropez|Valentine|Vincent)' +
+    "(?:['’]?s)?\\b", 'i');
+/** "On Friday St. Louis won", and with SENTENCE_START "When Dr. No came": no streets. */
+const DAY_OR_MONTH = /^(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July|August|(?:Septem|Octo|Novem|Decem)ber|Christmas|Easter)$/;
+const ORDINAL = '(?:(?<!\\b[Aa]t )first|second|third|(?:four|fif|six|seven|eigh|nin|ten|eleven|twelf|' +
+    '(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)tie|hundred)th)';
+const AFTER_ORDINAL = new RegExp(`\\b${ORDINAL}\\s+$`);
+const AFTER_NUMBER = /\d[a-z]*\s+(?:[A-Z][\w']*\s+){1,3}$/;
+const AFTER_PREPOSITION = /\b(?:[Oo]n|[Aa]long|[Oo]ff|[Dd]own|[Aa]cross|[Nn]ear)\s+(?:[A-Z][\w']*\s+){1,3}$/;
+
+/**
+ * Whether "St." or "Dr." is the end of an address: "to Main St.", "12 Elm Dr.",
+ * "42nd St." That needs a name or number before it. Without a number, a name
+ * after "Dr." is that of a doctor. docs/english-g2p-validation.md has the rules.
+ */
+function isStreet({ title, dot, before, after }) {
+    // But "the 50th St. Patrick's Day parade".
+    if (title === 'St' && AFTER_ORDINAL.test(before)) return !SAINT.test(after);
+    const name = /(?:^|\s)([A-Z][\w'’]*)\s+$/.exec(before)?.[1];
+    if (!name || SENTENCE_START.test(name) || DAY_OR_MONTH.test(name) || (title === 'St' && BEFORE_SAINT.test(name))) return false;
+    if (SENTENCE_START.test(after) || AFTER_NUMBER.test(before)) return true;
+    if (title === 'Dr') return false;
+    if (AFTER_PREPOSITION.test(before)) return true;
+    // Without a dot, "St" is mostly a saint: "Stuart St Clair".
+    return (Boolean(dot) || name === 'Wall') && /[a-z]/.test(name) && !SAINT.test(after);
+}
+
+/** "Dr. Smith" as "doctor Smith", without the pause that the dot would make (#385). */
+function readTitle(scan, dictionary) {
+    const [text, written, dot] = /^([A-Z][A-Za-z]{1,3})(\.?)(?=\s+[A-Z])/.exec(
+        scan.input.slice(scan.offset, scan.offset + 12)) || [];
+    if (!text || !startsToken(scan)) return false;
+    const title = written === written.toUpperCase() ? written[0] + written.slice(1).toLowerCase() : written;
+    const phones = Object.hasOwn(TITLES, title) && dictionary.get(TITLES[title]);
+    if (!phones || (!dot && TITLES_WITH_DOT.has(title))) return false;
+    if ((title === 'St' || title === 'Dr') && isStreet({
+        title, dot,
+        before: scan.input.slice(Math.max(0, scan.offset - 60), scan.offset),
+        after: scan.input.slice(scan.offset + text.length, scan.offset + text.length + 20).trimStart(),
+    })) return false;
+    scan.tokens.push({ type: 'word', text: TITLES[title], phones });
+    scan.offset += text.length;
+    return true;
 }
 
 function readWord(scan, dictionary) {
+    if (readTitle(scan, dictionary)) return true;
     WORD.lastIndex = scan.offset;
     const word = WORD.exec(scan.input)?.[0];
     if (!word) return false;
     const start = scan.offset;
     scan.offset += word.length;
-    // "AT&T" is read as the letters A and T, not as the word "at".
-    if (word === 'AT' && scan.input[scan.offset] === '&') {
-        scan.tokens.push(...letterTokens(word));
-        return true;
-    }
     const inCapitals = isInCapitals(scan, start, scan.offset, dictionary);
-    const letters = abbreviationTokens(word, inCapitals);
+    // "AT&T": beside "&" it is not the word "at".
+    const isAtAndT = word === 'AT' && /^\s?&\s?T\b/.test(scan.input.slice(scan.offset, scan.offset + 5));
+    const letters = isAtAndT ? letterTokens(word) : abbreviationTokens(word, inCapitals);
     if (letters) {
         scan.tokens.push(...letters);
         return true;
