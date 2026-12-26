@@ -46,6 +46,40 @@ function isFootnote(note, link) {
             (note.textContent.length <= 1000 && !note.querySelector('img')));
 }
 
+var LOOSE_TEXT_ATTR = 'data-kokoro-loose-text';
+
+/**
+ * Wrap text that stands directly in a container such as dt, details or blockquote,
+ * with the inline elements beside it, so that it is a block of its own (#372).
+ * `blockSelector`: elements that become blocks with all their text.
+ */
+function wrapLooseText(container, blockSelector) {
+    const separate = `${blockSelector}, address, article, aside, blockquote, center, dd, details, div, dl, dt, footer, ` +
+        'form, header, hr, main, nav, ol, section, summary, ul';
+    const noText = 'audio, button, canvas, iframe, nav, noscript, object, script, select, style, svg, template, textarea, video';
+    let run = [];
+    const wrapRun = () => {
+        if (/[\p{L}\p{N}]/u.test(run.map(node => node.textContent).join(''))) {
+            const wrapper = container.ownerDocument.createElement('div');
+            wrapper.setAttribute(LOOSE_TEXT_ATTR, '');
+            run[0].before(wrapper);
+            wrapper.append(...run);
+        }
+        run = [];
+    };
+    for (const node of [...container.childNodes]) {
+        const isElement = node.nodeType === 1;
+        if (node.nodeType === 3 || (isElement && !node.matches(`${separate}, ${noText}`) && !node.querySelector(separate))) {
+            run.push(node);
+            continue;
+        }
+        if (!isElement) continue; // a comment
+        wrapRun();
+        if (!node.matches(`${blockSelector}, ${noText}`)) wrapLooseText(node, blockSelector);
+    }
+    wrapRun();
+}
+
 /** Block for a list item without its nested items, which are blocks of their own. */
 function listItemBlock(node, getSanitizedHtml) {
     const ownItem = node.cloneNode(true);
@@ -141,7 +175,9 @@ function parseArticle(doc, win = window) {
                 const promoSelector = '.newsletter, .promo, .subscribe, .subscription, .cta, .advertisement';
                 const promoRegex = /(?:subscribe|sign up|join).{0,60}(?:newsletter|mailing list|community|updates?)|(?:support|donate).{0,60}(?:us|our work|patreon)|(?:follow|connect with).{0,60}(?:us|on social)/i;
                 separateListItemParts(articleDoc);
-                const nodes = articleDoc.body.querySelectorAll(`p, h1, h2, h3, h4, h5, h6, li, [${LIST_REST_ATTR}], img, table, figure, pre, ${captionSelector}, ${promoSelector}`);
+                const blockSelector = `p, h1, h2, h3, h4, h5, h6, li, [${LIST_REST_ATTR}], img, table, figure, pre, ${captionSelector}, ${promoSelector}`;
+                wrapLooseText(articleDoc.body, blockSelector);
+                const nodes = articleDoc.body.querySelectorAll(`${blockSelector}, [${LOOSE_TEXT_ATTR}]`);
 
                 function getSanitizedHtml(node) {
                     const clone = node.cloneNode(true);
@@ -706,7 +742,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     // emit hundreds of sentences: rescanning entire article ancestors for
     // every sentence is both unnecessary and increasingly expensive.
     const highlightApi = globalThis.KokoroPageSpokenHighlight;
-    const scrollTextSelector = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, div, section, article, main';
+    const scrollTextSelector = 'p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, summary, details, address, center, ' +
+        'blockquote, div, section, article, main';
     const scrollNormalize = value => highlightApi?.normalizePageText
         ? highlightApi.normalizePageText(value)
         : (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
@@ -866,16 +903,16 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     function scrollToSpokenText(element, sourceText, footnoteIds) {
         const viewportHeight = window.innerHeight;
         let rect = element.getBoundingClientRect();
-        let isTallList = false;
-        if (nestedItemLists(element).length) {
-            // The item's own text can be far from the middle of its nested list.
-            isTallList = rect.bottom - rect.top > viewportHeight;
+        let isTall = false;
+        if (nestedItemLists(element).length || hasSearchableDescendant(element)) {
+            // The element's own text can be far from the middle of its inner blocks.
+            isTall = rect.bottom - rect.top > viewportHeight;
             rect = highlightApi.findSentenceRangeInElement(
                 element, sourceText, footnoteIds)?.getBoundingClientRect() || rect;
         }
         // Comfort zone: the middle 40% of the screen.
         if (rect.top >= viewportHeight * 0.3 && rect.bottom <= viewportHeight * 0.7) return;
-        if (isTallList) {
+        if (isTall) {
             window.scrollBy({ top: rect.top - viewportHeight / 2, behavior: 'smooth' });
         } else {
             element.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -921,19 +958,25 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
 
         if (!scrollTextIndex) {
             scrollTextIndex = [...document.querySelectorAll(scrollTextSelector)]
-                .filter(el => !el.closest('#kokoro-overlay-container') &&
-                    // Skip large article/wrapper ancestors that include a
-                    // smaller searchable paragraph or text-bearing element.
-                    !hasSearchableDescendant(el))
-                .map(el => ({
-                    element: el,
-                    text: highlightApi?.readablePageText
-                        ? highlightApi.readablePageText(el, footnoteIds)
-                        : scrollNormalize(el.textContent),
-                    // Same text, but with the footnote references.
-                    fullText: footnoteIds?.size && highlightApi?.readablePageText
-                        ? highlightApi.readablePageText(el) : '',
-                }))
+                .filter(el => !el.closest('#kokoro-overlay-container'))
+                .flatMap(el => {
+                    // Large article/wrapper ancestors include a smaller searchable
+                    // paragraph or text-bearing element. Only the text beside it
+                    // is their own.
+                    if (hasSearchableDescendant(el)) {
+                        return (highlightApi?.looseTexts?.(el, scrollTextSelector, footnoteIds) || [])
+                            .map(text => ({ element: el, text, fullText: text }));
+                    }
+                    return [{
+                        element: el,
+                        text: highlightApi?.readablePageText
+                            ? highlightApi.readablePageText(el, footnoteIds)
+                            : scrollNormalize(el.textContent),
+                        // Same text, but with the footnote references.
+                        fullText: footnoteIds?.size && highlightApi?.readablePageText
+                            ? highlightApi.readablePageText(el) : '',
+                    }];
+                })
                 .filter(entry => entry.text);
         }
         return scrollTextIndex;
