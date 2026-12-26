@@ -72,7 +72,8 @@ const LANGUAGES = Object.freeze({
         cent: 'um centavo, um centavo, um pêni, , um centavo',
         cents: 'centavos, centavos, pence, , centavos',
         and: 'e', of: noun => `de ${noun}`,
-        thousand: 'mil', millions: 'milh(?:ão|ões)|bilh(?:ão|ões)|trilh(?:ão|ões)|mil\\s+milhões',
+        thousand: 'mil', millions: 'milh(?:ão|ões)|bilh(?:ão|ões)|trilh(?:ão|ões)|mil\\s+milhões|mi|bi|tri',
+        short: { mi: 'milhões', bi: 'bilhões', tri: 'trilhões' },
         one: 'um quilômetro, um metro, um centímetro, um milímetro, um quilograma, um grama, ' +
             'um litro, uma hora, um minuto, um grau Celsius, um grau Fahrenheit',
         more: 'quilômetros, metros, centímetros, milímetros, quilogramas, gramas, ' +
@@ -97,11 +98,11 @@ const DECIMALS = new RegExp(String.raw`${START}(\d+),(\d+)(?![.,]?\d)${NO_EXPONE
 const DATE = new RegExp(String.raw`${START}(0?[1-9]|[12]\d|3[01])([/.-])(0?[1-9]|1[0-2])\2([12]\d{3})(?![\p{L}\p{N}]|[/.-]\d)`, 'gu');
 const TIME = new RegExp(String.raw`${START}([01]?\d|2[0-4])${SPACE}?h${SPACE}?([0-5]\d)(?:${SPACE}?min)?${END}`, 'gu');
 /** "alle 14.30" and "a las 14.30", but not the number "14.30". */
-const TIME_WITH_DOT = /(?<=(?<!\p{L})(?:a las|las|ore|alle|dalle)\s)([01]?\d|2[0-3])\.([0-5]\d)(?![\d.,])/giu;
+const TIME_WITH_DOT = /(?<=(?<!\p{L})(?:a las|las|ore|alle|dalle)\s)([01]?\d|2[0-3])\.([0-5]\d)(?!\d|[.,]\d)/giu;
 /** "14:30 h" */
 const TIME_WITH_UNIT = new RegExp(String.raw`${START}((?:[01]?\d|2[0-4]):[0-5]\d)${SPACE}?h${END}`, 'gu');
-/** "-5 °C" and "−5", but not "3-5" and "5 − 3". */
-const MINUS = /(?<![^\s(])(?:-(?=\d+(?:,\d+)?\s?°)|−(?=\d))/gu;
+/** "-5 °C", "-0,8 %" and "−5", but not "3-5" and "5 − 3". */
+const MINUS = /(?<![^\s(])(?:-(?=\d+(?:,\d+)?\s?[°%])|−(?=\d))/gu;
 /** "XIVe siècle", "au XXe", "2e", "2ème"; a single Roman letter only before a word that fits, as Xe is xenon too. */
 const ORDINAL = /(?<![\p{L}\p{N}]|\d[.,])(?:(\d{1,2})(?:e|ème|ᵉ)(?![\p{L}\p{N}])|([XVI]{2,})(?:e|ème|ᵉ)(?![\p{L}\p{N}])|([XV])(?:e|ème|ᵉ)(?=\s+(?:siècle|République|arrondissement|dynastie|(?:et|ou|au)\s+[XVI]+e)))/gu;
 const ORDINAL_STEMS = (',,deux,trois,quatr,cinqu,six,sept,huit,neuv,dix,onz,douz,treiz,quatorz,quinz,seiz,' +
@@ -144,7 +145,7 @@ function sayAmount({ language, currencies }, amount, scale, sign) {
     if (scale || decimals.length === 1 || (decimals && !cent)) {
         const number = decimals ? `${whole} ${language.decimal} ${decimals}` : whole;
         if (!scale || isThousand) return `${number}${scale ? ' ' + scale : ''} ${more}`;
-        return `${number} ${scale} ${language.of(more)}`;
+        return `${number} ${language.short?.[scale] || scale} ${language.of(more)}`;
     }
     const small = Number(decimals) ? count(language, String(Number(decimals)), [cent, cents]) : '';
     if (small && !Number(whole)) return small;
@@ -162,6 +163,9 @@ function createRules(language) {
     const currencies = createTable(CURRENCIES, language.currency, language.currencies, language.cent, language.cents);
     const signs = Object.keys(currencies).join('|').replaceAll('$', String.raw`\$`);
     const scale = String.raw`(?:${SPACE}(${language.millions}|${language.thousand}))?`;
+    // "R$ 200 mil reais": the word is not said twice.
+    const names = language.currencies.split(', ').join('|');
+    const repeated = String.raw`(?:${SPACE}(?:d[ei]${SPACE}|d['’])?(?:${names})(?!\p{L}))?`;
     const units = createTable(UNITS, language.one, language.more);
     for (const unit of ['km', 'm', 'cm', 'mm']) {
         for (const [power, words] of [['²', language.square], ['³', language.cubic]]) {
@@ -171,12 +175,14 @@ function createRules(language) {
     for (const [unit, per] of [['km', 'h'], ['m', 's']]) {
         units[`${unit}/${per}`] = units[unit].map(name => `${name} ${language.per[per]}`);
     }
-    const names = Object.keys(units).sort((a, b) => b.length - a.length).join('|');
+    const unitNames = Object.keys(units).sort((a, b) => b.length - a.length).join('|');
     return {
         language, months, units, currencies,
-        signFirst: new RegExp(String.raw`(?<![\p{L}\p{N}$€£¥])(?:US)?(${signs})${SPACE}?(${AMOUNT.replace(String.raw`\1`, String.raw`\3`)})${scale}${END}(?!${SPACE}?[$€£¥])`, 'gu'),
-        signLast: new RegExp(String.raw`(?<![\p{L}\p{N}$€£¥]|\d[.,:]|[$€£¥]${SPACE})(${AMOUNT.replace(String.raw`\1`, String.raw`\2`)})${scale}${SPACE}?(${signs})(?![\p{L}\p{N}])`, 'gu'),
-        unit: new RegExp(String.raw`${START}(\d+(?:,\d+)?)${SPACE}?(${names})(?![\p{L}\p{N}/²³^])`, 'gu'),
+        // A sign after a number and a space belongs to that number: "12 € 50". Only French writes "12 $".
+        signFirst: new RegExp(String.raw`(?<![\p{L}\p{N}$€£¥]|\d${SPACE}(?=${language === LANGUAGES.f ? '[$€£¥]' : '[€£¥]'}))(?:USD?|U)?(${signs})${SPACE}?(${AMOUNT.replace(String.raw`\1`, String.raw`\3`)})${scale}${END}${repeated}(?!${SPACE}?[$€£¥]|${SPACE}?(?:[kKM]|MM|bn|mn|mdd)(?!\p{L}))`, 'gu'),
+        signLast: new RegExp(String.raw`(?<![\p{L}\p{N}$€£¥]|\d[.,:]|(?<!\d${SPACE}?)[$€£¥]${SPACE})(${AMOUNT.replace(String.raw`\1`, String.raw`\2`)})${scale}${SPACE}?(${signs})(?![\p{L}\p{N}])`, 'gu'),
+        // Not the article in "1789 l'Assemblée", and not the million in "£38m".
+        unit: new RegExp(String.raw`${START}(?<![$€£¥])(\d+(?:,\d+)?)${SPACE}?(${unitNames})(?![\p{L}\p{N}/²³^]|${SPACE}?['’ʼ])`, 'gu'),
     };
 }
 
@@ -204,9 +210,10 @@ export function sayNumbersInLanguageOf(text, voice) {
         .replace(DATE, (_match, day, _separator, month, year) =>
             language.date(String(Number(day)), months[month - 1], year))
         .replace(TIME, (_match, hours, minutes) =>
-            language.time(count(language, String(Number(hours)), units.h), minutes))
-        .replace(TIME_WITH_DOT, '$1:$2')
-        .replace(TIME_WITH_UNIT, `$1 ${units.h[1]}`)
+            minutes === '00' ? count(language, String(Number(hours)), units.h)
+                : language.time(count(language, String(Number(hours)), units.h), minutes))
+        .replace(TIME_WITH_DOT, (_match, hours, minutes) => (minutes === '00' ? hours : `${hours}:${minutes}`))
+        .replace(TIME_WITH_UNIT, (_match, time) => `${time.replace(':00', '')} ${units.h[1]}`)
         .replace(signFirst, (_match, sign, amount, _separator, scale) => sayAmount(rules, amount, scale, sign))
         .replace(signLast, (_match, amount, _separator, scale, sign) => sayAmount(rules, amount, scale, sign))
         .replace(THOUSANDS, number => (IP_ADDRESS.test(number) ? number : number.replace(/\D/g, '')))
