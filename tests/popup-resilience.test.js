@@ -487,6 +487,18 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(dropdown.textContent).not.toMatch(/reach/i);
     });
 
+    test('the pause after paragraphs is off, and is saved with the other settings (#413)', async () => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        const select = document.getElementById('structurePauses');
+        expect(select.value).toBe('off');
+        select.value = 'short';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await flushAsync();
+        expect(browser.storage.sync.set.mock.calls.at(-1)[0].structurePauses).toBe('short');
+        expect(browser.storage.local.set.mock.calls.at(-1)[0].structurePauses).toBe('short');
+    });
+
     test('permission denial is not overwritten by a network refresh', async () => {
         browser.permissions.contains.mockResolvedValue(false);
         browser.permissions.request.mockResolvedValue(false);

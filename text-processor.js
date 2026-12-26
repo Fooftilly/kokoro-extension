@@ -1057,7 +1057,8 @@ export function processContent(blocks, segmenter, {
                     sourceText: plainText.slice(seg.index, seg.end).trim(),
                     sourceBlockText: plainText.trim(),
                     html: htmlFragment,
-                    blockIndex: blockIndex
+                    blockIndex: blockIndex,
+                    ...(/^h[1-6]$/.test(block.type) ? { isHeading: true } : {}),
                 };
                 sentences.push(sentenceObj);
                 paraSentences.push(sentenceObj);

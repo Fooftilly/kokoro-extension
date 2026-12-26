@@ -105,6 +105,7 @@ function readPopupFormSettings() {
         highlightOnPage: document.getElementById('highlightOnPage').checked,
         autoplayReader: document.getElementById('autoplayReader').checked,
         continuousReader: document.getElementById('continuousReader').checked,
+        structurePauses: document.getElementById('structurePauses').value,
         showFloatingButton: document.getElementById('showFloatingButton').checked,
         normalizationOptions: readNormalizationOptionsFromForm(),
         skipRules: readSkipRulesFromForm(),
@@ -1083,12 +1084,13 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     }
     const {
         defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
-        autoplayReader, continuousReader, showFloatingButton,
+        autoplayReader, continuousReader, structurePauses, showFloatingButton,
         normalizationOptions, skipRules, theme,
     } = form;
     const settings = {
         mode: form.mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
-        autoplayReader, continuousReader, showFloatingButton, normalizationOptions, skipRules, theme,
+        autoplayReader, continuousReader, structurePauses, showFloatingButton,
+        normalizationOptions, skipRules, theme,
     };
     if (options.commitApiUrl) {
         const rejection = commitServerSettings(settings);
@@ -1121,7 +1123,7 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         await persistPopupSettings(settings, ttsBackend, selectionVersion);
         await mirrorSettingsLocally({
             defaultSpeed, defaultVolume, autoScroll, highlightOnPage, autoplayReader,
-            continuousReader, showFloatingButton, normalizationOptions, skipRules, theme,
+            continuousReader, structurePauses, showFloatingButton, normalizationOptions, skipRules, theme,
         }, site);
 
         // 2. Host permission for non-local URL (never call request() here after awaits)
@@ -1161,6 +1163,7 @@ const POPUP_SYNC_DEFAULTS = {
     highlightOnPage: false,
     autoplayReader: false,
     continuousReader: false,
+    structurePauses: 'off',
     showFloatingButton: true,
     normalizationOptions: {
         normalize: true,
@@ -1259,6 +1262,9 @@ function applyGeneralFormFields(items) {
     document.getElementById('highlightOnPage').checked = items.highlightOnPage === true;
     document.getElementById('autoplayReader').checked = items.autoplayReader;
     document.getElementById('continuousReader').checked = items.continuousReader === true;
+    const pauses = document.getElementById('structurePauses');
+    pauses.value = items.structurePauses;
+    if (!pauses.value) pauses.value = 'off';
     document.getElementById('showFloatingButton').checked = items.showFloatingButton;
 
     for (const rule of SKIP_RULE_NAMES) {
