@@ -386,13 +386,14 @@ function applyEnglishRules(spokenText, keepWordHyphens) {
 
     // Math spacing: handle 3xy, xy etc in math-like context (simple heuristic)
     // If we see a sequence of letter-letter or digit-letter that isn't a known unit
-    spokenText = spokenText.replace(/\b(\d+)([a-z]{1,2})\b/gi, (match, n, v) => {
+    spokenText = spokenText.replace(/\b(\d+)([a-z]{1,2})\b/gi, (match, n, v, offset, text) => {
         // Avoid units like 10cm, 5m, 10in, 10ft, 10s, 5h
         const units = new Set(['cm', 'mm', 'km', 'kg', 'lb', 'oz', 'mj', 'kj', 'm', 'g', 'in', 'ft', 's', 'h', 'ms', 'μm']);
         const lowerV = v.toLowerCase();
         if (units.has(lowerV)) return match;
-        // An ordinal that is too large for words of its own: "1,000,000th" (#425)
-        if (/^(?:st|nd|rd|th)$/.test(lowerV)) return match;
+        // An ordinal that is too large for words of its own: "1,000,000th" (#425).
+        // Not "0th": the ONNX voice has no ordinal for zero, and would leave out the sentence.
+        if (/^(?:st|nd|rd|th)$/.test(lowerV) && /[1-9][\d,]*$/.test(text.slice(0, offset) + n)) return match;
         // Protect decades like 1940s, 80s
         if (lowerV === 's' && (n.length === 4 || n.length === 2)) return match;
 

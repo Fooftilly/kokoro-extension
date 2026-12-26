@@ -4,6 +4,7 @@
 // Uses the packaged libraries rather than mocks, as text-normalization-regressions.test.js does.
 import nlp from 'compromise';
 import createDOMPurify from 'dompurify';
+import { parseEnglishLexicon, phonemizeEnglish } from '../english-g2p.js';
 import { processContent } from '../text-processor.js';
 
 describe('units, amounts and abbreviations', () => {
@@ -91,8 +92,19 @@ describe('units, amounts and abbreviations', () => {
         ['The 1000th one.', 'The one thousandth one.'],
         ["The 1,000th's prize.", "The one thousandth's prize."],
         ['The 1,000,000th one and the 1000000th.'],
+        ['The 0th one.', 'The 0 t h one.'],
         ['The 1st,2nd,3rd and 21st.', 'The first,second,third and twenty first.'],
     ]);
+
+    test('the ONNX voice can read every ordinal (#425)', () => {
+        const words = parseEnglishLexicon([
+            'the DH AH0', 'one W AH1 N', 'zero Z IY1 R OW0', 'million M IH1 L Y AH0 N', 'millionth M IH1 L Y AH0 N TH',
+            't T IY1', 'h EY1 CH', 'thousandth TH AW1 Z AH0 N TH',
+        ].join('\n'));
+        for (const number of ['0th', '1,000th', '1,000,000th']) {
+            expect(() => phonemizeEnglish(speak(`The ${number} one.`), words)).not.toThrow();
+        }
+    });
 
     table('the end of a sentence is not an abbreviation (#356)', [
         ['He identifies as trans.'],
