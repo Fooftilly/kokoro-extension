@@ -1,4 +1,5 @@
 import { findRange } from './dom-utils.js';
+import { sayNumbersInLanguageOf } from './other-language-numbers.js';
 import { blankCitations, closeCitationGaps, findSkippedBlocks } from './skip-rules.js';
 
 /** Apostrophe variants: straight, curly right, modifier letter apostrophe */
@@ -895,10 +896,11 @@ export function isEnglishVoice(voice) {
 /**
  * @param {object[]} blocks
  * @param {{ segment: Function }} segmenter
- * @param {{ isEnglish?: boolean, latinOnly?: boolean, keepWordHyphens?: boolean, keepAccents?: boolean,
+ * @param {{ isEnglish?: boolean, voice?: string, latinOnly?: boolean, keepWordHyphens?: boolean, keepAccents?: boolean,
  *   skipRules?: object, skipPlan?: object, skipOffset?: number }} [options]
- *   isEnglish: false for a voice of another language, which gets numbers, dates,
- *   units and accents as they are written (#407).
+ *   isEnglish: false for a voice of another language, which gets accents as
+ *   they are written (#407). voice: its ID, for numbers, dates and units in Spanish,
+ *   French, Italian and Portuguese (#447); the other languages get them as written.
  *   latinOnly: leave out sentences without Latin letters or digits, for a
  *   backend that cannot speak them. keepWordHyphens: for a voice that reads
  *   "well-known" and "com-piler" itself; otherwise a space takes the place of
@@ -910,7 +912,7 @@ export function isEnglishVoice(voice) {
  *   skippedByRule: Object<string, number> }}
  */
 export function processContent(blocks, segmenter, {
-    isEnglish = true, latinOnly = false, keepWordHyphens = false, keepAccents = false, skipRules = {}, skipPlan = null, skipOffset = 0,
+    isEnglish = true, voice = '', latinOnly = false, keepWordHyphens = false, keepAccents = false, skipRules = {}, skipPlan = null, skipOffset = 0,
 } = {}) {
     const readable = latinOnly ? LATIN_ONLY : ANY_SCRIPT;
     let skippedCount = 0; // sentences left out only because of latinOnly
@@ -1061,7 +1063,7 @@ export function processContent(blocks, segmenter, {
                 let spokenText = pronunciations.text;
 
                 if (isEnglish) spokenText = applyEnglishRules(spokenText, keepWordHyphens);
-                else spokenText = spokenText.replace(/[\ufeff\u200b\u200e\u200f]/g, '');
+                else spokenText = sayNumbersInLanguageOf(spokenText.replace(/[\ufeff\u200b\u200e\u200f]/g, ''), voice);
 
                 // --- User pronunciation dictionary (#200): put the replacements in ---
                 spokenText = pronunciations.restore(spokenText);

@@ -126,6 +126,7 @@ export default [
       'broader-g2p-disclosure.js',
       'dom-utils.js',
       'text-processor.js',
+      'other-language-numbers.js',
     ],
     languageOptions: {
       ecmaVersion: 2022,

@@ -971,7 +971,7 @@ function processContentForBackend(blocks, segmenter, settingsSnapshot, chapterPl
     const voice = settingsSnapshot[backend === 'mediapipe' ? 'pendingLocalVoice' : 'pendingVoice'];
     return processContent(blocks, segmenter, {
         ...(backend === 'onnx' ? { latinOnly: true, keepWordHyphens: true, keepAccents: true }
-            : { isEnglish: isEnglishVoice(voice) }),
+            : { isEnglish: isEnglishVoice(voice), voice }),
         skipRules: activeSkipRules(), ...chapterPlan,
     });
 }
