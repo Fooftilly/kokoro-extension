@@ -74,6 +74,67 @@ function normalizeApiUrl(raw) {
     return apiUrl;
 }
 
+/**
+ * A reusable API key sent over plaintext HTTP to a non-loopback host is
+ * observable and replayable by network observers, so that pair requires
+ * HTTPS. Loopback HTTP keeps working for the default local server.
+ * @returns {string|null} error message, or null when the pair is fine
+ */
+function apiKeyUrlProblem(apiUrl, apiKey) {
+    const key = (apiKey || '').trim();
+    if (!key) return null;
+    try {
+        new URL(apiUrl);
+    } catch {
+        // Malformed URL — let the probe surface that error instead.
+        return null;
+    }
+    if (globalThis.KokoroTtsProviders.canSendApiKey(apiUrl)) return null;
+    return 'The API key needs HTTPS: use an https:// address for this server, ' +
+        'or clear the API key for plain HTTP.';
+}
+
+/** Read the settings form into a storage-shaped object (without the server pair). */
+function readPopupFormSettings() {
+    return {
+        mode: document.querySelector('input[name="mode"]:checked').value,
+        ttsBackend: selectedBackendValue(),
+        defaultSpeed: document.getElementById('defaultSpeed').value,
+        defaultVolume: document.getElementById('defaultVolume').value,
+        autoScroll: document.getElementById('autoScroll').checked,
+        highlightOnPage: document.getElementById('highlightOnPage').checked,
+        autoplayReader: document.getElementById('autoplayReader').checked,
+        continuousReader: document.getElementById('continuousReader').checked,
+        showFloatingButton: document.getElementById('showFloatingButton').checked,
+        normalizationOptions: readNormalizationOptionsFromForm(),
+        skipRules: readSkipRulesFromForm(),
+        theme: document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light',
+    };
+}
+
+/**
+ * Commit the normalized URL + key pair into `settings`, echoing both fields.
+ * A key over plain HTTP to a non-loopback host leaks to observers, so the pair
+ * is not stored: this announces the explanation and returns a rejection result
+ * instead. Returns null when the pair is committed.
+ * @returns {{ ok: boolean, error: boolean, apiKeyUrlProblem: string }|null}
+ */
+function commitServerSettings(settings) {
+    const apiUrlInput = document.getElementById('apiUrl');
+    settings.apiUrl = normalizeApiUrl(apiUrlInput.value);
+    apiUrlInput.value = settings.apiUrl;
+    // The key is committed with the URL: probes and playback use the stored pair.
+    const apiKeyInput = document.getElementById('apiKey');
+    settings.apiKey = (apiKeyInput.value || '').trim();
+    apiKeyInput.value = settings.apiKey;
+    const problem = apiKeyUrlProblem(settings.apiUrl, settings.apiKey);
+    if (!problem) return null;
+    announceStatusToast('Error: ' + problem, {
+        color: 'var(--status-error)',
+    });
+    return { ok: false, error: true, apiKeyUrlProblem: problem };
+}
+
 // Loaded via popup.html before this script (Jest assigns KokoroBackendDisclosure).
 const BackendDisclosure = globalThis.KokoroBackendDisclosure;
 if (!BackendDisclosure) {
@@ -360,9 +421,12 @@ async function refreshBackendStatus(apiUrl, {
     hideOkAfterMs = 0,
     timeoutMs,
     permissionRequestPromise = null,
+    apiKey,
 } = {}) {
     const generation = ++refreshGeneration;
     const requestedUrl = apiUrl;
+    // Probes must use the same key as playback; default to the stored one.
+    let requestApiKey = apiKey;
 
     if (activeRefreshAbort) {
         try {
@@ -381,17 +445,20 @@ async function refreshBackendStatus(apiUrl, {
         const el = document.getElementById('apiUrl');
         return !!el && el.value === requestedUrl;
     };
+    /** False once the key field holds another key than the one that is checked. */
+    const keyMatchesRequest = () => requestApiKey === undefined ||
+        document.getElementById('apiKey').value.trim() === requestApiKey;
 
     /**
      * @returns {boolean} true if caller should discard results and return
      * - Superseded generation: discard silently (newer refresh owns UI)
-     * - Latest gen but URL edited without Save/Retry: clear stuck Checking, show Retry
+     * - Latest gen but URL or key edited without Save/Retry: clear stuck Checking, show Retry
      */
     const shouldDiscardResults = () => {
         if (!isLatestGeneration()) {
             return true;
         }
-        if (!urlMatchesRequest()) {
+        if (!urlMatchesRequest() || !keyMatchesRequest()) {
             setApiStatusUI('idle', '', { showRetry: true });
             return true;
         }
@@ -427,7 +494,20 @@ async function refreshBackendStatus(apiUrl, {
             }
         }
 
-        const requestOpts = { signal: controller.signal, timeoutMs };
+        if (requestApiKey === undefined) {
+            try {
+                // Both at once: the key may belong to a server saved elsewhere meanwhile.
+                const stored = await browser.storage.sync.get({
+                    apiUrl: POPUP_SYNC_DEFAULTS.apiUrl, apiKey: '',
+                });
+                requestApiKey = normalizeApiUrl(stored.apiUrl) === normalizeApiUrl(requestedUrl)
+                    ? stored.apiKey : '';
+            } catch (_) {
+                requestApiKey = '';
+            }
+        }
+
+        const requestOpts = { signal: controller.signal, timeoutMs, apiKey: requestApiKey };
         const probe = await probeApiConnection(requestedUrl, fetch, requestOpts);
         if (shouldDiscardResults() || probe.aborted) return;
 
@@ -989,8 +1069,8 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     }
 
     const permissionRequestPromise = options.permissionRequestPromise || null;
-    const mode = document.querySelector('input[name="mode"]:checked').value;
-    const ttsBackend = selectedBackendValue();
+    const form = readPopupFormSettings();
+    const ttsBackend = form.ttsBackend;
     const selectionVersion = backendSelectionVersion;
     const formRevision = voiceFormRevision;
     if (!ttsBackend) {
@@ -1001,24 +1081,18 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         });
         return { ok: false, error: true };
     }
-    const defaultSpeed = document.getElementById('defaultSpeed').value;
-    const defaultVolume = document.getElementById('defaultVolume').value;
-    const autoScroll = document.getElementById('autoScroll').checked;
-    const highlightOnPage = document.getElementById('highlightOnPage').checked;
-    const autoplayReader = document.getElementById('autoplayReader').checked;
-    const continuousReader = document.getElementById('continuousReader').checked;
-    const showFloatingButton = document.getElementById('showFloatingButton').checked;
-    const normalizationOptions = readNormalizationOptionsFromForm();
-    const skipRules = readSkipRulesFromForm();
-    const theme = document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light';
+    const {
+        defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        autoplayReader, continuousReader, showFloatingButton,
+        normalizationOptions, skipRules, theme,
+    } = form;
     const settings = {
-        mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        mode: form.mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
         autoplayReader, continuousReader, showFloatingButton, normalizationOptions, skipRules, theme,
     };
     if (options.commitApiUrl) {
-        const apiUrlInput = document.getElementById('apiUrl');
-        settings.apiUrl = normalizeApiUrl(apiUrlInput.value);
-        apiUrlInput.value = settings.apiUrl;
+        const rejection = commitServerSettings(settings);
+        if (rejection) return rejection;
     }
     attachVoicePreference(settings, ttsBackend);
 
@@ -1071,6 +1145,8 @@ const saveOptions = async (isDebounced = false, options = {}) => {
 
 const POPUP_SYNC_DEFAULTS = {
     apiUrl: 'http://127.0.0.1:8880/v1/',
+    // Optional Bearer key for the FastAPI server. Empty means no auth header.
+    apiKey: '',
     ttsBackend: 'fastapi',
     voice: 'af_sarah(0.5)+af_nicole(0.3)+af_sky(0.2)',
     // storage.get() leaves out keys without a default. Empty means unset, so that
@@ -1213,6 +1289,8 @@ const restoreOptions = async () => {
 
         applyThemeFromSettings(items.theme);
         document.getElementById('apiUrl').value = items.apiUrl;
+        const apiKeyInput = document.getElementById('apiKey');
+        if (apiKeyInput) apiKeyInput.value = items.apiKey || '';
         for (const radio of document.querySelectorAll('input[name="ttsBackend"]')) {
             radio.checked = radio.value === items.ttsBackend;
         }
@@ -2121,6 +2199,8 @@ const updateVoiceDropdown = () => {
 
     const fetchFailed = voiceFetchStatus.kind === 'network'
         || voiceFetchStatus.kind === 'http'
+        || voiceFetchStatus.kind === 'key-rejected'
+        || voiceFetchStatus.kind === 'key-missing'
         || voiceFetchStatus.kind === 'malformed';
 
     if (fetchFailed && (query.length > 0 || filtered.length === 0)) {
@@ -2205,6 +2285,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const inputs = document.querySelectorAll('input, select');
     inputs.forEach(input => {
         if (input.id === 'voiceSearch' || input.id === 'apiUrl' ||
+            input.id === 'apiKey' ||
             input.id === 'mediaPipeVoice' || input.id === 'mediaPipeVoiceCustom' ||
             input.id === 'onnxVoiceAsset' ||
             input.name === 'ttsBackend' ||
@@ -2325,7 +2406,10 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('apiUrl').value = url;
         // Must call permissions.request before any await (Firefox user-action).
         const backend = document.querySelector('input[name="ttsBackend"]:checked')?.value;
-        const permissionRequestPromise = backend === 'fastapi' ? beginHostPermissionRequest(url) : null;
+        // A pair that Save refuses needs no permission.
+        const refused = apiKeyUrlProblem(url, document.getElementById('apiKey').value);
+        const permissionRequestPromise = backend === 'fastapi' && !refused
+            ? beginHostPermissionRequest(url) : null;
         const saveResult = await saveOptions(false, {
             permissionRequestPromise, commitApiUrl: true,
         });
@@ -2342,17 +2426,28 @@ document.addEventListener('DOMContentLoaded', () => {
     const retryApiBtn = document.getElementById('retryApi');
     if (retryApiBtn) {
         retryApiBtn.addEventListener('click', async () => {
-            const url = normalizeApiUrl(document.getElementById('apiUrl').value);
-            document.getElementById('apiUrl').value = url;
+            // Reads and normalizes the pair; a plain-HTTP rejection is announced
+            // here, and nothing is stored or probed for it.
+            const pair = {};
+            if (commitServerSettings(pair)) return;
+            const { apiUrl: url, apiKey } = pair;
             // User gesture: start request synchronously before any await.
             const permissionRequestPromise = beginHostPermissionRequest(url);
-            // Playback must use the server that this status describes.
-            void persistPopupSettings({ apiUrl: url }).catch(error => {
+            // Playback must use the server and key that this status describes, so
+            // without a save there is nothing to report about.
+            try {
+                await persistPopupSettings({ apiUrl: url, apiKey });
+            } catch (error) {
                 console.error('Error saving API URL', error);
-            });
+                announceStatusToast('Error: ' + (error?.message || error), {
+                    color: 'var(--status-error)',
+                });
+                return;
+            }
             await refreshBackendStatus(url, {
                 hideOkAfterMs: 3000,
                 permissionRequestPromise,
+                apiKey,
             });
         });
     }
@@ -2495,6 +2590,7 @@ if (typeof module !== 'undefined' && module.exports) {
         saveOptions,
         setApiStatusUI,
         normalizeApiUrl,
+        apiKeyUrlProblem,
         beginHostPermissionRequest,
         syncVoiceUiForBackend,
         syncServerOnlyChrome,

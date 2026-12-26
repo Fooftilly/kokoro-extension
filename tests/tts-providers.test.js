@@ -1,6 +1,7 @@
 const {
     FASTAPI, MEDIAPIPE, ONNX, KNOWN, resolveBackend, unavailableResponse,
-    getCapabilities, listCapabilities, resolvePlaybackConnection
+    getCapabilities, listCapabilities, resolvePlaybackConnection,
+    canSendApiKey, apiKeyHeaders
 } = require('../tts-providers.js');
 
 describe('three-way provider selection (#54)', () => {
@@ -87,5 +88,40 @@ describe('three-way provider selection (#54)', () => {
             expect(unavailableResponse(backend).error).not.toMatch(/installed/);
         }
         expect(() => unavailableResponse(FASTAPI)).toThrow();
+    });
+});
+
+describe('optional API key of the server', () => {
+    const server = 'https://kokoro.example/v1/';
+
+    test('an empty, missing, or non-string key sends no header', () => {
+        for (const key of [undefined, '', '   ', 42]) {
+            expect(apiKeyHeaders(key, server, server)).toEqual({});
+        }
+    });
+
+    test('a key becomes a trimmed Bearer header for its own server', () => {
+        expect(apiKeyHeaders(' kok-1 ', server + 'audio/speech', server))
+            .toEqual({ Authorization: 'Bearer kok-1' });
+        expect(apiKeyHeaders('kok-1', 'https://kokoro.example/health', server))
+            .toEqual({ Authorization: 'Bearer kok-1' });
+    });
+
+    test.each([
+        'https://other.example/v1/', 'https://kokoro.example:8880/v1/',
+        'http://kokoro.example/v1/', 'not a url', undefined,
+    ])('no key goes along when the saved server is %s', (saved) => {
+        expect(apiKeyHeaders('kok-1', server, saved)).toEqual({});
+    });
+
+    test.each([
+        ['https://192.168.1.10/', true], ['http://localhost:8880/', true],
+        ['http://127.0.0.1:8880/', true], ['http://127.0.0.2/', true],
+        ['http://[::1]:8880/', true], ['http://192.168.1.10/', false],
+        ['http://localhost.example/', false], ['http://127.0.0.1.example/', false],
+        ['http://127.example/', false], ['http://localhost@evil.example/', false],
+        ['ftp://localhost/', false], ['not a url', false],
+    ])('canSendApiKey(%s) is %s', (url, allowed) => {
+        expect(canSendApiKey(url)).toBe(allowed);
     });
 });

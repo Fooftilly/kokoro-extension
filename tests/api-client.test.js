@@ -221,6 +221,27 @@ describe('fetchNormalizedVoices (#6 + #4 error kinds)', () => {
         expect(result.kind).toBe('empty');
         expect(result.voices).toEqual([]);
     });
+
+    test('sends the API key as a Bearer header', async () => {
+        const fetchImpl = jest.fn().mockResolvedValue({
+            ok: true, json: async () => ({ voices: ['af_alloy'] }),
+        });
+        await fetchNormalizedVoices('https://x/v1/', fetchImpl, { apiKey: 'kok-1' });
+        expect(fetchImpl).toHaveBeenCalledWith(
+            'https://x/v1/audio/voices',
+            expect.objectContaining({
+                headers: { Authorization: 'Bearer kok-1' },
+            })
+        );
+    });
+
+    test('no key sends no Authorization header', async () => {
+        const fetchImpl = jest.fn().mockResolvedValue({
+            ok: true, json: async () => ({ voices: ['af_alloy'] }),
+        });
+        await fetchNormalizedVoices('http://x/v1/', fetchImpl);
+        expect(fetchImpl.mock.calls[0][1].headers).toEqual({});
+    });
 });
 
 describe('probeApiConnection (#4)', () => {
@@ -281,6 +302,32 @@ describe('probeApiConnection (#4)', () => {
         const result = await probeApiConnection('http://x/v1/', fetchImpl);
         expect(result.kind).toBe('malformed');
         expect(result.message).not.toMatch(/Unable to reach/i);
+    });
+
+    test('sends the API key as a Bearer header on /test and /health', async () => {
+        const fetchImpl = jest.fn(async (url) => {
+            if (String(url).includes('/health')) {
+                return { ok: true, json: async () => ({ status: 'healthy' }) };
+            }
+            return { ok: false, status: 404 };
+        });
+        const result = await probeApiConnection('https://x/v1/', fetchImpl, { apiKey: 'kok-1' });
+        expect(result.ok).toBe(true);
+        expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual([
+            'https://x/v1/test',
+            'https://x/health',
+        ]);
+        for (const [, options] of fetchImpl.mock.calls) {
+            expect(options.headers).toMatchObject({ Authorization: 'Bearer kok-1' });
+        }
+    });
+
+    test('no key keeps the Accept-only probe header', async () => {
+        const fetchImpl = jest.fn().mockResolvedValue({
+            ok: true, json: async () => ({ status: 'ok' }),
+        });
+        await probeApiConnection('http://x/v1/', fetchImpl);
+        expect(fetchImpl.mock.calls[0][1].headers).toEqual({ Accept: 'application/json' });
     });
 
     test('never-resolving fetch times out as network (Checking terminates)', async () => {
@@ -369,6 +416,33 @@ describe('resolveBackendStatus', () => {
         );
         expect(resolved.kind).toBe('network');
         expect(resolved.showRetry).toBe(true);
+    });
+});
+
+describe('a server that refuses the API key', () => {
+    // As Kokoro-FastAPI: /test is open, and the voice list needs a key.
+    const server = (status, openStatus = 200) => jest.fn(async (url) => {
+        const open = !String(url).endsWith('/audio/voices');
+        const code = open ? openStatus : status;
+        return { ok: code === 200, status: code, json: async () => ({ status: 'ok' }) };
+    });
+    const check = async (fetchImpl, apiKey) => resolveBackendStatus(
+        await probeApiConnection('https://x/v1/', fetchImpl, { apiKey }),
+        await fetchNormalizedVoices('https://x/v1/', fetchImpl, { apiKey }));
+
+    test.each([
+        ['a wrong key', 401, 200, 'wrong', 'key-rejected', /did not accept the API key/],
+        ['a key without access', 403, 200, 'wrong', 'key-rejected', /did not accept the API key/],
+        ['no key', 401, 200, '', 'key-missing', /needs an API key/],
+        ['a wrong key and no status routes', 401, 404, 'wrong', 'key-rejected', /did not accept/],
+        ['every route closed', 401, 401, '', 'key-missing', /needs an API key/],
+        ['a 403 without a key', 403, 200, '', 'http', /HTTP error/],
+        ['another error', 500, 200, 'right', 'http', /HTTP error/],
+    ])('%s', async (_name, status, openStatus, apiKey, kind, message) => {
+        const result = await check(server(status, openStatus), apiKey);
+        expect(result.kind).toBe(kind);
+        expect(result.message).toMatch(message);
+        expect(result.showRetry).toBe(true);
     });
 });
 

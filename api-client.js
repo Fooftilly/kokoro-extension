@@ -10,6 +10,10 @@ const VOICE_PREFIXES = ['am_', 'af_', 'bm_', 'bf_'];
 /** Match background.js health-check timeout. */
 const DEFAULT_FETCH_TIMEOUT_MS = 3000;
 
+// Loaded via popup.html before this script.
+const { apiKeyHeaders } = typeof module !== 'undefined' && module.exports
+    ? require('./tts-providers.js') : globalThis.KokoroTtsProviders;
+
 function makeAbortError(message) {
     const err = new Error(message || 'The operation was aborted');
     err.name = 'AbortError';
@@ -212,6 +216,18 @@ function classifyApiFailure(error) {
     return 'network';
 }
 
+/**
+ * Like classifyApiFailure, but tells a refused or missing API key from other
+ * HTTP errors. A 403 without a key can have other reasons, so it stays 'http'.
+ * @param {Record<string, string>} headers The headers of the failed request.
+ */
+function classifyRequestFailure(error, headers) {
+    if (headers.Authorization && (error?.status === 401 || error?.status === 403)) {
+        return 'key-rejected';
+    }
+    return error?.status === 401 ? 'key-missing' : classifyApiFailure(error);
+}
+
 function messageForKind(kind, context) {
     const ctx = context || 'API';
     switch (kind) {
@@ -221,6 +237,10 @@ function messageForKind(kind, context) {
             return 'Checking connection…';
         case 'http':
             return `${ctx} returned an HTTP error. Check the URL and server logs.`;
+        case 'key-rejected':
+            return 'The server did not accept the API key. Check the key.';
+        case 'key-missing':
+            return 'This server needs an API key.';
         case 'malformed':
             return `${ctx} responded, but the response format is unsupported.`;
         case 'empty':
@@ -255,7 +275,8 @@ function resolveBackendStatus(probe, voicesResult) {
             showRetry: false,
         };
     }
-    if (probe && probe.ok) {
+    // A problem with the key says more than a missing /test or /health.
+    if (probe?.ok || voicesResult?.kind?.startsWith('key-')) {
         return {
             kind: voicesResult.kind,
             message: voicesResult.message || messageForKind(voicesResult.kind, 'Voice list'),
@@ -280,7 +301,7 @@ async function tryProbeTest(baseUrl, fetchImpl, requestOpts, timeoutMs) {
         `${baseUrl}test`,
         {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: { Accept: 'application/json', ...(requestOpts.headers || {}) },
             signal: requestOpts.signal,
         },
         fetchImpl,
@@ -318,7 +339,7 @@ async function tryProbeHealth(apiUrl, fetchImpl, requestOpts, timeoutMs) {
         healthUrl,
         {
             method: 'GET',
-            headers: { Accept: 'application/json' },
+            headers: { Accept: 'application/json', ...(requestOpts.headers || {}) },
             signal: requestOpts.signal,
         },
         fetchImpl,
@@ -351,12 +372,12 @@ async function tryProbeHealth(apiUrl, fetchImpl, requestOpts, timeoutMs) {
 
 /**
  * Probe connectivity: GET {apiUrl}test, then /health fallback (same as background.js).
- * Options: { signal, timeoutMs }
+ * Options: { signal, timeoutMs, apiKey }
  */
 async function probeApiConnection(apiUrl, fetchImpl, options) {
     const opts = options || {};
     const timeoutMs = opts.timeoutMs;
-    const requestOpts = { signal: opts.signal };
+    const requestOpts = { signal: opts.signal, headers: apiKeyHeaders(opts.apiKey, apiUrl, apiUrl) };
     const baseUrl = apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`;
     let lastFailure = null;
 
@@ -389,22 +410,23 @@ async function probeApiConnection(apiUrl, fetchImpl, options) {
         lastFailure = e;
     }
 
-    const kind = classifyApiFailure(lastFailure);
+    const kind = classifyRequestFailure(lastFailure, requestOpts.headers);
     return { ok: false, kind, message: messageForKind(kind, 'API') };
 }
 
 /**
  * Fetch and normalize voice IDs from GET {apiUrl}audio/voices.
- * Options: { signal, timeoutMs }
+ * Options: { signal, timeoutMs, apiKey }
  */
 async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
     const opts = options || {};
     const timeoutMs = opts.timeoutMs;
     const baseUrl = apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`;
+    const headers = apiKeyHeaders(opts.apiKey, apiUrl, apiUrl);
     try {
         return await fetchWithTimeout(
             `${baseUrl}audio/voices`,
-            { signal: opts.signal },
+            { signal: opts.signal, headers },
             fetchImpl,
             timeoutMs,
             async (response) => {
@@ -449,7 +471,7 @@ async function fetchNormalizedVoices(apiUrl, fetchImpl, options) {
             }
         );
     } catch (e) {
-        const kind = classifyApiFailure(e);
+        const kind = classifyRequestFailure(e, headers);
         return {
             ok: false,
             kind,

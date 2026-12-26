@@ -76,6 +76,44 @@
         return { backend, apiUrl: trimmed.endsWith('/') ? trimmed : trimmed + '/' };
     }
 
+    /** This computer: localhost, 127.x.x.x and [::1]. */
+    function isLoopbackHost(hostname) {
+        return hostname === 'localhost' || hostname === '[::1]' ||
+            /^127(?:\.\d{1,3}){3}$/.test(hostname);
+    }
+
+    function parseUrl(url) {
+        try {
+            return new URL(url);
+        } catch {
+            return null;
+        }
+    }
+
+    /** Whether a reusable key may go to this address: encrypted, or on this computer. */
+    function canSendApiKey(url) {
+        const parsed = parseUrl(url);
+        return parsed?.protocol === 'https:' ||
+            (parsed?.protocol === 'http:' && isLoopbackHost(parsed.hostname));
+    }
+
+    /**
+     * The optional API key as a Bearer header for one request. The key belongs
+     * to the saved server: a request to another one, such as from a player that
+     * was opened before the server changed, goes without it. So does a request
+     * over plain HTTP to another computer.
+     * @param {string} apiKey
+     * @param {string} requestUrl
+     * @param {string} serverUrl The server that the key was saved with.
+     * @returns {Record<string, string>}
+     */
+    function apiKeyHeaders(apiKey, requestUrl, serverUrl) {
+        const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+        if (!key || !canSendApiKey(requestUrl) ||
+            parseUrl(requestUrl).origin !== parseUrl(serverUrl)?.origin) return {};
+        return { Authorization: `Bearer ${key}` };
+    }
+
     function unavailableResponse(value) {
         const backend = resolveBackend(value);
         if (backend === FASTAPI) {
@@ -91,7 +129,8 @@
     }
 
     const api = Object.freeze({ FASTAPI, MEDIAPIPE, ONNX, KNOWN, LABELS, resolveBackend,
-        unavailableResponse, getCapabilities, listCapabilities, resolvePlaybackConnection });
+        unavailableResponse, getCapabilities, listCapabilities, resolvePlaybackConnection,
+        canSendApiKey, apiKeyHeaders });
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     globalThis.KokoroTtsProviders = api;
 })();
