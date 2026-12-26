@@ -4,24 +4,28 @@
  * things, as "1,500" and "03/04/26", stays as it is written.
  */
 
-/** Of each currency and unit: one of it, and the word after any other number; for currencies the same for cents. */
+const UNITS = ['km', 'm', 'cm', 'mm', 'kg', 'g', 'l', 'h', 'min', '°C', '°F'];
+const CURRENCIES = ['€', '$', '£', '¥', 'R$'];
+
+/**
+ * one, more: a single one of each of UNITS, and the word after any other number.
+ * currency, currencies, cent, cents: the same for CURRENCIES. The yen has no cents.
+ */
 const LANGUAGES = Object.freeze({
     e: {
         decimal: 'coma', minus: 'menos',
         months: 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre',
         date: (day, month, year) => `${day} de ${month} de ${year}`,
-        currencies: {
-            '€': ['un euro', 'euros', 'un céntimo', 'céntimos'], '$': ['un dólar', 'dólares', 'un centavo', 'centavos'],
-            '£': ['una libra', 'libras', 'un penique', 'peniques'], '¥': ['un yen', 'yenes'],
-        },
+        currency: 'un euro, un dólar, una libra, un yen',
+        currencies: 'euros, dólares, libras, yenes',
+        cent: 'un céntimo, un centavo, un penique, ',
+        cents: 'céntimos, centavos, peniques, ',
         and: 'con', of: noun => `de ${noun}`,
         thousand: 'mil', millions: String.raw`mil\s+millones|mill[oó]n(?:es)?|bill[oó]n(?:es)?`,
-        units: {
-            km: ['un kilómetro', 'kilómetros'], m: ['un metro', 'metros'], cm: ['un centímetro', 'centímetros'],
-            mm: ['un milímetro', 'milímetros'], kg: ['un kilogramo', 'kilogramos'], g: ['un gramo', 'gramos'],
-            l: ['un litro', 'litros'], h: ['una hora', 'horas'], min: ['un minuto', 'minutos'],
-            '°C': ['un grado Celsius', 'grados Celsius'], '°F': ['un grado Fahrenheit', 'grados Fahrenheit'],
-        },
+        one: 'un kilómetro, un metro, un centímetro, un milímetro, un kilogramo, un gramo, ' +
+            'un litro, una hora, un minuto, un grado Celsius, un grado Fahrenheit',
+        more: 'kilómetros, metros, centímetros, milímetros, kilogramos, gramos, ' +
+            'litros, horas, minutos, grados Celsius, grados Fahrenheit',
         square: ['cuadrado', 'cuadrados'], cubic: ['cúbico', 'cúbicos'], per: { h: 'por hora', s: 'por segundo' },
         time: (hours, minutes) => `${hours} ${minutes}`,
     },
@@ -29,18 +33,16 @@ const LANGUAGES = Object.freeze({
         decimal: 'virgule', minus: 'moins',
         months: 'janvier février mars avril mai juin juillet août septembre octobre novembre décembre',
         date: (day, month, year) => `${day === '1' ? '1er' : day} ${month} ${year}`,
-        currencies: {
-            '€': ['un euro', 'euros', 'un centime', 'centimes'], '$': ['un dollar', 'dollars', 'un cent', 'cents'],
-            '£': ['une livre', 'livres', 'un penny', 'pence'], '¥': ['un yen', 'yens'],
-        },
+        currency: 'un euro, un dollar, une livre, un yen',
+        currencies: 'euros, dollars, livres, yens',
+        cent: 'un centime, un cent, un penny, ',
+        cents: 'centimes, cents, pence, ',
         and: 'et', of: noun => (/^[aeiou]/.test(noun) ? `d'${noun}` : `de ${noun}`),
         thousand: 'mille', millions: 'millions?|milliards?|billions?',
-        units: {
-            km: ['un kilomètre', 'kilomètres'], m: ['un mètre', 'mètres'], cm: ['un centimètre', 'centimètres'],
-            mm: ['un millimètre', 'millimètres'], kg: ['un kilogramme', 'kilogrammes'], g: ['un gramme', 'grammes'],
-            l: ['un litre', 'litres'], h: ['une heure', 'heures'], min: ['une minute', 'minutes'],
-            '°C': ['un degré Celsius', 'degrés Celsius'], '°F': ['un degré Fahrenheit', 'degrés Fahrenheit'],
-        },
+        one: 'un kilomètre, un mètre, un centimètre, un millimètre, un kilogramme, un gramme, ' +
+            'un litre, une heure, une minute, un degré Celsius, un degré Fahrenheit',
+        more: 'kilomètres, mètres, centimètres, millimètres, kilogrammes, grammes, ' +
+            'litres, heures, minutes, degrés Celsius, degrés Fahrenheit',
         square: ['carré', 'carrés'], cubic: ['cube', 'cubes'], per: { h: 'par heure', s: 'par seconde' },
         time: (hours, minutes) => `${hours} ${minutes}`,
     },
@@ -48,18 +50,16 @@ const LANGUAGES = Object.freeze({
         decimal: 'virgola', minus: 'meno',
         months: 'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre',
         date: (day, month, year) => `${day === '1' ? 'primo' : day} ${month} ${year}`,
-        currencies: {
-            '€': ['un euro', 'euro', 'un centesimo', 'centesimi'], '$': ['un dollaro', 'dollari', 'un centesimo', 'centesimi'],
-            '£': ['una sterlina', 'sterline', 'un penny', 'penny'], '¥': ['un yen', 'yen'],
-        },
+        currency: 'un euro, un dollaro, una sterlina, un yen',
+        currencies: 'euro, dollari, sterline, yen',
+        cent: 'un centesimo, un centesimo, un penny, ',
+        cents: 'centesimi, centesimi, penny, ',
         and: 'e', of: noun => `di ${noun}`,
         thousand: 'mila', millions: String.raw`milion[ei]|miliard[oi]`,
-        units: {
-            km: ['un chilometro', 'chilometri'], m: ['un metro', 'metri'], cm: ['un centimetro', 'centimetri'],
-            mm: ['un millimetro', 'millimetri'], kg: ['un chilogrammo', 'chilogrammi'], g: ['un grammo', 'grammi'],
-            l: ['un litro', 'litri'], h: ["un'ora", 'ore'], min: ['un minuto', 'minuti'],
-            '°C': ['un grado Celsius', 'gradi Celsius'], '°F': ['un grado Fahrenheit', 'gradi Fahrenheit'],
-        },
+        one: "un chilometro, un metro, un centimetro, un millimetro, un chilogrammo, un grammo, " +
+            "un litro, un'ora, un minuto, un grado Celsius, un grado Fahrenheit",
+        more: 'chilometri, metri, centimetri, millimetri, chilogrammi, grammi, ' +
+            'litri, ore, minuti, gradi Celsius, gradi Fahrenheit',
         square: ['quadrato', 'quadrati'], cubic: ['cubo', 'cubi'], per: { h: "all'ora", s: 'al secondo' },
         time: (hours, minutes) => `${hours} e ${minutes}`,
     },
@@ -67,19 +67,16 @@ const LANGUAGES = Object.freeze({
         decimal: 'vírgula', minus: 'menos', two: 'duas',
         months: 'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro',
         date: (day, month, year) => `${day === '1' ? '1º' : day} de ${month} de ${year}`,
-        currencies: {
-            'R$': ['um real', 'reais', 'um centavo', 'centavos'],
-            '€': ['um euro', 'euros', 'um centavo', 'centavos'], '$': ['um dólar', 'dólares', 'um centavo', 'centavos'],
-            '£': ['uma libra', 'libras', 'um pêni', 'pence'], '¥': ['um iene', 'ienes'],
-        },
+        currency: 'um euro, um dólar, uma libra, um iene, um real',
+        currencies: 'euros, dólares, libras, ienes, reais',
+        cent: 'um centavo, um centavo, um pêni, , um centavo',
+        cents: 'centavos, centavos, pence, , centavos',
         and: 'e', of: noun => `de ${noun}`,
         thousand: 'mil', millions: 'milh(?:ão|ões)|bilh(?:ão|ões)|trilh(?:ão|ões)|mil\\s+milhões',
-        units: {
-            km: ['um quilômetro', 'quilômetros'], m: ['um metro', 'metros'], cm: ['um centímetro', 'centímetros'],
-            mm: ['um milímetro', 'milímetros'], kg: ['um quilograma', 'quilogramas'], g: ['um grama', 'gramas'],
-            l: ['um litro', 'litros'], h: ['uma hora', 'horas'], min: ['um minuto', 'minutos'],
-            '°C': ['um grau Celsius', 'graus Celsius'], '°F': ['um grau Fahrenheit', 'graus Fahrenheit'],
-        },
+        one: 'um quilômetro, um metro, um centímetro, um milímetro, um quilograma, um grama, ' +
+            'um litro, uma hora, um minuto, um grau Celsius, um grau Fahrenheit',
+        more: 'quilômetros, metros, centímetros, milímetros, quilogramas, gramas, ' +
+            'litros, horas, minutos, graus Celsius, graus Fahrenheit',
         square: ['quadrado', 'quadrados'], cubic: ['cúbico', 'cúbicos'], per: { h: 'por hora', s: 'por segundo' },
         time: (hours, minutes) => `${hours} e ${minutes}`,
     },
@@ -138,8 +135,8 @@ function splitAmount(amount) {
     return [whole.replace(/\D/g, ''), cents];
 }
 
-function sayAmount(language, amount, scale, sign) {
-    const [one, more, cent, cents] = language.currencies[sign] || language.currencies.$;
+function sayAmount({ language, currencies }, amount, scale, sign) {
+    const [one, more, cent, cents] = currencies[sign];
     const [whole, decimals] = splitAmount(amount);
     const isThousand = scale && scale.toLowerCase() === language.thousand;
     if (scale || decimals.length === 1 || (decimals && !cent)) {
@@ -152,11 +149,18 @@ function sayAmount(language, amount, scale, sign) {
     return count(language, whole, [one, more]) + (small ? ` ${language.and} ${small}` : '');
 }
 
+/** { km: ['un kilómetro', 'kilómetros'], ... } */
+function createTable(names, ...lists) {
+    const columns = lists.map(list => list.split(', '));
+    return Object.fromEntries(columns[0].map((_word, i) => [names[i], columns.map(column => column[i])]));
+}
+
 function createRules(language) {
     const months = language.months.split(' ');
-    const signs = Object.keys(language.currencies).map(sign => sign.replace('$', String.raw`\$`)).join('|');
+    const currencies = createTable(CURRENCIES, language.currency, language.currencies, language.cent, language.cents);
+    const signs = Object.keys(currencies).join('|').replaceAll('$', String.raw`\$`);
     const scale = String.raw`(?:${SPACE}(${language.millions}|${language.thousand}))?`;
-    const units = { ...language.units };
+    const units = createTable(UNITS, language.one, language.more);
     for (const unit of ['km', 'm', 'cm', 'mm']) {
         for (const [power, words] of [['²', language.square], ['³', language.cubic]]) {
             units[unit + power] = units[unit].map((name, i) => `${name} ${words[i]}`);
@@ -167,7 +171,7 @@ function createRules(language) {
     }
     const names = Object.keys(units).sort((a, b) => b.length - a.length).join('|');
     return {
-        language, months, units,
+        language, months, units, currencies,
         signFirst: new RegExp(String.raw`(?<![\p{L}\p{N}$€£¥])(?:US)?(${signs})${SPACE}?(${AMOUNT.replace(String.raw`\1`, String.raw`\3`)})${scale}${END}(?!${SPACE}?[$€£¥])`, 'gu'),
         signLast: new RegExp(String.raw`(?<![\p{L}\p{N}$€£¥]|\d[.,:]|[$€£¥]${SPACE})(${AMOUNT.replace(String.raw`\1`, String.raw`\2`)})${scale}${SPACE}?(${signs})(?![\p{L}\p{N}])`, 'gu'),
         unit: new RegExp(String.raw`${START}(\d+(?:,\d+)?)${SPACE}?(${names})(?![\p{L}\p{N}/²³^])`, 'gu'),
@@ -198,11 +202,11 @@ export function sayNumbersInLanguageOf(text, voice) {
         .replace(DATE, (_match, day, _separator, month, year) =>
             language.date(String(Number(day)), months[month - 1], year))
         .replace(TIME, (_match, hours, minutes) =>
-            language.time(count(language, String(Number(hours)), language.units.h), minutes))
+            language.time(count(language, String(Number(hours)), units.h), minutes))
         .replace(TIME_WITH_DOT, '$1:$2')
-        .replace(TIME_WITH_UNIT, `$1 ${language.units.h[1]}`)
-        .replace(signFirst, (_match, sign, amount, _separator, scale) => sayAmount(language, amount, scale, sign))
-        .replace(signLast, (_match, amount, _separator, scale, sign) => sayAmount(language, amount, scale, sign))
+        .replace(TIME_WITH_UNIT, `$1 ${units.h[1]}`)
+        .replace(signFirst, (_match, sign, amount, _separator, scale) => sayAmount(rules, amount, scale, sign))
+        .replace(signLast, (_match, amount, _separator, scale, sign) => sayAmount(rules, amount, scale, sign))
         .replace(THOUSANDS, number => (IP_ADDRESS.test(number) ? number : number.replace(/\D/g, '')))
         .replace(MINUS, `${language.minus} `)
         .replace(unit, (_match, number, name) => count(language, number, units[name]))
