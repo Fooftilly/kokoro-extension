@@ -336,6 +336,14 @@ describe('spoken article text is found again on the page', () => {
             }
         });
 
+        test('a copy that is visible inside a hidden paragraph can be seen', () => {
+            const copy = `<p id="copy" class="unseen"><span style="visibility:visible">${first} Bravo  is second.</span></p>`;
+            mount(sheet + copy + paragraph(''));
+            expect(findAll(select(first))).toEqual([[undefined, undefined]]);
+            document.querySelector('#copy span').removeAttribute('style');
+            expect(findAll(select(first))).toEqual([['target', 'target']]);
+        });
+
         test('text that another window width shows', () => {
             const at = width => `<style id="width">.${width} { display: none; }</style>`;
             mount(at('wide') + paragraph('<span class="wide">long</span><span class="narrow">short</span>'));
