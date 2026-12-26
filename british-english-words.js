@@ -86,7 +86,8 @@ const hasOtherEnding = (phones, form) => (/ S$/.test(phones) && / Z$/.test(form)
 
 /**
  * The British sounds of a word that only CMUdict has, by those of its base word. CMUdict
- * tells which base is meant: "denied" is from "deny", not from "deni".
+ * tells which base is meant: "denied" is from "deny", not from "deni". "Bowed" and "lived"
+ * have the sound of the verb, not of "bow and arrow" and "live music".
  */
 function fromBaseWord(word, american, british) {
     const phones = american.get(word);
@@ -103,10 +104,10 @@ function fromBaseWord(word, american, british) {
 
 /**
  * Small words that misaki pronounces by their place in the sentence ("to" fits before vowels
- * too), and two words that the list has otherwise: "zee", and "live" as in "live music".
+ * too), and "zed", for which the list has "zee".
  */
 const OWN_WORDS = Object.freeze({
-    a: 'AH0', an: 'AH0 N', i: 'AYX2', the: 'DH AH0', to: 'T UH', Z: 'Z EH1 D', z: 'Z EH1 D', lived: 'L IH1 V D',
+    a: 'AH0', an: 'AH0 N', i: 'AYX2', the: 'DH AH0', to: 'T UH', Z: 'Z EH1 D', z: 'Z EH1 D',
 });
 
 /**
@@ -116,6 +117,7 @@ const OWN_WORDS = Object.freeze({
  */
 export function parseBritishLexicon(data, american) {
     const words = new Map();
+    const verbs = new Map();
     // "polish" before "Polish"
     const entries = Object.entries(JSON.parse(data)).sort(([a], [b]) =>
         Number(a !== a.toLowerCase()) - Number(b !== b.toLowerCase()));
@@ -124,25 +126,28 @@ export function parseBritishLexicon(data, american) {
         const word = written.toLowerCase();
         if (phones && Object.hasOwn(LETTER_NAMES, written)) words.set(written, phones);
         if (phones && !words.has(word)) words.set(word, phones);
+        const verb = sounds.VERB && toPhones(sounds.VERB);
+        if (verb && !verbs.has(word)) verbs.set(word, verb);
     }
     if (Object.keys(LETTER_NAMES).some((letter) => !words.has(letter))) {
         throw new Error('British word list has no letter names');
     }
     for (const [word, phones] of Object.entries(OWN_WORDS)) words.set(word, phones);
-    return addAmericanWords(words, american);
+    return addAmericanWords(words, new Map([...words, ...verbs]), american);
 }
 
 /** "nz" with the names of its letters. */
 const spell = (word, letterNames) => [...word.toUpperCase()].map((letter) => letterNames[letter]).join(' ');
 
-function addAmericanWords(british, american) {
+function addAmericanWords(british, britishVerbs, american) {
     const words = new Map(british);
     const letterNames = Object.fromEntries(Object.keys(LETTER_NAMES).map((letter) => [letter, british.get(letter)]));
     for (const [word, phones] of american) {
         if (british.has(word)) continue;
         // "nz" is "en zed".
         const isSpelled = word.length < 6 && withoutStress(phones) === withoutStress(spell(word, LETTER_NAMES));
-        words.set(word, isSpelled ? spell(word, letterNames) : fromBaseWord(word, american, british));
+        words.set(word, isSpelled ? spell(word, letterNames)
+            : fromBaseWord(word, american, /(?:ed|ing)$/.test(word) ? britishVerbs : british));
     }
     return words;
 }

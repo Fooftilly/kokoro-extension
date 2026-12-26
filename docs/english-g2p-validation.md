@@ -100,7 +100,7 @@ An accent recognizer ([dima806/english_accents_classification](https://huggingfa
 | Regular form of a British word | 11 % | 95.9 % |
 | CMUdict with British sounds, by rule | 1.7 % | 85.7 % |
 
-A form can have several base words in the list: "denied" has "deni" and "deny". CMUdict decides: the base has to give CMUdict's own pronunciation of the form, by the consonants and the stressed vowel. If no base does, the first one is used, because the British word is often said differently ("processed"). Names such as "Vegas" are no forms: "Vega's" would end in Z.
+A form can have several base words in the list: "denied" has "deni" and "deny". CMUdict decides: the base has to give CMUdict's own pronunciation of the form, by the consonants and the stressed vowel. If no base does, the first one is used, because the British word is often said differently ("processed"). Names such as "Vegas" are no forms: "Vega's" would end in Z. Forms with "-ed" and "-ing" have the sound of the verb, where the list has one ("bowed", "lived").
 
 The last column hides each entry of the list that is also among the 50,000 most frequent words, builds it, and compares the two. As above, stress and the unstressed vowel do not count. The words left over (1.2 %) are spelled.
 

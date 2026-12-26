@@ -14,6 +14,8 @@ bailed B EY1 L D
 bee B IY1
 better B EH1 T ER0
 bought B AO1 T
+bow B AW1
+bowed B AW1 D
 denied D IH0 N AY1 D
 deny D IH0 N AY1
 fire F AY1 ER0
@@ -54,7 +56,7 @@ const letters = Object.fromEntries(Object.entries({
 }));
 const british = {
     ...letters, bail: 'bˈAl', baile: 'bˈIlA', bath: 'bˈɑːθ', better: 'bˈɛtə', car: 'kˈɑː', eu: 'ˌiːjˈuː', goat: 'ɡˈQt', happy: 'hˈapi', herself: 'həːsˈɛlf',
-    deni: 'dˈɛniː', deny: 'dɪnˈI', guid: 'ɡˈɪd', guide: 'ɡˈId', jar: 'ʤˈɑː', live: { DEFAULT: 'lˈIv', VERB: 'lˈɪv' },
+    bow: { DEFAULT: 'bˈQ', VERB: 'bˈW' }, deni: 'dˈɛniː', deny: 'dɪnˈI', guid: 'ɡˈɪd', guide: 'ɡˈId', jar: 'ʤˈɑː', live: { DEFAULT: 'lˈIv', VERB: 'lˈɪv' },
     Marche: 'mˈɑːkA', march: 'mˈɑːʧ', vega: 'vˈiːɡə', zed: 'zˈɛd',
     hot: 'hˈɒt', layer: 'lˈAə', near: 'nˌɪə', of: 'ɒv', Polish: 'pˈQlɪʃ', polish: 'pˈɒlɪʃ', possible: 'pˈɒsɪbᵊl', simple: 'sˈɪmpᵊl',
     square: 'skwˈɛː', store: 'stˈɔː', to: 'tuː', tour: 'tˈʊə', use: { DEFAULT: 'jˈuːz', NOUN: 'jˈuːs' }, voice: 'vˈYs',
@@ -98,8 +100,12 @@ describe('British pronunciations for the ONNX voice (#448)', () => {
         expect(say(word)).toBe(sounds);
     });
 
-    test('"Vegas", "Jared" and "lived" are not read as forms of "Vega", "jar" and "live music"', () => {
-        expect(say('Vegas Jared lived')).toBe('vˈAɡəs ʤˈɛɹɪd lˈɪvd');
+    test('"Vegas" and "Jared" are not read as forms of "Vega" and "jar"', () => {
+        expect(say('Vegas Jared')).toBe('vˈAɡəs ʤˈɛɹɪd');
+    });
+
+    test('"bowed" and "lived" have the sound of the verb', () => {
+        expect(say('bowed lived bow')).toBe('bˈWd lˈɪvd bˈQ');
     });
 
     test('Z is "zed", also in an abbreviation that CMUdict has as a word', () => {
