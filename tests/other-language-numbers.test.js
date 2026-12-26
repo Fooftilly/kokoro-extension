@@ -55,6 +55,7 @@ describe('sayNumbersInLanguageOf (#447)', () => {
         [SPANISH, 'a las 15:00 h', 'a las 15 horas'],
         // French ordinals
         [FRENCH, 'Le XIVe siècle, la Ve République, au XXe, du Xe au XIe siècle.', 'Le quatorzième siècle, la cinquième République, au vingtième, du dixième au onzième siècle.'],
+        [FRENCH, 'le 19e-20e siècle', 'le dix-neuvième-vingtième siècle'],
         [FRENCH, 'le 2e, le 21ème, le 22e, le 39e, le 30e, le 45e',
             'le deuxième, le vingt-et-unième, le vingt-deuxième, le trente-neuvième, le trentième, le 45ième'],
     ])('%s: %s', (voice, text, expected) => {
@@ -66,6 +67,7 @@ describe('sayNumbersInLanguageOf (#447)', () => {
         [SPANISH, 'los puntos 1,2,3 y 1.2.3'],
         [SPANISH, 'v1.2.3, 192.168.1.1, 192.168.100.200'],
         [SPANISH, '1.234e-5, 1.234E5, 1,5e3 y 1.234,5e+3'],
+        [FRENCH, '2e-5, 5e+3, 2e−5, 12e-10'],
         [SPANISH, '03/04/26, 12/24/2026, 2026-12-24'],
         [SPANISH, 'US$ 5 M, $5 k, £38m, 5G, 4 GB, 5 kg/día, src/5 m/x, B2B'],
         [ITALIAN, 'art. 14.30, 1°, R$ 5'],

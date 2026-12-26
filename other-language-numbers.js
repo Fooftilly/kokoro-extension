@@ -104,7 +104,7 @@ const TIME_WITH_UNIT = new RegExp(String.raw`${START}((?:[01]?\d|2[0-4]):[0-5]\d
 /** "-5 °C", "-0,8 %" and "−5", but not "3-5" and "5 − 3". */
 const MINUS = /(?<![^\s(])(?:-(?=\d+(?:,\d+)?\s?[°%])|−(?=\d))/gu;
 /** "XIVe siècle", "au XXe", "2e", "2ème"; a single Roman letter only before a word that fits, as Xe is xenon too. */
-const ORDINAL = /(?<![\p{L}\p{N}]|\d[.,])(?:(\d{1,2})(?:e|ème|ᵉ)(?![\p{L}\p{N}])|([XVI]{2,})(?:e|ème|ᵉ)(?![\p{L}\p{N}])|([XV])(?:e|ème|ᵉ)(?=\s+(?:siècle|République|arrondissement|dynastie|(?:et|ou|au)\s+[XVI]+e)))/gu;
+const ORDINAL = /(?<![\p{L}\p{N}]|\d[.,])(?:(\d{1,2})(?:e|ème|ᵉ)(?![\p{L}\p{N}]|[-+−]\d+(?!\d|e|ème|ᵉ))|([XVI]{2,})(?:e|ème|ᵉ)(?![\p{L}\p{N}])|([XV])(?:e|ème|ᵉ)(?=\s+(?:siècle|République|arrondissement|dynastie|(?:et|ou|au)\s+[XVI]+e)))/gu;
 const ORDINAL_STEMS = (',,deux,trois,quatr,cinqu,six,sept,huit,neuv,dix,onz,douz,treiz,quatorz,quinz,seiz,' +
     'dix-sept,dix-huit,dix-neuv').split(',');
 const ROMAN_DIGITS = { I: 1, V: 5, X: 10 };
