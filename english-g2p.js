@@ -472,7 +472,7 @@ function plainCharacters(text) {
             (_match, power) => '^' + power.normalize('NFKD'))
         // ".3 percent" and "$.50", but not "2.0.1", "No.5" or a footnote after a quotation. A straight
         // quotation mark that follows a space opens the quotation: 'a ".300 hitter"' (#424).
-        .replace(/(?<![\p{L}\p{N}.)\]”’]|[^\s(\[]["'])\.(?=\d)/gu, '0.')
+        .replace(/(?<![\p{L}\p{N}.)\]”’]|[^\s([]["'])\.(?=\d)/gu, '0.')
         .replace(/(?![a-z])\p{L}|[₀-₉]/giu, (character) => character.normalize('NFKD'));
 }
 
