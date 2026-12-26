@@ -76,6 +76,23 @@ export class AudioManager {
         // Export and playback share it so cross-tab pending* writes cannot
         // redirect synthesis until the next initialize()/clear().
         this.defaultSettings = null;
+        /** Ask the server also when each word is spoken (#415). */
+        this.wantsWords = false;
+        this.serversWithoutWords = new Set();
+    }
+
+    /** The words of a sentence and their times, as far as they are here. */
+    spokenWords(index) {
+        const entry = this.audioCache.get(index);
+        return { words: entry?.words || entry?.clip?.words || [], isComplete: Boolean(entry?.url) };
+    }
+
+    /** Where to ask for speech with word times, or null. */
+    captionedEndpoint(data, entry) {
+        // No times for Japanese and Chinese, and only servers with the usual address are known.
+        if (!this.wantsWords || !entry?.isPlayed || this.serversWithoutWords.has(data.pendingApiUrl) ||
+            /^\s*[jz]/i.test(data.pendingVoice || '') || !/\/v1\/$/.test(data.pendingApiUrl)) return null;
+        return new URL('../dev/captioned_speech', data.pendingApiUrl).href;
     }
 
     setDefaultSettings(settings) {
@@ -330,6 +347,8 @@ export class AudioManager {
             pending: true, speculative, executing: false,
             settingsKey: wantKey,
             remoteRequestId: null,
+            isPlayed: true,
+            words: null,
             clip: canPlayWhileArriving() ? new ServerClip() : null,
         };
         // Export AbortSignal is honored by the overlay awaitAbortable race and
@@ -534,9 +553,29 @@ export class AudioManager {
         return url;
     }
 
+    /** Speech of the server, with the times of its words if they are wanted and it has them. */
     async remoteAudio(text, data, onRequestStart = () => {}, { entry = null } = {}) {
         if (!data.pendingApiUrl) throw new Error('Missing API URL');
         const endpoint = new URL('audio/speech', data.pendingApiUrl).href;
+        const captioned = this.captionedEndpoint(data, entry);
+        if (!captioned) return this.requestAudio(endpoint, text, data, onRequestStart, { entry });
+        try {
+            const url = await this.requestAudio(captioned, text, data, onRequestStart,
+                { entry, wantsWords: true });
+            if (!entry.words.length && /\p{L}/u.test(text)) this.serversWithoutWords.add(data.pendingApiUrl);
+            return url;
+        } catch (error) {
+            // Not after a part of it was played.
+            if (error.name === 'AbortError' || entry.clip?.bytes) throw error;
+            entry.words = null;
+            const url = await this.requestAudio(endpoint, text, data, () => {}, { entry });
+            // The server works, but not with word times. Don't ask it again for each sentence.
+            this.serversWithoutWords.add(data.pendingApiUrl);
+            return url;
+        }
+    }
+
+    async requestAudio(endpoint, text, data, onRequestStart, { entry = null, wantsWords = false } = {}) {
         // Tag the cache entry so export cancel can CANCEL_FETCH_TTS_AUDIO
         // without cloning AbortSignal across the MV3 messaging boundary.
         const requestId = allocateRemoteRequestId();
@@ -558,6 +597,7 @@ export class AudioManager {
                 backend: 'fastapi',
                 requestId,
                 endpoint,
+                ...(wantsWords && { wantsWords }),
                 payload: {
                     model: 'kokoro',
                     input: text,
@@ -565,6 +605,7 @@ export class AudioManager {
                     response_format: entry?.responseFormat || 'mp3',
                     speed: 1.0,
                     normalization_options: data.pendingNormalizationOptions,
+                    ...(wantsWords && { stream: true, return_timestamps: true }),
                 },
             });
             if (result?.aborted || entry?.evicted) {
@@ -573,9 +614,12 @@ export class AudioManager {
             if (!result || !result.success) {
                 throw new Error(result?.error || 'Background fetch failed');
             }
-            return result.dataUrl || this.completeClip(clip, result.sentBytes);
+            const url = result.dataUrl || this.completeClip(clip, result.sentBytes);
+            if (wantsWords) entry.words = result.words || clip.words;
+            return url;
         } catch (error) {
-            clip?.fail(error);
+            // Without a first piece, the usual request follows, with the same clip.
+            if (!wantsWords || clip?.bytes || error.name === 'AbortError') clip?.fail(error);
             throw error;
         } finally {
             closePort?.();

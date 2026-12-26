@@ -1280,4 +1280,15 @@ describe('popup backend-loss resilience (#4)', () => {
         expect(document.getElementById('serverSettings').hidden).toBe(false);
         expect(document.getElementById('playbackModeSection').hidden).toBe(false);
     });
+
+    test('highlighting each word is off, and is saved with the other settings (#415)', async () => {
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flushAsync();
+        const box = document.getElementById('highlightWords');
+        expect(box.checked).toBe(false);
+        box.click();
+        await flushAsync();
+        expect(browser.storage.sync.set.mock.calls.at(-1)[0].highlightWords).toBe(true);
+        expect(browser.storage.local.set.mock.calls.at(-1)[0].highlightWords).toBe(true);
+    });
 });

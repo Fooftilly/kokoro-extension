@@ -11,6 +11,7 @@ import {
     runScopedAudioExport,
     wavFromServerPcm,
 } from './audio-export.js';
+import { createWordHighlight } from './word-highlight.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
 import { createActivePlayer } from './active-player.js';
@@ -1642,7 +1643,7 @@ window.addEventListener('message', (event) => {
 let siteSettings = {};
 
 const PREFERENCE_KEYS = [
-    'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'theme', 'skipRules',
+    'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'highlightWords', 'theme', 'skipRules',
 ];
 
 /** Synced values win: local copies exist only where the popup saved settings. */
@@ -1718,6 +1719,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     showSkipNotice(0);
     skipRuleNoticeEl.hidden = true;
     audioManager.clear();
+    wordHighlight.clear();
     textDisplay.textContent = '';
 
     const urlParams = new URLSearchParams(window.location.search);
@@ -1761,6 +1763,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     sessionAudioSettings = Object.fromEntries(
         AUDIO_SETTINGS_KEYS.map((key) => [key, data[key]]));
     audioManager.setDefaultSettings(sessionAudioSettings);
+    highlightWords(data.highlightWords === true);
 
     syncAcceptanceProbe(data.pendingAcceptanceProbe);
     syncBackendBadge(data.pendingTtsBackend);
@@ -2284,7 +2287,16 @@ function resume() {
 }
 
 /** Marks a sentence as the current one and shows it. */
+const wordHighlight = createWordHighlight(audioEl, () => (loadedIndex === currentIndex && sentences[currentIndex]
+    ? { element: sentences[currentIndex].element, ...audioManager.spokenWords(currentIndex) } : null));
+
+/** Sentences that are already here have no word times, so it starts a few sentences later. */
+function highlightWords(isWanted) {
+    audioManager.wantsWords = wordHighlight.turn(isWanted);
+}
+
 function moveToSentence(index) {
+    wordHighlight.clear();
     sentences[currentIndex]?.element?.classList.remove('highlight');
     currentIndex = index;
     const { element } = sentences[currentIndex];
@@ -2526,6 +2538,9 @@ browser.storage.onChanged.addListener((changes, areaName) => {
         highlightOnPageChangeRevision++;
         window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
         syncOriginPageHighlight();
+    }
+    if (areaName === 'local' && changes.highlightWords) {
+        highlightWords(changes.highlightWords.newValue === true);
     }
     if (areaName === 'local' && changes.theme) {
         if (changes.theme.newValue === 'dark') {
