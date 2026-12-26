@@ -859,15 +859,18 @@ function opusTarget({ title, sentences, indices }) {
     const file = createOpusFile();
     const marks = findChapterMarks({ sentences, indices });
     const chapters = [];
+    // A sentence that the voice cannot read may be the first one of a chapter.
+    const startChapters = (index) => {
+        while (marks.length && marks[0].index <= index) {
+            const { title: name } = marks.shift();
+            if (chapters.at(-1)?.seconds === file.seconds) chapters.pop();
+            chapters.push({ title: name, seconds: file.seconds });
+        }
+    };
     return {
         extension: 'opus',
         add: ({ pcmInt16, sampleRateHz }, wav, index) => {
-            // A sentence that the voice cannot read may be the first one of a chapter.
-            while (wav && marks.length && marks[0].index <= index) {
-                const { title: name } = marks.shift();
-                if (chapters.at(-1)?.seconds === file.seconds) chapters.pop();
-                chapters.push({ title: name, seconds: file.seconds });
-            }
+            if (wav) startChapters(index);
             file.add(pcmInt16, sampleRateHz);
         },
         finish: async () => ({ blob: await file.finish({ title, chapters }) }),
