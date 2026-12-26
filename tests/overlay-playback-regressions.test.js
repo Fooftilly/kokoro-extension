@@ -286,6 +286,36 @@ describe('overlay playback with the real audio manager', () => {
         });
     });
 
+    test('the time left follows the pace of the voice, the speed and the text (#414)', async () => {
+        const timeLeft = () => button('timeEstimate').textContent;
+        const long = (letter) => `${letter.repeat(8)} `.repeat(100).trim() + '.'; // 900 characters
+        Object.defineProperty(audio, 'duration', { configurable: true, get: () => 120 });
+        await open(article('Story', long('A'), long('B'), long('C')));
+        expect(timeLeft()).toBe('about 3 min left'); // 2700 characters at the typical pace
+        const requested = requests.length;
+
+        button('speed').value = '2.0';
+        button('speed').dispatchEvent(new Event('change'));
+        expect(timeLeft()).toBe('about 2 min left');
+        button('speed').value = '1.0';
+        button('speed').dispatchEvent(new Event('change'));
+        expect(requests).toHaveLength(requested); // nothing is requested for the estimate
+
+        await end();
+        expect(status()).toBe('Playing sentence 2/3');
+        expect(timeLeft()).toBe('about 4 min left'); // the voice needed 120 s for the first 900
+        await end();
+        expect(timeLeft()).toBe('about 2 min left');
+        await end();
+        expect(status()).toBe('Done');
+        expect(timeLeft()).toBe('');
+
+        // Another voice starts again with the typical pace.
+        await reload({ ...article('Next', long('A'), long('B'), long('C')), pendingVoice: 'am_adam' });
+        expect(timeLeft()).toBe('about 3 min left');
+        expect(button('timeEstimate').closest('[aria-live], [role=status]')).toBeNull();
+    });
+
     test('Play after the reader was closed during a gap speaks the pending sentence (#257)', async () => {
         holdSynthesis = true;
         await open(article('Story', 'Sentence one is here.', 'Sentence two is here.',
