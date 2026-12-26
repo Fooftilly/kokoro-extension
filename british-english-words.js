@@ -38,21 +38,31 @@ const VOWELS = Object.freeze({
 });
 const isVowel = (phone) => /^[AEIOU]/.test(phone || '');
 
+/** ER is a vowel with an R in one: "Burt", "Murray", "layer". */
+function britishEr(stress, isBeforeVowel) {
+    if (isBeforeVowel) return 'AH' + stress + ' R'; // the vowel of "hurry"
+    return stress === '0' ? 'AH0' : 'ERX' + stress;
+}
+
+function britishVowel(name, stress, next, isBeforeSilentR) {
+    if (isBeforeSilentR) {
+        // "fire" and "power" end like "layer".
+        return BEFORE_SILENT_R[name] ? BEFORE_SILENT_R[name] + stress : (VOWELS[name] || name) + stress + ' AH0';
+    }
+    if (name === 'IY' && stress === '0') return 'IY0';
+    if (name === 'UH' && next === 'R') return 'UAX' + stress;
+    // "long", "dog" and "lost" have the vowel of "lot".
+    if (name === 'AO' && /^(?:S|F|TH|NG|G)$/.test(next)) return 'OHX' + stress;
+    return (VOWELS[name] || name) + stress;
+}
+
 function britishSound(phone, index, phones) {
     const [, name, stress] = /^([A-Z]+)(\d?)$/.exec(phone);
     const next = phones[index + 1];
-    const isBeforeSilentR = next === 'R' && !isVowel(phones[index + 2]);
     if (name === 'R') return isVowel(next) ? 'R' : '';
-    // "Murray" has the vowel of "hurry", "Burt" the one of "hurt".
-    if (name === 'ER' && isVowel(next)) return 'AH' + stress + ' R';
-    if (name === 'ER') return stress === '0' ? 'AH0' : 'ERX' + stress;
-    if (isBeforeSilentR && BEFORE_SILENT_R[name]) return BEFORE_SILENT_R[name] + stress;
-    if (phone === 'IY0') return phone;
-    if (name === 'UH' && next === 'R') return 'UAX' + stress;
-    // "long", "dog" and "lost" have the vowel of "lot".
-    const vowel = name === 'AO' && /^(?:S|F|TH|NG|G)$/.test(next) ? 'OHX' : VOWELS[name];
-    // "fire" and "power" end like "layer".
-    return (vowel ? vowel + stress : phone) + (isBeforeSilentR && isVowel(name) ? ' AH0' : '');
+    if (name === 'ER') return britishEr(stress, isVowel(next));
+    if (!isVowel(name)) return phone;
+    return britishVowel(name, stress, next, next === 'R' && !isVowel(phones[index + 2]));
 }
 
 /** The British sounds of a word of CMUdict: "K AA1 R T ER0" is "K AAX1 T AH0". */
@@ -91,16 +101,18 @@ export function parseBritishLexicon(data, american) {
     return addAmericanWords(words, american);
 }
 
-const spelled = (word, letterName) => [...word.toUpperCase()].map(letterName).join(' ').replace(/\d/g, '');
+/** "nz" with the names of its letters. */
+const spell = (word, letterNames) => [...word.toUpperCase()].map((letter) => letterNames[letter]).join(' ');
+const withoutStress = (phones) => phones.replace(/\d/g, '');
 
 function addAmericanWords(british, american) {
     const words = new Map(british);
+    const letterNames = Object.fromEntries(Object.keys(LETTER_NAMES).map((letter) => [letter, british.get(letter)]));
     for (const [word, phones] of american) {
         if (british.has(word)) continue;
         // "nz" is "en zed".
-        const isSpelled = word.length < 6 &&
-            phones.replace(/\d/g, '') === spelled(word, (letter) => LETTER_NAMES[letter]);
-        words.set(word, isSpelled ? [...word.toUpperCase()].map((letter) => british.get(letter)).join(' ')
+        const isSpelled = word.length < 6 && withoutStress(phones) === withoutStress(spell(word, LETTER_NAMES));
+        words.set(word, isSpelled ? spell(word, letterNames)
             : pronounceWordForm(word, british) || fromAmerican(phones, word));
     }
     return words;
