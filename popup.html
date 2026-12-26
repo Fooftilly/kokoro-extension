@@ -126,10 +126,19 @@
                 <p id="localVoiceNote" class="note" hidden></p>
                 <div id="voiceMixerContainer">
                     <div id="selectedVoices"></div>
+                    <p id="voiceLanguageNote" class="note" hidden></p>
                     <div class="mt-10">
-                        <input type="text" id="voiceSearch" placeholder="Search and select voices..." autocomplete="off"
-                            aria-label="Search and select voices">
-                        <div id="voiceDropdown">
+                        <div id="voiceSortRow" class="voice-sort" hidden>
+                            <label for="voiceSort">Sort voices by</label>
+                            <select id="voiceSort">
+                                <option value="name">Name</option>
+                                <option value="quality">Quality</option>
+                            </select>
+                        </div>
+                        <div class="voice-search">
+                            <input type="text" id="voiceSearch" placeholder="Search and select voices..." autocomplete="off"
+                                aria-label="Search and select voices">
+                            <div id="voiceDropdown"></div>
                         </div>
                     </div>
                 </div>
@@ -336,6 +345,15 @@
                     <input type="checkbox" id="norm_symbol">
                     <label for="norm_symbol" class="inline-label">Replace Remaining
                         Symbols</label>
+                </div>
+                <div class="mb-5 flex-item">
+                    <input type="checkbox" id="norm_emoji">
+                    <label for="norm_emoji" class="inline-label">Leave Out Emoji (server v0.9.0 or later)</label>
+                </div>
+                <div class="mb-5 flex-item">
+                    <input type="checkbox" id="norm_caps">
+                    <label for="norm_caps" class="inline-label">Read Words in Capitals as Words (server v0.9.0
+                        or later)</label>
                 </div>
             </div>
             </section>

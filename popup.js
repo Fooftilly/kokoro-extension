@@ -78,11 +78,16 @@ function normalizeApiUrl(raw) {
  * A reusable API key sent over plaintext HTTP to a non-loopback host is
  * observable and replayable by network observers, so that pair requires
  * HTTPS. Loopback HTTP keeps working for the default local server.
+ * A key that no request can have, whatever the address, is a problem too (#428).
  * @returns {string|null} error message, or null when the pair is fine
  */
 function apiKeyUrlProblem(apiUrl, apiKey) {
     const key = (apiKey || '').trim();
     if (!key) return null;
+    if (!globalThis.KokoroTtsProviders.isPlainApiKey(key)) {
+        return 'The API key has a character that a key cannot have, such as a long dash, ' +
+            'a curly quotation mark or an accented letter. Check the key.';
+    }
     try {
         new URL(apiUrl);
     } catch {
@@ -360,6 +365,8 @@ function applyPermissionDeniedUI() {
 // --- Voice Mixer Logic ---
 let currentVoices = [];
 let availableVoices = [];
+/** What the server says about the quality of its voices, by ID. */
+let voiceQualities = new Map();
 /** @type {{ kind: string, message: string }} */
 let voiceFetchStatus = { kind: 'idle', message: '' };
 /** @type {{ kind: string, message: string }} */
@@ -517,6 +524,8 @@ async function refreshBackendStatus(apiUrl, {
 
         const resolved = resolveBackendStatus(probe, voicesResult);
         availableVoices = resolved.voices;
+        voiceQualities = voicesResult.qualities || new Map();
+        document.getElementById('voiceSortRow').hidden = voiceQualities.size === 0;
         voiceFetchStatus = {
             kind: voicesResult.kind,
             message: voicesResult.message || '',
@@ -595,6 +604,9 @@ function renderVoiceMixer() {
     stopVoicePreview();
     const container = document.getElementById('selectedVoices');
     container.innerHTML = '';
+    const languageNote = document.getElementById('voiceLanguageNote');
+    languageNote.textContent = LocalVoice.mixedLanguageNote(currentVoices.map(({ id }) => id));
+    languageNote.hidden = !languageNote.textContent;
 
     if (currentVoices.length === 0) {
         container.innerHTML = '<div class="note">No voices selected. Search above to add.</div>';
@@ -669,12 +681,14 @@ function renderVoiceMixer() {
         row.style.borderLeft = `4px solid ${colors[index % colors.length]}`;
 
         row.innerHTML = `
-            <span class="voice-name">${voice.id}</span>
+            <span class="voice-name"></span>
             <div class="voice-row-actions">
                 <input type="number" class="voice-row-weight" value="${Math.round(percent)}" min="1" max="99">%
                 <span class="remove-voice" title="Remove voice">&times;</span>
             </div>
         `;
+
+        row.querySelector('.voice-name').textContent = voice.id; // any name that the server returns
 
         const rowInput = row.querySelector('.voice-row-weight');
         rowInput.addEventListener('change', (e) => {
@@ -961,7 +975,9 @@ function readNormalizationOptionsFromForm() {
         email_normalization: document.getElementById('norm_email').checked,
         optional_pluralization_normalization: document.getElementById('norm_plural').checked,
         phone_normalization: document.getElementById('norm_phone').checked,
-        replace_remaining_symbols: document.getElementById('norm_symbol').checked
+        replace_remaining_symbols: document.getElementById('norm_symbol').checked,
+        remove_emoji: document.getElementById('norm_emoji').checked,
+        caps_normalization: document.getElementById('norm_caps').checked,
     };
 }
 
@@ -1172,7 +1188,9 @@ const POPUP_SYNC_DEFAULTS = {
         email_normalization: true,
         optional_pluralization_normalization: true,
         phone_normalization: true,
-        replace_remaining_symbols: true
+        replace_remaining_symbols: true,
+        remove_emoji: false,
+        caps_normalization: true,
     },
     skipRules: {},
     customPronunciations: { version: 1, rules: [] },
@@ -1278,6 +1296,9 @@ function applyGeneralFormFields(items) {
     document.getElementById('norm_plural').checked = norm.optional_pluralization_normalization;
     document.getElementById('norm_phone').checked = norm.phone_normalization;
     document.getElementById('norm_symbol').checked = norm.replace_remaining_symbols;
+    // Settings saved before these options existed have the defaults of the server (#410).
+    document.getElementById('norm_emoji').checked = norm.remove_emoji === true;
+    document.getElementById('norm_caps').checked = norm.caps_normalization !== false;
 }
 
 function popupDefaults() {
@@ -1782,13 +1803,10 @@ let voicePresets = [];
 let voicePresetWriteTail = Promise.resolve();
 let presetApplyVersion = 0;
 
-/**
- * Voices that the server did not list. Empty while its list is unknown.
- * The list holds only voices with a known prefix, so others are not judged.
- */
+/** Voices that the server did not list. Empty while its list is unknown. */
 function missingServerVoices(voice) {
     if (availableVoices.length === 0) return [];
-    return filterVoicesByPrefix(parseVoiceString(voice).map(({ id }) => id))
+    return parseVoiceString(voice).map(({ id }) => id)
         .filter((id) => !availableVoices.includes(id));
 }
 
@@ -2197,9 +2215,51 @@ function bindSiteProfileUi() {
 const searchInput = document.getElementById('voiceSearch');
 const dropdown = document.getElementById('voiceDropdown');
 
+const voiceSort = document.getElementById('voiceSort');
+
+function voiceGrade({ grade, recordings, duration }) {
+    const badge = document.createElement('span');
+    badge.className = 'voice-grade';
+    badge.textContent = grade;
+    const details = [
+        'Quality ' + grade,
+        recordings && 'recordings ' + recordings,
+        duration && 'trained with ' + duration,
+    ].filter(Boolean).join(', ');
+    badge.title = details;
+    badge.setAttribute('role', 'img'); // with a role, screen readers use the label
+    badge.setAttribute('aria-label', details);
+    return badge;
+}
+
+function voiceOption(voice) {
+    const div = document.createElement('div');
+    div.className = 'voice-option';
+    div.textContent = voice;
+    const quality = voiceQualities.get(voice);
+    if (quality) div.appendChild(voiceGrade(quality));
+    div.addEventListener('click', () => {
+        if (currentVoices.length === 0) {
+            currentVoices.push({ id: voice, weight: 1.0 });
+        } else {
+            // Split the last segment
+            const lastVoice = currentVoices[currentVoices.length - 1];
+            const half = lastVoice.weight / 2;
+            lastVoice.weight = half;
+            currentVoices.push({ id: voice, weight: half });
+        }
+        renderVoiceMixer();
+        saveOptions();
+        searchInput.value = '';
+        dropdown.style.display = 'none';
+    });
+    return div;
+}
+
 const updateVoiceDropdown = () => {
     const query = searchInput.value.toLowerCase();
-    const filtered = availableVoices.filter(v => v.toLowerCase().includes(query) && !currentVoices.some(cv => cv.id === v));
+    const filtered = availableVoices.filter(v => !currentVoices.some(cv => cv.id === v) &&
+        (v.toLowerCase().includes(query) || LocalVoice.voiceLanguage(v).toLowerCase().includes(query)));
 
     dropdown.innerHTML = '';
 
@@ -2233,32 +2293,20 @@ const updateVoiceDropdown = () => {
 
     if (filtered.length > 0) {
         dropdown.style.display = 'block';
-        filtered.forEach(voice => {
-            const div = document.createElement('div');
-            div.className = 'voice-option';
-            div.textContent = voice;
-            div.addEventListener('click', () => {
-                if (currentVoices.length === 0) {
-                    currentVoices.push({ id: voice, weight: 1.0 });
-                } else {
-                    // Split the last segment
-                    const lastVoice = currentVoices[currentVoices.length - 1];
-                    const half = lastVoice.weight / 2;
-                    lastVoice.weight = half;
-                    currentVoices.push({ id: voice, weight: half });
-                }
-                renderVoiceMixer();
-                saveOptions();
-                searchInput.value = '';
-                dropdown.style.display = 'none';
-            });
-            dropdown.appendChild(div);
+        LocalVoice.groupServerVoices(filtered, voiceQualities, voiceSort.value).forEach(({ label, voices }) => {
+            const heading = document.createElement('div');
+            heading.className = 'voice-group';
+            heading.textContent = label;
+            dropdown.append(heading, ...voices.map(voiceOption));
         });
     } else {
         dropdown.style.display = 'none';
     }
 };
 
+voiceSort.addEventListener('change', () => {
+    void browser.storage.local.set({ voiceSort: voiceSort.value });
+});
 searchInput.addEventListener('input', updateVoiceDropdown);
 searchInput.addEventListener('focus', updateVoiceDropdown);
 searchInput.addEventListener('click', updateVoiceDropdown);
@@ -2272,6 +2320,9 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('DOMContentLoaded', () => {
     void restoreOptions().then(loadSiteProfile);
+    void browser.storage.local.get({ voiceSort: 'name' }).then((stored) => {
+        voiceSort.value = stored?.voiceSort === 'quality' ? 'quality' : 'name';
+    });
 
     // Display version
     try {

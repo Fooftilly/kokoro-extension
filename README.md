@@ -47,7 +47,7 @@ Verified against the current source (not aspirational):
 - **Chrome & Firefox (MV3)** — separate builds under `dist/chrome` and `dist/firefox`.
 - **Selection or whole article** — context menus “Send to Kokoro TTS” (selection) and “Read Article with Kokoro TTS” (Readability-based article extract).
 - **Stream or download** — stream audio into the overlay player, or download a file. Server audio starts while the sentence still arrives; if the browser or the server's format does not allow that, it starts once the sentence is complete.
-- **Voice mixer** — search voices from the API and blend multiple voices with weights.
+- **Voice mixer** — search voices from the API, listed by language and with the quality grade that the server gives them, and blend multiple voices with weights.
 - **Voice presets and preview** — hear a short sample of the selected voice in the popup, and save up to 30 named voices with their backend and speed.
 - **Text normalization** (toggleable) — contractions, transliteration of non-Latin scripts, dates/numbers, units, URLs, emails, phones, and related pronunciation prep in `text-processor.js`.
 - **Pronunciation dictionary** — in the popup's **Pronunciation** tab, choose how a word or phrase is spoken. Rules can match whole words only and upper or lower case, can be turned off, and can be exported and imported as JSON (up to 200 rules). They match straight and curly quotes alike, and are saved with the browser's synced settings.

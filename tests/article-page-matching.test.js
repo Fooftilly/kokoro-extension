@@ -39,6 +39,10 @@ describe('spoken article text is found again on the page', () => {
         ({ parseArticle, selectionBlocks } = require('../content.js'));
     });
 
+    beforeEach(() => { // jsdom has no layout.
+        Range.prototype.getBoundingClientRect = () => ({ top: 0, bottom: 0 });
+    });
+
     function mount(html) {
         document.body.innerHTML =
             '<div id="kokoro-overlay-container"><iframe id="kokoro-player-frame"></iframe></div>' +
@@ -270,6 +274,64 @@ describe('spoken article text is found again on the page', () => {
         expect(spoken.map(s => highlight(s)?.text)).toEqual(spoken.map(s => s.sourceText));
     });
 
+    test('code, tables and figures in a list item are blocks of their own (#404)', async () => {
+        mount(`<ol start="3"><li><p>Install the program with this:</p><pre><code>npm install
+  --save kokoro</code></pre><p>Then wait until it ends.</p></li><li>Open this file:<pre>setup.txt</pre>and <code>save</code> it.</li>
+            <li>These sizes are possible.<table><tr><th>Name</th><th>Size</th></tr><tr><td>Small</td><td>17</td></tr></table></li>
+            <li><h3>Clean up</h3>Remove the old files now.</li>
+            <li value="9"><figure><img src="https://example.com/a.png"><figcaption>A drawing</figcaption></figure>Look at it.
+                <ul><li>Nested item<pre>nested code</pre>with an end.</li></ul></li><li>The end of it.</li></ol>`);
+        const { content, sentences } = await readSentences();
+        const start = content.findIndex(b => b.content.startsWith('Install'));
+        const blocks = content.slice(start, start + 17);
+        expect(blocks.map(b => [b.type, b.content, b.number, b.isContinued])).toEqual([
+            ['list-item', 'Install the program with this:', 3, undefined],
+            ['code', 'npm install\n  --save kokoro', undefined, undefined],
+            ['list-item', 'Then wait until it ends.', undefined, true],
+            ['list-item', 'Open this file:', 4, undefined],
+            ['code', 'setup.txt', undefined, undefined],
+            ['list-item', 'and save it.', undefined, true],
+            ['list-item', 'These sizes are possible.', 5, undefined],
+            ['html', 'Table', undefined, undefined],
+            ['list-item', 'Clean up', 6, undefined],
+            ['list-item', 'Remove the old files now.', undefined, true],
+            ['html', 'Figure', undefined, undefined],
+            ['list-item', 'Look at it.', 9, undefined],
+            ['list-item', 'Nested item', undefined, undefined],
+            ['code', 'nested code', undefined, undefined],
+            ['list-item', 'with an end.', undefined, true],
+            ['list-item', 'The end of it.', 10, undefined],
+            ['text', content.at(-1).content, undefined, undefined],
+        ]);
+        expect(blocks.filter(b => b.type === 'html').map(b => b.html)).toEqual([
+            expect.stringContaining('<td>17</td>'), expect.stringContaining('a.png')]);
+        const items = blocks.filter(b => b.type === 'list-item').map(b => b.content);
+        const spoken = sentences.filter(s => items.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(items);
+    });
+
+    test.each([
+        ['a quotation', 'Alpha one.<blockquote>Bravo two.</blockquote>', ['Alpha one.', 'Bravo two.']],
+        ['details', '<details><summary>Alpha one?</summary>Bravo two.</details>', ['Alpha one?', 'Bravo two.']],
+        ['a definition list', '<dl><dt>Alpha</dt><dd>Bravo two.</dd></dl>', ['Alpha', 'Bravo two.']],
+        ['text after a paragraph', '<p>Alpha one.</p>Bravo <b>two</b>.', ['Alpha one.', 'Bravo two.']],
+    ])('no words are joined in a list item with %s (#404)', async (_name, html, expected) => {
+        mount(`<ul><li>${html}</li></ul>`);
+        const { content, sentences } = await readSentences();
+        expect(content.filter(b => b.type === 'list-item').map(b => b.content)).toEqual(expected);
+        const spoken = sentences.filter(s => expected.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
+    });
+
+    test('images of a list item keep their place (#404)', async () => {
+        const image = name => `<img src="https://example.com/${name}.png">`;
+        mount(`<ul><li><p>Alpha one.</p>${image('a')}<p>Bravo two.</p>${image('b')}<pre>code</pre>${image('c')}</li></ul>`);
+        const { content } = await readSentences();
+        const start = content.findIndex(b => b.content === 'Alpha one.');
+        expect(content.slice(start, start + 4).map(b => [b.type, (b.html || b.src).match(/\w+(?=\.png)/)?.[0]])).toEqual([
+            ['list-item', 'a'], ['list-item', 'b'], ['code', undefined], ['image', 'c']]);
+    });
+
     test('text that Readability removes and controls stay out (#372)', async () => {
         mount(`<dl><dt>Alpha term</dt><dd>Bravo ${words}<button>Copy it</button></dd></dl>
             <div style="display:none">Hidden ${words}</div><nav><a href="/x">Menu</a> of the page</nav>`);
@@ -356,9 +418,10 @@ describe('spoken article text is found again on the page', () => {
 
         test('text of a details element that is opened later', () => {
             mount(`<ul><li id="target">Alpha <button>Copy</button><details><summary>More</summary>${words}</details></li></ul>`);
-            expect(findAll(select('Alpha CopyMore'))).toEqual([['target', 'target']]);
+            const [item, summary, opened] = ['Alpha Copy', 'More', words].map(text => select(text)[0]);
+            expect(findAll([item, summary])).toEqual([['target', 'target'], ['target', 'target']]);
             document.querySelector('details').open = true;
-            expect(findAll(select(`Alpha CopyMore${words}`))).toEqual([['target', 'target']]);
+            expect(findAll([item, summary, opened])).toEqual(Array(3).fill(['target', 'target']));
         });
 
         test('the title of a picture is spoken in an article', async () => {
@@ -428,6 +491,32 @@ describe('spoken article text is found again on the page', () => {
             expect(blocks.map(b => b.content)).toEqual(['Start', '→', 'Finish']);
             // Without a rule, it is not read.
             expect(sentencesOf(blocks).map(s => s.text)).toEqual(['Start', 'Finish']);
+        });
+
+        test.each([
+            ['details in a list item',
+                '<ul><li><details open><summary id="b">How do I install it?</summary><p id="c">Open the store.</p></details></li></ul>'],
+            ['an aside', '<aside id="b">A note of it.<p id="c">The rest.</p></aside>'],
+            ['an element of the page', '<my-note id="b">A note of it.<p id="c">The rest.</p></my-note>'],
+            ['a header', '<header id="b">Our news.<h1 id="c">Big title</h1></header>'],
+            ['one link', '<a id="b">Some news <h3 id="c">Our title</h3></a>'],
+            ['a definition list in a table cell',
+                '<table><tr><td><dl><dt id="b">A term</dt><dd id="c">What it is.</dd></dl></td></tr></table>'],
+            ['a caption', '<table><caption id="b">All prices</caption><tr><td id="c">First cell</td></tr></table>'],
+            ['an aside directly in the body', '<aside id="b">Only a note.</aside>', ['b']],
+            ['text directly in the body', 'Only some text. <p id="c">The rest.</p>', ['body', 'c']],
+        ])('is found in %s (#427)', (_name, html, expected = ['b', 'c']) => {
+            document.body.innerHTML =
+                `<div id="kokoro-overlay-container"><iframe></iframe></div>${html}`;
+            document.body.id = 'body';
+            window.getSelection().selectAllChildren(document.body);
+            const sentences = sentencesOf(selectionBlocks(window.getSelection()));
+            expect(sentences.map(s => highlight(s)?.id)).toEqual(expected);
+            expect(sentences.map((s) => {
+                send('KOKORO_SCROLL_TO_BLOCK', s);
+                return scrolled !== null;
+            })).toEqual(expected.map(() => true));
+            document.body.removeAttribute('id');
         });
 
         test('has only the selected part of the first and last paragraph', () => {

@@ -1259,6 +1259,60 @@ describe('background.js logic', () => {
         );
     });
 
+    describe('while a player waits (#406)', () => {
+        const send = message => browser.runtime.onMessage.addListener.mock.calls[0][0](
+            message, { url: 'moz-extension://uuid/overlay.html', tab: { id: 3 } });
+        const calls = () => browser.runtime.getPlatformInfo.mock.calls.length;
+
+        beforeEach(() => {
+            browser.runtime.getPlatformInfo = jest.fn(async () => ({}));
+            jest.useFakeTimers();
+        });
+        afterEach(() => {
+            jest.useRealTimers();
+            delete browser.runtime.getPlatformInfo;
+            delete browser.downloads;
+        });
+
+        test('the background stays alive until the server answers or the player stops', async () => {
+            const original = fetch.getMockImplementation();
+            const request = { action: 'FETCH_TTS_AUDIO', requestId: 'slow',
+                endpoint: 'http://localhost:8880/v1/audio/speech', payload: { input: 'Test' } };
+            try {
+                fetch.mockImplementation((url, { signal }) => new Promise((_, reject) => {
+                    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                }));
+                const answer = send(request);
+                await jest.advanceTimersByTimeAsync(125_000);
+                expect(calls()).toBe(6);
+                await send({ action: 'CANCEL_FETCH_TTS_AUDIO', requestId: 'slow' });
+                await expect(answer).resolves.toMatchObject({ success: false, aborted: true });
+                await jest.advanceTimersByTimeAsync(60_000);
+                expect(calls()).toBe(6);
+            } finally {
+                fetch.mockImplementation(original);
+            }
+        });
+
+        test('the background stays alive while Save As is open', async () => {
+            URL.createObjectURL = jest.fn(() => 'blob:file');
+            URL.revokeObjectURL = jest.fn();
+            let choose;
+            browser.downloads = {
+                download: jest.fn(() => new Promise((_, reject) => { choose = reject; })),
+                onChanged: { addListener: jest.fn(), removeListener: jest.fn() },
+            };
+            const answer = send({ action: 'SAVE_FILE', id: 'a', blob: new Blob(['x']), filename: 'a.mp3', saveAs: true });
+            await jest.advanceTimersByTimeAsync(125_000);
+            expect(calls()).toBe(6);
+            expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+            choose(new Error('Download canceled by the user'));
+            await expect(answer).resolves.toMatchObject({ state: 'interrupted' });
+            await jest.advanceTimersByTimeAsync(60_000);
+            expect(calls()).toBe(6);
+        });
+    });
+
     test('FETCH_TTS_AUDIO sends the stored API key as a Bearer header', async () => {
         browser.storage.sync.get.mockResolvedValue({
             ttsBackend: 'fastapi', apiUrl: 'http://localhost:8880/v1/', apiKey: 'kok-1',

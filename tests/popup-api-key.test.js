@@ -89,6 +89,22 @@ describe('popup API key', () => {
         expect(byId('status').textContent).toMatch(/HTTPS/i);
     });
 
+    describe.each(['sekret–1', 'ključ-č-1', '“kok-1”', 'kok\u200B-1'])('a key that no request can have (#428): %s', (key) => {
+        test.each([
+            ['Save', () => popup.saveOptions(false, { commitApiUrl: true })],
+            ['Retry', () => byId('retryApi').click()],
+        ])('%s refuses it and stores nothing', async (_name, action) => {
+            await openPopup({ apiKey: 'kok-1' });
+            byId('apiKey').value = key;
+            browser.storage.sync.set.mockClear();
+            await action();
+            await flush();
+            expect(browser.storage.sync.set).not.toHaveBeenCalled();
+            expect(sync.apiKey).toBe('kok-1');
+            expect(byId('status').textContent).toMatch(/^Error: The API key has a character/);
+        });
+    });
+
     test('Save allows a key on loopback HTTP', async () => {
         await openPopup();
         byId('apiUrl').value = 'http://127.0.0.1:8880/v1/';

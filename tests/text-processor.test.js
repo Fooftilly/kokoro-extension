@@ -140,6 +140,12 @@ describe('processContent Regressions', () => {
         expect(result.renderData[0].isQuote).toBe(true);
     });
 
+    test('the player gets the number of a list item (#404)', () => {
+        const item = { type: 'list-item', content: 'Some text', depth: 0, listType: 'ol' };
+        const { renderData } = processContent([{ ...item, number: 3 }, { ...item, isContinued: true }, item], segmenter);
+        expect(renderData.map(b => [b.number, b.isContinued])).toEqual([[3, undefined], [undefined, true], [undefined, undefined]]);
+    });
+
     test('Feature: Decade Pronunciation (1940s)', () => {
         const output = runProcessor('In the 1940s there was...');
         expect(output).toMatch(/19 forties/i);

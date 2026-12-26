@@ -1,35 +1,82 @@
 // `var`, because this file can be injected into a page more than once.
 var LIST_REST_ATTR = 'data-kokoro-list-rest';
 
+/** Shown in the player as blocks of their own, but not read. */
+var SHOWN_BLOCKS = 'pre, table, figure';
+var LIST_ITEM_PARTS = 'p, h1, h2, h3, h4, h5, h6, address, article, aside, blockquote, center, dd, details, div, dl, dt, ' +
+    `footer, header, hr, main, ol, section, summary, ul, ${SHOWN_BLOCKS}`;
+
+var hasImage = node => node.nodeType === 1 && (node.matches('img') || !!node.querySelector('img'));
+
 /**
- * Wrap each further paragraph of a list item, and what follows a nested list in
- * it, so that they are read on their own and in order.
- * Uses ranges, because the parts can be in different wrappers.
+ * The parts of a list item in order, each as sibling nodes: a block element, or
+ * the text and inline elements between two of them. Null stands for something
+ * that is a block of its own: a nested list, code, a table or a figure.
+ */
+function listItemParts(container) {
+    const parts = [];
+    let run = null;
+    for (const node of container.childNodes) {
+        const isElement = node.nodeType === 1;
+        if (isElement && (node.matches(SHOWN_BLOCKS) || (node.matches('ul, ol') && node.querySelector('li')))) {
+            parts.push(null);
+        } else if (isElement && node.querySelector(LIST_ITEM_PARTS)) {
+            parts.push(...listItemParts(node));
+        } else if (isElement && node.matches(LIST_ITEM_PARTS)) {
+            parts.push([node]);
+        } else if (run) {
+            run.push(node);
+            continue;
+        } else {
+            parts.push(run = [node]);
+            continue;
+        }
+        run = null;
+    }
+    return parts;
+}
+
+/**
+ * Wrap each further part of a list item, so that it is read on its own and in
+ * order. The first text stays in the item itself (#343, #404).
  */
 function separateListItemParts(articleDoc) {
     articleDoc.querySelectorAll('li').forEach(item => {
-        const parts = [...item.querySelectorAll('ul, ol, p')].filter(part =>
-            (part.tagName === 'P' ? part.textContent.trim() : part.querySelector('li')) &&
-            part.parentElement.closest('li') === item && !part.closest('table, figure'));
-        parts.forEach((part, i) => {
-            const range = articleDoc.createRange();
-            if (part.tagName === 'P') {
-                range.setStart(item, 0);
-                range.setEndBefore(part);
-                if (!range.toString().trim()) return; // the first text of the item
-                range.setStartBefore(part);
+        if (item.closest(SHOWN_BLOCKS)) return;
+        let isFirst = true;
+        let holder = item; // of the last text, for an image after it
+        for (const part of listItemParts(item)) {
+            if (!part) {
+                holder = null;
+                isFirst = false;
+            } else if (!part.some(node => node.textContent.trim()) && (holder || !part.some(hasImage))) {
+                if (holder && holder !== item) holder.append(...part);
+            } else if (isFirst) {
+                isFirst = false;
             } else {
-                range.setStartAfter(part);
+                holder = articleDoc.createElement('div');
+                holder.setAttribute(LIST_REST_ATTR, '');
+                part[0].before(holder);
+                holder.append(...part);
             }
-            if (parts[i + 1]) range.setEndBefore(parts[i + 1]);
-            else range.setEndAfter(item.lastChild);
-            if (!range.toString().trim()) return;
-            const rest = articleDoc.createElement('div');
-            rest.setAttribute(LIST_REST_ATTR, '');
-            rest.append(range.extractContents());
-            range.insertNode(rest);
+        }
+    });
+}
+
+/** Number of each item of the numbered lists, as a browser shows it. */
+function listNumbers(articleDoc) {
+    const numbers = new Map();
+    articleDoc.querySelectorAll('ol').forEach(list => {
+        const items = [...list.children].filter(child => child.tagName === 'LI');
+        const step = list.reversed ? -1 : 1;
+        let number = list.hasAttribute('start') || !list.reversed ? list.start : items.length;
+        items.forEach(item => {
+            if (item.hasAttribute('value')) number = item.value;
+            numbers.set(item, number);
+            number += step;
         });
     });
+    return numbers;
 }
 
 /**
@@ -92,10 +139,10 @@ function listPlace(node) {
     };
 }
 
-/** Block for a list item without its nested items, which are blocks of their own. */
+/** Block for a list item without the parts of it that are blocks of their own. */
 function listItemBlock(node, getSanitizedHtml) {
     const ownItem = node.cloneNode(true);
-    ownItem.querySelectorAll(`ul, ol, [${LIST_REST_ATTR}]`).forEach(nested => {
+    ownItem.querySelectorAll(`ul, ol, ${SHOWN_BLOCKS}, [${LIST_REST_ATTR}]`).forEach(nested => {
         if (!/^[OU]L$/.test(nested.tagName) || nested.querySelector('li')) nested.replaceWith(' ');
     });
     const text = ownItem.textContent.replace(/\s+/g, ' ').trim();
@@ -252,6 +299,9 @@ function parseArticle(doc, win = window) {
                 separateListItemParts(articleDoc);
                 const blockSelector = `p, h1, h2, h3, h4, h5, h6, li, [${LIST_REST_ATTR}], img, table, figure, pre, ${captionSelector}, ${promoSelector}`;
                 wrapLooseText(articleDoc.body, blockSelector);
+                const numbers = listNumbers(articleDoc);
+                const startedItems = new Set();
+                const itemsWithoutText = new Set();
                 const nodes = articleDoc.body.querySelectorAll(`${blockSelector}, [${LOOSE_TEXT_ATTR}]`);
 
                 function getSanitizedHtml(node) {
@@ -283,7 +333,8 @@ function parseArticle(doc, win = window) {
                     if (closestCaption && closestCaption !== node) return;
 
                     const closestLI = node.closest('li');
-                    if (closestLI && closestLI !== node && !node.hasAttribute(LIST_REST_ATTR)) return;
+                    if (closestLI && closestLI !== node && !node.matches(`${SHOWN_BLOCKS}, [${LIST_REST_ATTR}]`) &&
+                        !(node.tagName === 'IMG' && itemsWithoutText.has(node.closest(`li, [${LIST_REST_ATTR}]`)))) return;
 
                     if (node.tagName === 'IMG') {
                         let src = null;
@@ -345,7 +396,15 @@ function parseArticle(doc, win = window) {
                         blocks.push({ type: 'html', content: "Table", html: clone.outerHTML });
                     } else if (node.tagName === 'LI' || node.hasAttribute(LIST_REST_ATTR)) {
                         const block = listItemBlock(node, getSanitizedHtml);
-                        if (block) blocks.push(block);
+                        if (block) {
+                            // Only the first text of an item has its number or bullet.
+                            if (startedItems.has(closestLI)) block.isContinued = true;
+                            else if (numbers.has(closestLI)) block.number = numbers.get(closestLI);
+                            startedItems.add(closestLI);
+                            blocks.push(block);
+                        } else {
+                            itemsWithoutText.add(node);
+                        }
                     } else if (node.tagName === 'PRE') {
                         // Extract code blocks
                         const codeNode = node.querySelector('code') || node;
@@ -840,8 +899,16 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     const scrollTextSelector = `${basicTextSelector}, ${looseTextSelector}`;
     /** parseArticle() reads these as one block, whatever elements are in them. */
     const wholeBlockSelector = 'li, table, figure, pre';
-    const textSelectorIn = element => (
-        element.closest(wholeBlockSelector) ? basicTextSelector : scrollTextSelector);
+    /** Elements with a text of their own: a selection is split at every block element (#427). */
+    const textSelectorIn = (element, form) => {
+        if (form === 'selection') return BLOCK_ELEMENTS;
+        return element.closest(wholeBlockSelector) ? basicTextSelector : scrollTextSelector;
+    };
+    const isSearched = {
+        article: el => el.matches(scrollTextSelector) &&
+            !(el.matches(looseTextSelector) && el.closest(wholeBlockSelector)),
+        selection: () => true,
+    };
     const scrollNormalize = value => highlightApi?.normalizePageText
         ? highlightApi.normalizePageText(value)
         : (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
@@ -880,7 +947,7 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         for (const form of Object.keys(textForms)) {
             const entries = pageScrollTextIndex(form);
             const match = highlightApi.findUniqueTextEntry(entries, sourceText, blockText, options);
-            if (match) return { element: match.element, isLeftOut: textForms[form] };
+            if (match) return { element: match.element, isLeftOut: textForms[form], form };
             // Found more than once: the other form must not decide which one it is.
             if (requireBlockContext && entries.some(({ text }) => text.includes(needle))) return null;
         }
@@ -1005,11 +1072,11 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     }
 
     /** Scroll only if the spoken text is not comfortably in view already. */
-    function scrollToSpokenText({ element, isLeftOut }, sourceText) {
+    function scrollToSpokenText({ element, isLeftOut, form }, sourceText) {
         const viewportHeight = window.innerHeight;
         let rect = element.getBoundingClientRect();
         let isTall = false;
-        if (nestedItemLists(element).length || hasSearchableDescendant(element)) {
+        if (nestedItemLists(element).length || hasSearchableDescendant(element, form)) {
             // The element's own text can be far from the middle of its inner blocks.
             isTall = rect.bottom - rect.top > viewportHeight;
             rect = highlightApi.findSentenceRangeInElement(
@@ -1024,8 +1091,8 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         }
     }
 
-    function hasSearchableDescendant(element) {
-        const selector = textSelectorIn(element);
+    function hasSearchableDescendant(element, form) {
+        const selector = textSelectorIn(element, form);
         if (!element.querySelector(selector)) return false;
         // A parent list item has its own sentence next to its nested items.
         const lists = nestedItemLists(element);
@@ -1067,15 +1134,15 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
         }
 
         if (!scrollTextIndexes[form]) {
-            scrollTextIndexes[form] = [...document.querySelectorAll(scrollTextSelector)]
-                .filter(el => !el.closest('#kokoro-overlay-container') &&
-                    !(el.matches(looseTextSelector) && el.closest(wholeBlockSelector)))
+            scrollTextIndexes[form] = [...document.querySelectorAll(`body, ${BLOCK_ELEMENTS}`)]
+                .filter(el => !el.closest('#kokoro-overlay-container') && isSearched[form](el))
                 .flatMap(el => {
                     // Large article/wrapper ancestors include a smaller searchable
                     // paragraph or text-bearing element. Only the text beside it
                     // is their own.
-                    if (hasSearchableDescendant(el)) {
-                        return highlightApi.looseTexts(el, textSelectorIn(el), textForms[form])
+                    if (hasSearchableDescendant(el, form)) {
+                        return highlightApi.looseTexts(el, textSelectorIn(el, form), textForms[form],
+                            form === 'selection')
                             .map(text => ({ element: el, text }));
                     }
                     return [{ element: el, text: highlightApi.readablePageText(el, textForms[form]) }];

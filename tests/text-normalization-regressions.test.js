@@ -5,7 +5,7 @@
 // compromise, the normalization rules and transliteration are visible.
 import nlp from 'compromise';
 import createDOMPurify from 'dompurify';
-import { processContent } from '../text-processor.js';
+import { isEnglishVoice, processContent } from '../text-processor.js';
 
 describe('text normalization regressions', () => {
     const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
@@ -232,6 +232,41 @@ describe('text normalization regressions', () => {
         const [{ text }] = processContent([{ type: 'text', content: input }], segmenter,
             { keepWordHyphens: true }).sentences;
         expect(text).toBe(expected);
+    });
+
+    describe('a voice of another language (#407)', () => {
+        const speakOther = content =>
+            processContent([{ type: 'text', content }], segmenter, { isEnglish: false }).sentences.map(s => s.text).join(' ');
+
+        test.each([
+            'Il reçoit un garçon français.', 'Aujourd’hui, c’est l’été.', 'Le chapitre IV coûte 25 €.',
+            'El niño pesa 5 kg.', 'La reunión es el 12/05/2024.', 'L’altro giorno', 'Il re Enrico VIII',
+            'वजन 5 kg है।', 'क्\u200dष और क्ष', '—Hola —dijo el Sr. García a las 10:30, p. ej. el 3-4 de mayo.',
+            'Fig. 2: 20 × 30 cm, 5 μm, 10 Ω, 3 °C.', '#España y C#', 'O nº 1 é 50% maior; ação, coração.',
+            'これは5kgです。2024年12月5日。',
+        ])('gets as written: %s', (text) => {
+            expect(speakOther(text)).toBe(text);
+        });
+
+        test('gets Cyrillic and Greek in Latin letters', () => {
+            expect(speakOther('«Живот» и λόγος.')).toBe('«Život» i logos.');
+        });
+
+        test('uses the pronunciation dictionary', () => {
+            window.kokoroCustomPronunciations = { version: 1, rules: [{ match: 'IA', replacement: 'i a', enabled: true }] };
+            try {
+                expect(speakOther('La IA pesa 5 kg.')).toBe('La i a pesa 5 kg.');
+            } finally {
+                delete window.kokoroCustomPronunciations;
+            }
+        });
+
+        test.each([
+            ['af_heart', true], ['bm_george', true], ['ax_mine_tuned', true], ['myvoice', true], ['', true], [undefined, true],
+            ['ef_dora', false], ['jf_alpha(3)+af_sky(9)', false], ['zm_yunxi', false], ['af_sky+zm_yunxi', true],
+        ])('%s speaks English: %s', (voice, expected) => {
+            expect(isEnglishVoice(voice)).toBe(expected);
+        });
     });
 
     test('keepAccents leaves Latin accents and still transliterates other scripts', () => {

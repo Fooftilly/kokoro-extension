@@ -98,6 +98,14 @@
     }
 
     /**
+     * Whether a request header can have this key. A browser refuses the request for
+     * most other characters, and that looks as if the server could not be reached (#428).
+     */
+    function isPlainApiKey(apiKey) {
+        return /^[\x20-\x7E]*$/.test(apiKey);
+    }
+
+    /**
      * The optional API key as a Bearer header for one request. The key belongs
      * to the saved server: a request to another one, such as from a player that
      * was opened before the server changed, goes without it. So does a request
@@ -109,7 +117,7 @@
      */
     function apiKeyHeaders(apiKey, requestUrl, serverUrl) {
         const key = typeof apiKey === 'string' ? apiKey.trim() : '';
-        if (!key || !canSendApiKey(requestUrl) ||
+        if (!key || !isPlainApiKey(key) || !canSendApiKey(requestUrl) ||
             parseUrl(requestUrl).origin !== parseUrl(serverUrl)?.origin) return {};
         return { Authorization: `Bearer ${key}` };
     }
@@ -130,7 +138,7 @@
 
     const api = Object.freeze({ FASTAPI, MEDIAPIPE, ONNX, KNOWN, LABELS, resolveBackend,
         unavailableResponse, getCapabilities, listCapabilities, resolvePlaybackConnection,
-        canSendApiKey, apiKeyHeaders });
+        canSendApiKey, isPlainApiKey, apiKeyHeaders });
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     globalThis.KokoroTtsProviders = api;
 })();

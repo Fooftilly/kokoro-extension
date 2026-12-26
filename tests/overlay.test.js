@@ -91,6 +91,7 @@ const mockSentences = [
         sourceText: 'Next original sentence.', sourceBlockText: 'Next original sentence.' },
 ];
 jest.mock('../text-processor.js', () => ({
+    isEnglishVoice: jest.requireActual('../text-processor.js').isEnglishVoice,
     processContent: jest.fn(() => ({
         sentences: mockSentences,
         renderData: [{ type: 'paragraph', sentences: mockSentences }]
@@ -1206,6 +1207,37 @@ describe('overlay.js logic', () => {
         } finally {
             window.DOMPurify = originalSanitizer;
         }
+    });
+
+    test.each([
+        // backend, voice of MediaPipe, voice of the server, whether the text is prepared for English
+        ['mediapipe', 'ff_siwis', 'af_sarah', false],
+        ['mediapipe', 'bf_emma', 'ff_siwis', true],
+        ['fastapi', 'ff_siwis', 'af_sarah(5)+ef_dora(3)', true],
+        ['fastapi', 'af_heart', 'ef_dora(2)+af_sarah(5)', false],
+        ['fastapi', 'af_heart', undefined, true],
+        ['onnx', 'ff_siwis', 'ff_siwis', undefined],
+    ])('the text is prepared for the voice: %s, %s, %s (#407)', async (backend, local, server, isEnglish) => {
+        const { processContent } = require('../text-processor.js');
+        await withDocumentReaderOverlay(10, async () => {
+            expect(processContent.mock.calls.at(-1)[2].isEnglish).toBe(isEnglish);
+        }, { pendingTtsBackend: backend, pendingLocalVoice: local, pendingVoice: server });
+    });
+
+    test('a numbered list goes on after code in one of its items (#404)', async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const { processContent } = require('../text-processor.js');
+        const item = more => ({ type: 'list-item', listType: 'ol', depth: 0, sentences: [], ...more });
+        processContent.mockReturnValueOnce({
+            sentences: [],
+            renderData: [item({ number: 1 }), { type: 'code', content: 'npm install', html: 'npm install' },
+                item({ isContinued: true }), item({ number: 2 }), item({})],
+        });
+        await withDocumentReaderOverlay(9, async () => {
+            const items = [...document.querySelectorAll('#text-display li')];
+            expect(items.map(li => [li.getAttribute('value'), li.style.listStyleType]))
+                .toEqual([['1', ''], [null, 'none'], ['2', ''], [null, '']]);
+        });
     });
 
     test('reader hides entire-document export when the source cannot export', async () => {

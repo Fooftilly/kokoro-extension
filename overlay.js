@@ -1,5 +1,5 @@
 import { pauseAfterBlock, pauseAfterSentence } from './sentence-pauses.js';
-import { processContent } from './text-processor.js';
+import { isEnglishVoice, processContent } from './text-processor.js';
 import { findSkippedBlocks, normalizeSkipRules } from './skip-rules.js';
 import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
 import {
@@ -957,12 +957,13 @@ const ONNX_NOTHING_TO_READ =
 
 /** ONNX is English-only: one sentence in another script would stop it. */
 function processContentForBackend(blocks, segmenter, settingsSnapshot, chapterPlan = {}) {
-    return resolveExportBackend(settingsSnapshot) === 'onnx'
-        ? processContent(blocks, segmenter, {
-            latinOnly: true, keepWordHyphens: true, keepAccents: true,
-            skipRules: activeSkipRules(), ...chapterPlan,
-        })
-        : processContent(blocks, segmenter, { skipRules: activeSkipRules(), ...chapterPlan });
+    const backend = resolveExportBackend(settingsSnapshot);
+    const voice = settingsSnapshot[backend === 'mediapipe' ? 'pendingLocalVoice' : 'pendingVoice'];
+    return processContent(blocks, segmenter, {
+        ...(backend === 'onnx' ? { latinOnly: true, keepWordHyphens: true, keepAccents: true }
+            : { isEnglish: isEnglishVoice(voice) }),
+        skipRules: activeSkipRules(), ...chapterPlan,
+    });
 }
 
 /** What the popup says to skip, and whether this document is read in full anyway. */
@@ -2122,6 +2123,9 @@ function createOverlayListItemContainer(block, listState) {
     }
     const container = document.createElement('li');
     container.style.marginBottom = '8px';
+    // Code between two items ends the list here, but not its numbers.
+    if (block.number !== undefined) container.value = block.number;
+    if (block.isContinued) container.style.listStyleType = 'none';
     listState.currentList.appendChild(container);
     return container;
 }
