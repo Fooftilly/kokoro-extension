@@ -63,7 +63,7 @@ describe('regular forms of dictionary words (#213)', () => {
         ['favourites', 'F EY1 V ER0 IH0 T S', '-s'],
         ['memorising', 'M EH1 M ER0 AY2 Z IH0 NG', '-ing'],
     ])('%s', (word, phones, rule) => {
-        expect(formOf(word, dictionary)).toEqual({ rule, phones });
+        expect(formOf(word, dictionary)).toMatchObject({ rule, phones });
     });
 
     test.each(['hilly', 'flour', 'unabashed', 'zzgadgets', 'orly', 'fullest', 'ing', 's'])(

@@ -97,23 +97,29 @@ function find(word, dictionary) {
 }
 
 /**
- * The rule that explains a word, and the CMU pronunciation it gives, or undefined.
+ * The rules that explain a word, each with the base word and the pronunciation it gives,
+ * the likeliest first.
  * @param {string} word in lower case, without a hyphen
  * @param {Map<string, string>} dictionary
  */
-export function formOf(word, dictionary) {
+export function* formsOf(word, dictionary) {
     const spelled = dictionary.get(american(word));
-    if (spelled) return { rule: 'British spelling', phones: spelled };
+    if (spelled) yield { rule: 'British spelling', base: american(word), phones: spelled };
     for (const { ending, except, bases, add } of FORMS) {
         if (!word.endsWith(ending) || except?.test(word)) continue;
         for (const base of bases(word.slice(0, -ending.length))) {
             const phones = find(base, dictionary);
-            if (phones) return { rule: '-' + ending, phones: add(phones, word, base) };
+            if (phones) yield { rule: '-' + ending, base, phones: add(phones, word, base) };
         }
     }
     // "unbutton", but not "union" or "uniform"
     const phones = /^un(?!i)/.test(word) && find(word.slice(2), dictionary);
-    return phones ? { rule: 'un-', phones: 'AH0 N ' + phones } : undefined;
+    if (phones) yield { rule: 'un-', base: word.slice(2), phones: 'AH0 N ' + phones };
+}
+
+/** The likeliest rule that explains a word, or undefined. */
+export function formOf(word, dictionary) {
+    return formsOf(word, dictionary).next().value;
 }
 
 export function pronounceWordForm(word, dictionary) {

@@ -8,17 +8,31 @@ import { validateModelManifest } from '../model-data-store.js';
 // Real entries of CMUdict and of misaki's gb_gold.json.
 const american = parseEnglishLexicon(`
 a AH0
+bail B EY1 L
+baile B EY1 L
+bailed B EY1 L D
 bee B IY1
 better B EH1 T ER0
 bought B AO1 T
+denied D IH0 N AY1 D
+deny D IH0 N AY1
 fire F AY1 ER0
+guide G AY1 D
+guiding G AY1 D IH0 NG
 hwang HH W AE1 NG
+jar JH AA1 R
+jared JH EH1 R IH0 D
 java JH AA1 V AH0
 larry L EH1 R IY0
 layer L EY1 ER0
 layers L EY1 ER0 Z
+live L AY1 V
+lived L IH1 V D
 loren L AO1 R AH0 N
 marbury M AA1 R B EH0 R IY0
+march M AA1 R CH
+marche M AA1 R SH
+marched M AA1 R CH T
 murray M ER1 IY0
 muir M Y UH1 R
 nz EH1 N Z IY1
@@ -26,6 +40,8 @@ romania R OW0 M EY1 N IY0 AH0
 scherr SH EH1 R
 the DH AH0
 vaughn V AO1 N
+vega V EY1 G AH0
+vegas V EY1 G AH0 S
 voss V AO1 S
 wirth W ER1 TH
 yost Y OW1 S T
@@ -34,10 +50,12 @@ zook Z UW1 K
 const letters = Object.fromEntries(Object.entries({
     A: 'ˈA', B: 'bˈiː', C: 'sˈiː', D: 'dˈiː', E: 'ˈiː', F: 'ˈɛf', G: 'ʤˈiː', H: 'ˈAʧ', I: 'ˈI', J: 'ʤˈA',
     K: 'kˈA', L: 'ˈɛl', M: 'ˈɛm', N: 'ˈɛn', O: 'ˈQ', P: 'pˈiː', Q: 'kjˈuː', R: 'ˈɑː', S: 'ˈɛs', T: 'tˈiː',
-    U: 'jˈuː', V: 'vˈiː', W: 'dˈʌbᵊljuː', X: 'ˈɛks', Y: 'wˈI', Z: 'zˈɛd',
+    U: 'jˈuː', V: 'vˈiː', W: 'dˈʌbᵊljuː', X: 'ˈɛks', Y: 'wˈI', Z: 'zˈiː',
 }));
 const british = {
-    ...letters, bath: 'bˈɑːθ', better: 'bˈɛtə', car: 'kˈɑː', eu: 'ˌiːjˈuː', goat: 'ɡˈQt', happy: 'hˈapi', herself: 'həːsˈɛlf',
+    ...letters, bail: 'bˈAl', baile: 'bˈIlA', bath: 'bˈɑːθ', better: 'bˈɛtə', car: 'kˈɑː', eu: 'ˌiːjˈuː', goat: 'ɡˈQt', happy: 'hˈapi', herself: 'həːsˈɛlf',
+    deni: 'dˈɛniː', deny: 'dɪnˈI', guid: 'ɡˈɪd', guide: 'ɡˈId', jar: 'ʤˈɑː', live: { DEFAULT: 'lˈIv', VERB: 'lˈɪv' },
+    Marche: 'mˈɑːkA', march: 'mˈɑːʧ', vega: 'vˈiːɡə', zed: 'zˈɛd',
     hot: 'hˈɒt', layer: 'lˈAə', near: 'nˌɪə', of: 'ɒv', Polish: 'pˈQlɪʃ', polish: 'pˈɒlɪʃ', possible: 'pˈɒsɪbᵊl', simple: 'sˈɪmpᵊl',
     square: 'skwˈɛː', store: 'stˈɔː', to: 'tuː', tour: 'tˈʊə', use: { DEFAULT: 'jˈuːz', NOUN: 'jˈuːs' }, voice: 'vˈYs',
     worst: 'wˈɜːst', woorst: 'wˈɜɜːst', "o'clock": 'əklˈɒk', 'cat-o\'-nine-tails': 'kˌatənˈIntˌAlz',
@@ -72,6 +90,16 @@ describe('British pronunciations for the ONNX voice (#448)', () => {
         ['simply, possibly', 'sˈɪmpli, pˈɒsɪbli'], ["bathing car's", "bˈɑːθɪŋ kˈɑːz"],
     ])('word forms: %s', (text, sounds) => {
         expect(say(text)).toBe(sounds);
+    });
+
+    test.each([
+        ['denied', 'dɪnˈId'], ['guiding', 'ɡˈIdɪŋ'], ['marched', 'mˈɑːʧt'], ['bailed', 'bˈAld'],
+    ])('%s is from the base word that CMUdict means, not from the first in the list', (word, sounds) => {
+        expect(say(word)).toBe(sounds);
+    });
+
+    test('"Vegas", "Jared" and "lived" are not read as forms of "Vega", "jar" and "live music"', () => {
+        expect(say('Vegas Jared lived')).toBe('vˈAɡəs ʤˈɛɹɪd lˈɪvd');
     });
 
     test('Z is "zed", also in an abbreviation that CMUdict has as a word', () => {

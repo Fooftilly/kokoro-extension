@@ -8,7 +8,7 @@
 import {
     LETTER_NAMES, PHONES, loadCachedEnglishLexicon, readCachedDictionary,
 } from './english-g2p.js';
-import { pronounceWordForm } from './english-word-forms.js';
+import { formsOf } from './english-word-forms.js';
 import { BRITISH_WORDS_PATH } from './model-catalog.js';
 
 /** The sounds that a British word has, by the symbol of the model. */
@@ -75,8 +75,39 @@ function fromAmerican(american, word) {
     return phones.replace(/\bIY0 AH0/g, 'IAX');
 }
 
-/** Small words that misaki pronounces by their place in the sentence. "To" fits before vowels too. */
-const SMALL_WORDS = Object.freeze({ a: 'AH0', an: 'AH0 N', i: 'AYX2', the: 'DH AH0', to: 'T UH' });
+/** To compare two pronunciations: only the consonants and the stressed vowel, or without the stress. */
+const outline = (phones) => phones.replace(/\bER[02]/g, 'R').replace(/\b[AEIOU][A-Z]+[02]? ?/g, '')
+    .replace(/\bAO1/g, 'AA1').trim();
+const withoutStress = (phones) => phones.replace(/\d/g, '');
+
+/** "Vegas" and "Jared" are no forms of "Vega" and "jar": those would end in Z and in R D. */
+const hasOtherEnding = (phones, form) => (/ S$/.test(phones) && / Z$/.test(form)) ||
+    (/0 D$/.test(phones) && !/0 D$/.test(form));
+
+/**
+ * The British sounds of a word that only CMUdict has, by those of its base word. CMUdict
+ * tells which base is meant: "denied" is from "deny", not from "deni".
+ */
+function fromBaseWord(word, american, british) {
+    const phones = american.get(word);
+    const byRule = fromAmerican(phones, word);
+    const americanForms = new Map([...formsOf(word, american)].map((form) => [form.base, form.phones]));
+    const forms = [...formsOf(word, british)]
+        .filter(({ base }) => !hasOtherEnding(phones, americanForms.get(base) ?? phones));
+    const agreeing = forms.filter(({ base }) => outline(americanForms.get(base) ?? '') === outline(phones));
+    // "baile" is like "bail" in CMUdict, so for "bailed" the sound rules decide.
+    const form = agreeing.find((each) => withoutStress(each.phones) === withoutStress(byRule)) ||
+        agreeing[0] || forms[0];
+    return form ? form.phones : byRule;
+}
+
+/**
+ * Small words that misaki pronounces by their place in the sentence ("to" fits before vowels
+ * too), and two words that the list has otherwise: "zee", and "live" as in "live music".
+ */
+const OWN_WORDS = Object.freeze({
+    a: 'AH0', an: 'AH0 N', i: 'AYX2', the: 'DH AH0', to: 'T UH', Z: 'Z EH1 D', z: 'Z EH1 D', lived: 'L IH1 V D',
+});
 
 /**
  * @param {string} data gb_gold.json: { "word": "sounds" or { DEFAULT: "sounds", VERB: ... } }
@@ -97,13 +128,12 @@ export function parseBritishLexicon(data, american) {
     if (Object.keys(LETTER_NAMES).some((letter) => !words.has(letter))) {
         throw new Error('British word list has no letter names');
     }
-    for (const [word, phones] of Object.entries(SMALL_WORDS)) words.set(word, phones);
+    for (const [word, phones] of Object.entries(OWN_WORDS)) words.set(word, phones);
     return addAmericanWords(words, american);
 }
 
 /** "nz" with the names of its letters. */
 const spell = (word, letterNames) => [...word.toUpperCase()].map((letter) => letterNames[letter]).join(' ');
-const withoutStress = (phones) => phones.replace(/\d/g, '');
 
 function addAmericanWords(british, american) {
     const words = new Map(british);
@@ -112,8 +142,7 @@ function addAmericanWords(british, american) {
         if (british.has(word)) continue;
         // "nz" is "en zed".
         const isSpelled = word.length < 6 && withoutStress(phones) === withoutStress(spell(word, LETTER_NAMES));
-        words.set(word, isSpelled ? spell(word, letterNames)
-            : pronounceWordForm(word, british) || fromAmerican(phones, word));
+        words.set(word, isSpelled ? spell(word, letterNames) : fromBaseWord(word, american, british));
     }
     return words;
 }

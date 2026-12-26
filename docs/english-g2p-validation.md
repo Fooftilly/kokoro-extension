@@ -92,13 +92,15 @@ Words heard wrong in 25 sentences (216 words), with the same model (2026-12-26):
 
 An accent recognizer ([dima806/english_accents_classification](https://huggingface.co/dima806/english_accents_classification)) heard England in 4 of 25 sentences of bm_fable with American sounds and in 14 with British ones, and for bm_george in 17 and 24. For the two female voices it heard England in all sentences both times.
 
-`british-english-words.js` keeps the British sounds in the notation of CMUdict, so numbers, letters ("zed"), titles and the regular forms work the same. A word is looked up in this order:
+`british-english-words.js` keeps the British sounds in the notation of CMUdict, so numbers, letters, titles and the regular forms work the same. "Z" is "zed", although the list has "zee". A word is looked up in this order:
 
 | Source | Share of the words of Australian news | Agrees with the list, for common words |
 | --- | ---: | ---: |
 | The British list | 86 % | |
-| Regular form of a British word | 11 % | 95.3 % |
+| Regular form of a British word | 11 % | 95.9 % |
 | CMUdict with British sounds, by rule | 1.7 % | 85.7 % |
+
+A form can have several base words in the list: "denied" has "deni" and "deny". CMUdict decides: the base has to give CMUdict's own pronunciation of the form, by the consonants and the stressed vowel. If no base does, the first one is used, because the British word is often said differently ("processed"). Names such as "Vegas" are no forms: "Vega's" would end in Z.
 
 The last column hides each entry of the list that is also among the 50,000 most frequent words, builds it, and compares the two. As above, stress and the unstressed vowel do not count. The words left over (1.2 %) are spelled.
 
