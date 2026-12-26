@@ -18,7 +18,7 @@ function documentWithText(text) {
     return new DOMParser().parseFromString('<html><body><p>' + text + '</p></body></html>', 'text/html');
 }
 
-function createArchiveStream(read) {
+function createArchiveStream(read, markup = null) {
     const listeners = new Map();
     let paused = false;
     const stream = {
@@ -34,7 +34,7 @@ function createArchiveStream(read) {
             void read().then(doc => {
                 if (paused) return;
                 stream.emit('data', new TextEncoder().encode(
-                    new XMLSerializer().serializeToString(doc)));
+                    markup ?? new XMLSerializer().serializeToString(doc)));
                 stream.emit('end');
             }, error => {
                 if (!paused) stream.emit('error', error);
@@ -2370,6 +2370,65 @@ describe('EPUB file read/parse lifecycle', () => {
         expect(responses[0].chapters[0].blocks[0].content).toBe('Hi there');
         expect(responses[0].chapters[0].blocks[0].html).toBe('Hi there');
         expect(book.archive.createUrl).not.toHaveBeenCalled();
+    });
+
+    describe('EPUB chapters that are not well-formed XML (#375)', () => {
+        const damaged = (rest) => '<?xml version="1.0"?>\n<!DOCTYPE html>\n' +
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title/></head><body>' +
+            `<h1><a id="top"/>One</h1><p>The first part is fine.</p>${rest}</body></html>`;
+        const message = '<parsererror xmlns="http://www.w3.org/1999/xhtml">' +
+            '<h3>This page contains the following errors:</h3><div>error on line 3</div></parsererror>';
+        const inFirefox = () => message;
+        const inChromium = () => '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>' + message +
+            '<h1>One</h1><p>The first part is fine.</p></body></html>';
+
+        async function openBook(markup, parsed, { scan = false } = {}) {
+            const parse = (xml) => new DOMParser().parseFromString(xml, 'application/xhtml+xml');
+            const sections = ['one.xhtml', 'two.xhtml'].map((href, index) => ({
+                href, url: href, index,
+                load: jest.fn(async () => (index ? documentWithText('Two.') : parse(parsed()).documentElement)),
+                unload: jest.fn(),
+            }));
+            const book = createBookFromSections(sections,
+                [{ label: 'One', href: 'one.xhtml' }, { label: 'Two', href: 'two.xhtml' }]);
+            book.archive.getText = jest.fn(async (path) => (path === '/one.xhtml' ? markup : null));
+            book.archive.handleResponse = jest.fn((xml) => parse(xml === markup ? parsed() : xml));
+            book.archive.zip.file = jest.fn((path) => ({
+                internalStream: () => createArchiveStream(async () => null, path === 'one.xhtml'
+                    ? markup : '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Two.</p></body></html>'),
+            }));
+            books.push(book);
+            document.getElementById('scanDocumentHeadings').checked = scan;
+            selectFile('damaged.epub').succeed();
+            for (let n = 0; n < 40 && !browser.storage.local.set.mock.calls.length; n++) await tick();
+            return book;
+        }
+        const played = () => browser.storage.local.set.mock.lastCall[0].pendingContent
+            .map(({ content }) => content.replace(/\s+/g, ' ').trim());
+
+        test.each([
+            ['an unknown entity', '<p>It costs 5&nbsp;dollars.</p><p>The end.</p>', ['It costs 5 dollars.', 'The end.']],
+            ['a bare &', '<p>Salt & pepper.</p><p>The end.</p>', ['Salt & pepper.', 'The end.']],
+            ['an unclosed tag', '<p>Second part.<p>The end.</p>', ['Second part.', 'The end.']],
+        ])('are played and exported in full: %s', async (_name, rest, expected) => {
+            for (const parsed of [inFirefox, inChromium]) {
+                browser.storage.local.set.mockClear();
+                await openBook(damaged(rest), parsed);
+                expect(played()).toEqual(['One', 'The first part is fine.', ...expected]);
+                const { responses } = installDocumentExportListener();
+                await requestDocumentExport('damaged', acknowledgeCurrentChapter(), responses);
+                expect(responses[0].ok).toBe(true);
+                expect(responses[0].chapters.map(({ blocks }) => blocks.map(({ content }) => content.replace(/\s+/g, ' '))))
+                    .toEqual([['One', 'The first part is fine.', ...expected], ['Two.']]);
+            }
+        });
+
+        test('show their own headings in the scanned contents', async () => {
+            await openBook(damaged('<p>5&nbsp;dollars</p><h2>Prices</h2><p>The end.</p>'), inChromium, { scan: true });
+            const labels = Array.from(document.querySelectorAll('.chapter-label'), el => el.textContent);
+            expect(labels).toContain('Prices');
+            expect(labels.join()).not.toMatch(/following errors/);
+        });
     });
 
     test('document export enforces chapter cap including Front matter', async () => {

@@ -1610,7 +1610,7 @@ async function getEnrichedToc(book, isCurrent = () => true) {
         const href = section.href;
 
         try {
-            const doc = await section.load(book.load.bind(book));
+            const doc = await loadSection(section, book);
             if (!isCurrent()) return [];
             const headings = doc.querySelectorAll('h1, h2, h3');
 
@@ -1945,12 +1945,35 @@ function releaseRetiredBooks() {
     }
 }
 
+const hasXmlError = (root) => (root?.documentElement || root)?.localName === 'parsererror' ||
+    !!root?.querySelector?.('parsererror');
+
+/**
+ * A browser gives a chapter that is not well-formed XML as its own error message
+ * and the text before the mistake (#375). The HTML parser keeps all of the text.
+ */
+function parseDamagedSection(markup) {
+    const html = markup
+        .replace(/<!DOCTYPE[^>[]*\[[^\]]*\]\s*>/i, '')
+        // HTML would take <title/> or <a id="x"/> for an open tag.
+        .replace(/<([a-z][\w:-]*)(?=[\s/])([^<>]*)\/>/gi, '<$1$2></$1>');
+    return new DOMParser().parseFromString(html, 'text/html').documentElement;
+}
+
+async function loadSection(section, source) {
+    const root = await section.load(source.load.bind(source));
+    if (!hasXmlError(root)) return root;
+    const markup = await source.archive.getText(source.resolve(section.url));
+    if (!markup) throw new Error('Unable to read EPUB section ' + section.href);
+    return parseDamagedSection(markup);
+}
+
 // Section.load() caches the DOM. Different overlapping chapter selections can
 // share one Section, so unload it only after the last reader completes.
 async function consumeSection(section, source, callback) {
     sectionUsers.set(section, (sectionUsers.get(section) || 0) + 1);
     try {
-        const doc = await section.load(source.load.bind(source));
+        const doc = await loadSection(section, source);
         return await callback(doc);
     } finally {
         const remaining = (sectionUsers.get(section) || 1) - 1;
@@ -2832,12 +2855,11 @@ async function extractSectionBlocksForExport(
     const markup = await readExportSectionMarkup(entry, section.href);
     throwIfDocumentExportCancelled(isCancelled, generation, requestId, source);
     const doc = parseExportSectionMarkup(archive, markup, path, mediaType);
-    if (!doc?.documentElement || doc.documentElement.localName === 'parsererror') {
-        throw new Error('Unable to parse EPUB section ' + section.href);
-    }
+    if (!doc?.documentElement) throw new Error('Unable to parse EPUB section ' + section.href);
+    const root = hasXmlError(doc) ? parseDamagedSection(markup) : doc.body || doc.documentElement;
     // Export never mutates the playback section or allocates its image blobs.
     const blocks = await extractBlocks(
-        section, doc.body || doc.documentElement, exportBook, { resolveImages: false });
+        section, root, exportBook, { resolveImages: false });
     return toTextOnlyExportBlocks(blocks, { preserveImageBoundaries: true });
 }
 
