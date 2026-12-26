@@ -742,8 +742,13 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     // emit hundreds of sentences: rescanning entire article ancestors for
     // every sentence is both unnecessary and increasingly expensive.
     const highlightApi = globalThis.KokoroPageSpokenHighlight;
-    const scrollTextSelector = 'p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, summary, details, address, center, ' +
-        'blockquote, div, section, article, main';
+    const basicTextSelector = 'p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, div, section, article, main';
+    const looseTextSelector = 'dt, dd, summary, details, address, center';
+    const scrollTextSelector = `${basicTextSelector}, ${looseTextSelector}`;
+    /** parseArticle() reads these as one block, whatever elements are in them. */
+    const wholeBlockSelector = 'li, table, figure, pre';
+    const textSelectorIn = element => (
+        element.closest(wholeBlockSelector) ? basicTextSelector : scrollTextSelector);
     const scrollNormalize = value => highlightApi?.normalizePageText
         ? highlightApi.normalizePageText(value)
         : (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
@@ -920,10 +925,11 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
     }
 
     function hasSearchableDescendant(element) {
-        if (!element.querySelector(scrollTextSelector)) return false;
+        const selector = textSelectorIn(element);
+        if (!element.querySelector(selector)) return false;
         // A parent list item has its own sentence next to its nested items.
         const lists = nestedItemLists(element);
-        return !lists.length || [...element.querySelectorAll(scrollTextSelector)]
+        return !lists.length || [...element.querySelectorAll(selector)]
             .some(inner => !lists.some(list => list.contains(inner)) &&
                 highlightApi.readablePageText(inner));
     }
@@ -958,13 +964,14 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
 
         if (!scrollTextIndex) {
             scrollTextIndex = [...document.querySelectorAll(scrollTextSelector)]
-                .filter(el => !el.closest('#kokoro-overlay-container'))
+                .filter(el => !el.closest('#kokoro-overlay-container') &&
+                    !(el.matches(looseTextSelector) && el.closest(wholeBlockSelector)))
                 .flatMap(el => {
                     // Large article/wrapper ancestors include a smaller searchable
                     // paragraph or text-bearing element. Only the text beside it
                     // is their own.
                     if (hasSearchableDescendant(el)) {
-                        return (highlightApi?.looseTexts?.(el, scrollTextSelector, footnoteIds) || [])
+                        return (highlightApi?.looseTexts?.(el, textSelectorIn(el), footnoteIds) || [])
                             .map(text => ({ element: el, text, fullText: text }));
                     }
                     return [{

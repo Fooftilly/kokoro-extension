@@ -257,6 +257,18 @@ describe('spoken article text is found again on the page', () => {
         expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
     });
 
+    test.each([
+        ['details', `<details><summary>Question one?</summary>Alpha ${words}</details>`],
+        ['a definition list', `Alpha ${words}<dl><dt>Term</dt><dd>Definition</dd></dl>`],
+        ['an address', `Office one: <address>Alpha ${words}</address>`],
+    ])('a list item with %s is found as a whole (#372)', async (_name, html) => {
+        mount(`<ul><li>${html}</li><li>Another item ${words}</li></ul>`);
+        const { sentences } = await readSentences();
+        const spoken = sentences.filter(s => s.sourceBlockText.includes('Alpha'));
+        expect(spoken.length).toBeGreaterThan(0);
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(spoken.map(s => s.sourceText));
+    });
+
     test('text that Readability removes and controls stay out (#372)', async () => {
         mount(`<dl><dt>Alpha term</dt><dd>Bravo ${words}<button>Copy it</button></dd></dl>
             <div style="display:none">Hidden ${words}</div><nav><a href="/x">Menu</a> of the page</nav>`);
