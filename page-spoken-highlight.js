@@ -119,6 +119,28 @@
     }
 
     /**
+     * Text that stands directly in `element` before, between or after its blocks,
+     * as the article reader has it: one entry for each run (#372).
+     */
+    function looseTexts(element, blockSelector, footnoteIds = null) {
+        const texts = [];
+        let run = [];
+        const finishRun = () => {
+            const text = normalizePageText(collectTextNodes({ childNodes: run }, footnoteIds)
+                .map(node => (node ? node.nodeValue : ' ')).join(''));
+            if (/[\p{L}\p{N}]/u.test(text)) texts.push(text);
+            run = [];
+        };
+        for (const node of element.childNodes) {
+            if (node.nodeType === 1 && (node.querySelector(blockSelector) ||
+                node.matches(`${blockSelector}, button, noscript, script, style, template`))) finishRun();
+            else run.push(node);
+        }
+        finishRun();
+        return texts;
+    }
+
+    /**
      * Whitespace-normalized text of `textNodes` with the DOM position of every
      * character, and the offsets where a nested list was left out.
      */
@@ -488,6 +510,7 @@
         footnoteTargetId,
         isNestedItemList,
         readablePageText,
+        looseTexts,
         findUniqueTextEntry,
         findSentenceRangeInElement,
         cssHighlightApiAvailable,

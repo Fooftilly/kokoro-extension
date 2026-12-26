@@ -62,7 +62,7 @@ describe('spoken article text is found again on the page', () => {
     const highlight = sentence => {
         send('KOKORO_HIGHLIGHT_ON_PAGE', sentence);
         return painted && {
-            id: painted.startContainer.parentElement.closest('[id]').id,
+            id: painted.startContainer.parentElement.closest('[id]')?.id,
             text: painted.toString().replace(/\s+/g, ' '),
         };
     };
@@ -232,6 +232,49 @@ describe('spoken article text is found again on the page', () => {
         expect(new Set(items.map(b => b.listType)).has(html.slice(1, 3))).toBe(true);
         const spoken = sentences.filter(s => expected.includes(s.sourceBlockText));
         expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
+    });
+
+    const words = 'has enough words, commas, and clauses, to be kept in the article by Readability.';
+    test.each([
+        ['a definition list', `<dl><dt>Term one</dt><dd>Alpha ${words}</dd><dt>Term two</dt><dd><p>Bravo ${words}</p></dd></dl>`,
+            ['Term one', `Alpha ${words}`, 'Term two', `Bravo ${words}`]],
+        ['a bare quotation', `<blockquote>Alpha <i>quote</i> ${words}</blockquote>`, [`Alpha quote ${words}`]],
+        ['a quotation with a source', `<blockquote><p>Alpha ${words}</p>Bravo the author</blockquote>`,
+            [`Alpha ${words}`, 'Bravo the author']],
+        ['details', `<details><summary>Alpha question?</summary>Bravo ${words}<ul><li>Charlie item.</li></ul>Delta end.</details>`,
+            ['Alpha question?', `Bravo ${words}`, 'Charlie item.', 'Delta end.']],
+        ['a section', `<section>Alpha ${words}</section>`, [`Alpha ${words}`]],
+        ['an address', `<address>Alpha ${words}</address>`, [`Alpha ${words}`]],
+        ['centered text', `<center>Alpha ${words}</center>`, [`Alpha ${words}`]],
+    ])('reads and finds the text of %s once and in order (#372)', async (_name, html, expected) => {
+        mount(html);
+        const { content, sentences } = await readSentences();
+        const start = content.findIndex(b => b.content === expected[0]);
+        expect(content.slice(start, start + expected.length).map(b => b.content)).toEqual(expected);
+        expect(content.filter(b => expected.includes(b.content))).toHaveLength(expected.length);
+        expect(content.some(b => b.isQuote)).toBe(html.startsWith('<blockquote'));
+        const spoken = sentences.filter(s => expected.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
+    });
+
+    test.each([
+        ['details', `<details><summary>Question one?</summary>Alpha ${words}</details>`],
+        ['a definition list', `Alpha ${words}<dl><dt>Term</dt><dd>Definition</dd></dl>`],
+        ['an address', `Office one: <address>Alpha ${words}</address>`],
+    ])('a list item with %s is found as a whole (#372)', async (_name, html) => {
+        mount(`<ul><li>${html}</li><li>Another item ${words}</li></ul>`);
+        const { sentences } = await readSentences();
+        const spoken = sentences.filter(s => s.sourceBlockText.includes('Alpha'));
+        expect(spoken.length).toBeGreaterThan(0);
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(spoken.map(s => s.sourceText));
+    });
+
+    test('text that Readability removes and controls stay out (#372)', async () => {
+        mount(`<dl><dt>Alpha term</dt><dd>Bravo ${words}<button>Copy it</button></dd></dl>
+            <div style="display:none">Hidden ${words}</div><nav><a href="/x">Menu</a> of the page</nav>`);
+        const text = (await readSentences()).content.map(b => b.content).join(' ');
+        expect(text).toContain('Alpha term Bravo');
+        expect(text).not.toMatch(/Copy it|Hidden|Menu/);
     });
 
     describe('numeric links (#347)', () => {
