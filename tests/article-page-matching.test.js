@@ -438,6 +438,7 @@ describe('spoken article text is found again on the page', () => {
             };
             expect(ask('One is here. Two is here.')).toEqual(['One is here.', 'Two is here.']);
             expect(ask('Words in a text field')).toEqual([]);
+            expect(ask('One is')).toEqual([]);
             window.getSelection().removeAllRanges();
             expect(ask('One is here. Two is here.')).toEqual([]);
         });

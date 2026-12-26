@@ -798,7 +798,9 @@ if (typeof window !== 'undefined' && !window.kokoroContentInjected) {
             // In Firefox, a text field has a selection of its own beside that of the page.
             const withoutSpaces = value => value.replace(/\s+/g, '');
             const selection = window.getSelection();
-            const isSame = withoutSpaces(selection.toString()).startsWith(withoutSpaces(request.text));
+            const [onPage, asked] = [selection.toString(), request.text].map(withoutSpaces);
+            // The menu can have only the beginning of a very long text.
+            const isSame = onPage === asked || (asked.length > 5000 && onPage.startsWith(asked));
             sendResponse({ content: isSame ? selectionBlocks(selection) : [] });
             return;
         }
