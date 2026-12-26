@@ -95,6 +95,47 @@ function apiKeyUrlProblem(apiUrl, apiKey) {
         'or clear the API key for plain HTTP.';
 }
 
+/** Read the settings form into a storage-shaped object (without the server pair). */
+function readPopupFormSettings() {
+    return {
+        mode: document.querySelector('input[name="mode"]:checked').value,
+        ttsBackend: selectedBackendValue(),
+        defaultSpeed: document.getElementById('defaultSpeed').value,
+        defaultVolume: document.getElementById('defaultVolume').value,
+        autoScroll: document.getElementById('autoScroll').checked,
+        highlightOnPage: document.getElementById('highlightOnPage').checked,
+        autoplayReader: document.getElementById('autoplayReader').checked,
+        continuousReader: document.getElementById('continuousReader').checked,
+        showFloatingButton: document.getElementById('showFloatingButton').checked,
+        normalizationOptions: readNormalizationOptionsFromForm(),
+        skipRules: readSkipRulesFromForm(),
+        theme: document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light',
+    };
+}
+
+/**
+ * Commit the normalized URL + key pair into `settings`, echoing both fields.
+ * A key over plain HTTP to a non-loopback host leaks to observers, so the pair
+ * is not stored: this announces the explanation and returns a rejection result
+ * instead. Returns null when the pair is committed.
+ * @returns {{ ok: boolean, error: boolean, apiKeyUrlProblem: string }|null}
+ */
+function commitServerSettings(settings) {
+    const apiUrlInput = document.getElementById('apiUrl');
+    settings.apiUrl = normalizeApiUrl(apiUrlInput.value);
+    apiUrlInput.value = settings.apiUrl;
+    // The key is committed with the URL: probes and playback use the stored pair.
+    const apiKeyInput = document.getElementById('apiKey');
+    settings.apiKey = (apiKeyInput.value || '').trim();
+    apiKeyInput.value = settings.apiKey;
+    const problem = apiKeyUrlProblem(settings.apiUrl, settings.apiKey);
+    if (!problem) return null;
+    announceStatusToast('Error: ' + problem, {
+        color: 'var(--status-error)',
+    });
+    return { ok: false, error: true, apiKeyUrlProblem: problem };
+}
+
 // Loaded via popup.html before this script (Jest assigns KokoroBackendDisclosure).
 const BackendDisclosure = globalThis.KokoroBackendDisclosure;
 if (!BackendDisclosure) {
@@ -1021,8 +1062,8 @@ const saveOptions = async (isDebounced = false, options = {}) => {
     }
 
     const permissionRequestPromise = options.permissionRequestPromise || null;
-    const mode = document.querySelector('input[name="mode"]:checked').value;
-    const ttsBackend = selectedBackendValue();
+    const form = readPopupFormSettings();
+    const ttsBackend = form.ttsBackend;
     const selectionVersion = backendSelectionVersion;
     const formRevision = voiceFormRevision;
     if (!ttsBackend) {
@@ -1033,37 +1074,18 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         });
         return { ok: false, error: true };
     }
-    const defaultSpeed = document.getElementById('defaultSpeed').value;
-    const defaultVolume = document.getElementById('defaultVolume').value;
-    const autoScroll = document.getElementById('autoScroll').checked;
-    const highlightOnPage = document.getElementById('highlightOnPage').checked;
-    const autoplayReader = document.getElementById('autoplayReader').checked;
-    const continuousReader = document.getElementById('continuousReader').checked;
-    const showFloatingButton = document.getElementById('showFloatingButton').checked;
-    const normalizationOptions = readNormalizationOptionsFromForm();
-    const skipRules = readSkipRulesFromForm();
-    const theme = document.documentElement.classList.contains('dark-theme') ? 'dark' : 'light';
+    const {
+        defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        autoplayReader, continuousReader, showFloatingButton,
+        normalizationOptions, skipRules, theme,
+    } = form;
     const settings = {
-        mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
+        mode: form.mode, ttsBackend, defaultSpeed, defaultVolume, autoScroll, highlightOnPage,
         autoplayReader, continuousReader, showFloatingButton, normalizationOptions, skipRules, theme,
     };
     if (options.commitApiUrl) {
-        const apiUrlInput = document.getElementById('apiUrl');
-        settings.apiUrl = normalizeApiUrl(apiUrlInput.value);
-        apiUrlInput.value = settings.apiUrl;
-        // The key is committed with the URL: probes and playback use the stored pair.
-        const apiKeyInput = document.getElementById('apiKey');
-        settings.apiKey = (apiKeyInput.value || '').trim();
-        apiKeyInput.value = settings.apiKey;
-        // A key over plain HTTP to a non-loopback host leaks to observers, so
-        // the pair is never stored and the whole save stops with an explanation.
-        const keyProblem = apiKeyUrlProblem(settings.apiUrl, settings.apiKey);
-        if (keyProblem) {
-            announceStatusToast('Error: ' + keyProblem, {
-                color: 'var(--status-error)',
-            });
-            return { ok: false, error: true, apiKeyUrlProblem: keyProblem };
-        }
+        const rejection = commitServerSettings(settings);
+        if (rejection) return rejection;
     }
     attachVoicePreference(settings, ttsBackend);
 
@@ -2392,20 +2414,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const retryApiBtn = document.getElementById('retryApi');
     if (retryApiBtn) {
         retryApiBtn.addEventListener('click', async () => {
-            const url = normalizeApiUrl(document.getElementById('apiUrl').value);
-            document.getElementById('apiUrl').value = url;
-            const apiKeyInput = document.getElementById('apiKey');
-            const apiKey = (apiKeyInput.value || '').trim();
-            apiKeyInput.value = apiKey;
-            // Same rule as Save: never store or probe a key that plain HTTP
-            // would hand to network observers.
-            const keyProblem = apiKeyUrlProblem(url, apiKey);
-            if (keyProblem) {
-                announceStatusToast('Error: ' + keyProblem, {
-                    color: 'var(--status-error)',
-                });
-                return;
-            }
+            // Reads and normalizes the pair; a plain-HTTP rejection is announced
+            // here, and nothing is stored or probed for it.
+            const pair = {};
+            if (commitServerSettings(pair)) return;
+            const { apiUrl: url, apiKey } = pair;
             // User gesture: start request synchronously before any await.
             const permissionRequestPromise = beginHostPermissionRequest(url);
             // Playback must use the server and key that this status describes.
