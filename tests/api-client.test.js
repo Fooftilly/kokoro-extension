@@ -5,7 +5,6 @@
 const {
     normalizeVoiceEntry,
     normalizeVoiceIds,
-    filterVoicesByPrefix,
     parseVoicesResponse,
     classifyApiFailure,
     fetchNormalizedVoices,
@@ -62,48 +61,39 @@ describe('normalizeVoiceEntry / normalizeVoiceIds (#6)', () => {
         expect(normalizeVoiceIds(null)).toEqual([]);
         expect(normalizeVoiceIds({ id: 'af_alloy' })).toEqual([]);
         expect(normalizeVoiceIds('af_alloy')).toEqual([]);
-        expect(parseVoicesResponse(undefined)).toEqual({ voices: [], shapeOk: false });
-        expect(parseVoicesResponse({})).toEqual({ voices: [], shapeOk: false });
-        expect(parseVoicesResponse({ voices: null })).toEqual({ voices: [], shapeOk: false });
-        expect(parseVoicesResponse({ voices: 'af_alloy' })).toEqual({ voices: [], shapeOk: false });
-    });
-
-    test('prefix filtering still works after normalization', () => {
-        const ids = normalizeVoiceIds([
-            { id: 'af_alloy' },
-            { id: 'zf_other' },
-            'am_adam',
-            'xx_skip',
-            { name: 'bf_emma' },
-            { id: 'bm_george' },
-        ]);
-        expect(filterVoicesByPrefix(ids)).toEqual([
-            'af_alloy',
-            'am_adam',
-            'bf_emma',
-            'bm_george',
-        ]);
+        expect(parseVoicesResponse(undefined)).toEqual({ voices: [], qualities: new Map(), shapeOk: false });
+        expect(parseVoicesResponse({})).toEqual({ voices: [], qualities: new Map(), shapeOk: false });
+        expect(parseVoicesResponse({ voices: null })).toEqual({ voices: [], qualities: new Map(), shapeOk: false });
+        expect(parseVoicesResponse({ voices: 'af_alloy' })).toEqual({ voices: [], qualities: new Map(), shapeOk: false });
     });
 });
 
 describe('parseVoicesResponse', () => {
-    test('legacy string payload', () => {
+    test('legacy string payload, with voices of every language and name (#408)', () => {
         expect(parseVoicesResponse({
-            voices: ['af_alloy', 'zf_skip', 'bm_george'],
+            voices: ['af_alloy', 'zf_xiaoni', 'ax_name_tuned', 'myvoice', 'af_alloy'],
         })).toEqual({
-            voices: ['af_alloy', 'bm_george'],
+            voices: ['af_alloy', 'zf_xiaoni', 'ax_name_tuned', 'myvoice'],
+            qualities: new Map(),
             shapeOk: true,
         });
     });
 
-    test('object payload (Kokoro-FastAPI >= 0.3)', () => {
+    test('object payload (Kokoro-FastAPI >= 0.3), with the quality from v0.8.2 on (#409)', () => {
         expect(parseVoicesResponse({
+            default_voice: 'af_heart',
             voices: [
-                { id: 'af_alloy', name: 'af_alloy' },
-                { id: 'zf_skip', name: 'zf_skip' },
+                { id: 'af_heart', name: 'af_heart', overall_grade: ' A ', target_quality: 'A', training_duration: 'HH hours' },
+                { id: 'zf_xiaoni', name: 'zf_xiaoni', overall_grade: 7 },
+                { id: 'am_adam', name: 'am_adam', overall_grade: { grade: 'F+' }, target_quality: 'D' },
+                { id: 'ax_mine', name: 'ax_mine', overall_grade: null },
             ],
         })).toEqual({
-            voices: ['af_alloy'],
+            voices: ['af_heart', 'zf_xiaoni', 'am_adam', 'ax_mine'],
+            qualities: new Map([
+                ['af_heart', { grade: 'A', recordings: 'A', duration: 'HH hours' }],
+                ['zf_xiaoni', { grade: '7', recordings: '', duration: '' }],
+            ]),
             shapeOk: true,
         });
     });
@@ -211,10 +201,10 @@ describe('fetchNormalizedVoices (#6 + #4 error kinds)', () => {
         expect(result.message).toMatch(/reach/i);
     });
 
-    test('empty after prefix filter → empty kind (success path)', async () => {
+    test('a list without usable voices → empty kind (success path)', async () => {
         const fetchImpl = jest.fn().mockResolvedValue({
             ok: true,
-            json: async () => ({ voices: ['zf_only', { id: 'xx_nope' }] }),
+            json: async () => ({ voices: ['  ', { id: null }] }),
         });
         const result = await fetchNormalizedVoices('http://x/v1/', fetchImpl);
         expect(result.ok).toBe(true);

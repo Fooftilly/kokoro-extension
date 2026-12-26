@@ -359,6 +359,8 @@ function applyPermissionDeniedUI() {
 // --- Voice Mixer Logic ---
 let currentVoices = [];
 let availableVoices = [];
+/** What the server says about the quality of its voices, by ID. */
+let voiceQualities = new Map();
 /** @type {{ kind: string, message: string }} */
 let voiceFetchStatus = { kind: 'idle', message: '' };
 /** @type {{ kind: string, message: string }} */
@@ -516,6 +518,8 @@ async function refreshBackendStatus(apiUrl, {
 
         const resolved = resolveBackendStatus(probe, voicesResult);
         availableVoices = resolved.voices;
+        voiceQualities = voicesResult.qualities || new Map();
+        document.getElementById('voiceSortRow').hidden = voiceQualities.size === 0;
         voiceFetchStatus = {
             kind: voicesResult.kind,
             message: voicesResult.message || '',
@@ -594,6 +598,9 @@ function renderVoiceMixer() {
     stopVoicePreview();
     const container = document.getElementById('selectedVoices');
     container.innerHTML = '';
+    const languageNote = document.getElementById('voiceLanguageNote');
+    languageNote.textContent = LocalVoice.mixedLanguageNote(currentVoices.map(({ id }) => id));
+    languageNote.hidden = !languageNote.textContent;
 
     if (currentVoices.length === 0) {
         container.innerHTML = '<div class="note">No voices selected. Search above to add.</div>';
@@ -668,12 +675,14 @@ function renderVoiceMixer() {
         row.style.borderLeft = `4px solid ${colors[index % colors.length]}`;
 
         row.innerHTML = `
-            <span class="voice-name">${voice.id}</span>
+            <span class="voice-name"></span>
             <div class="voice-row-actions">
                 <input type="number" class="voice-row-weight" value="${Math.round(percent)}" min="1" max="99">%
                 <span class="remove-voice" title="Remove voice">&times;</span>
             </div>
         `;
+
+        row.querySelector('.voice-name').textContent = voice.id; // any name that the server returns
 
         const rowInput = row.querySelector('.voice-row-weight');
         rowInput.addEventListener('change', (e) => {
@@ -1776,13 +1785,10 @@ let voicePresets = [];
 let voicePresetWriteTail = Promise.resolve();
 let presetApplyVersion = 0;
 
-/**
- * Voices that the server did not list. Empty while its list is unknown.
- * The list holds only voices with a known prefix, so others are not judged.
- */
+/** Voices that the server did not list. Empty while its list is unknown. */
 function missingServerVoices(voice) {
     if (availableVoices.length === 0) return [];
-    return filterVoicesByPrefix(parseVoiceString(voice).map(({ id }) => id))
+    return parseVoiceString(voice).map(({ id }) => id)
         .filter((id) => !availableVoices.includes(id));
 }
 
@@ -2191,9 +2197,51 @@ function bindSiteProfileUi() {
 const searchInput = document.getElementById('voiceSearch');
 const dropdown = document.getElementById('voiceDropdown');
 
+const voiceSort = document.getElementById('voiceSort');
+
+function voiceGrade({ grade, recordings, duration }) {
+    const badge = document.createElement('span');
+    badge.className = 'voice-grade';
+    badge.textContent = grade;
+    const details = [
+        'Quality ' + grade,
+        recordings && 'recordings ' + recordings,
+        duration && 'trained with ' + duration,
+    ].filter(Boolean).join(', ');
+    badge.title = details;
+    badge.setAttribute('role', 'img'); // with a role, screen readers use the label
+    badge.setAttribute('aria-label', details);
+    return badge;
+}
+
+function voiceOption(voice) {
+    const div = document.createElement('div');
+    div.className = 'voice-option';
+    div.textContent = voice;
+    const quality = voiceQualities.get(voice);
+    if (quality) div.appendChild(voiceGrade(quality));
+    div.addEventListener('click', () => {
+        if (currentVoices.length === 0) {
+            currentVoices.push({ id: voice, weight: 1.0 });
+        } else {
+            // Split the last segment
+            const lastVoice = currentVoices[currentVoices.length - 1];
+            const half = lastVoice.weight / 2;
+            lastVoice.weight = half;
+            currentVoices.push({ id: voice, weight: half });
+        }
+        renderVoiceMixer();
+        saveOptions();
+        searchInput.value = '';
+        dropdown.style.display = 'none';
+    });
+    return div;
+}
+
 const updateVoiceDropdown = () => {
     const query = searchInput.value.toLowerCase();
-    const filtered = availableVoices.filter(v => v.toLowerCase().includes(query) && !currentVoices.some(cv => cv.id === v));
+    const filtered = availableVoices.filter(v => !currentVoices.some(cv => cv.id === v) &&
+        (v.toLowerCase().includes(query) || LocalVoice.voiceLanguage(v).toLowerCase().includes(query)));
 
     dropdown.innerHTML = '';
 
@@ -2227,32 +2275,20 @@ const updateVoiceDropdown = () => {
 
     if (filtered.length > 0) {
         dropdown.style.display = 'block';
-        filtered.forEach(voice => {
-            const div = document.createElement('div');
-            div.className = 'voice-option';
-            div.textContent = voice;
-            div.addEventListener('click', () => {
-                if (currentVoices.length === 0) {
-                    currentVoices.push({ id: voice, weight: 1.0 });
-                } else {
-                    // Split the last segment
-                    const lastVoice = currentVoices[currentVoices.length - 1];
-                    const half = lastVoice.weight / 2;
-                    lastVoice.weight = half;
-                    currentVoices.push({ id: voice, weight: half });
-                }
-                renderVoiceMixer();
-                saveOptions();
-                searchInput.value = '';
-                dropdown.style.display = 'none';
-            });
-            dropdown.appendChild(div);
+        LocalVoice.groupServerVoices(filtered, voiceQualities, voiceSort.value).forEach(({ label, voices }) => {
+            const heading = document.createElement('div');
+            heading.className = 'voice-group';
+            heading.textContent = label;
+            dropdown.append(heading, ...voices.map(voiceOption));
         });
     } else {
         dropdown.style.display = 'none';
     }
 };
 
+voiceSort.addEventListener('change', () => {
+    void browser.storage.local.set({ voiceSort: voiceSort.value });
+});
 searchInput.addEventListener('input', updateVoiceDropdown);
 searchInput.addEventListener('focus', updateVoiceDropdown);
 searchInput.addEventListener('click', updateVoiceDropdown);
@@ -2266,6 +2302,9 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('DOMContentLoaded', () => {
     void restoreOptions().then(loadSiteProfile);
+    void browser.storage.local.get({ voiceSort: 'name' }).then((stored) => {
+        voiceSort.value = stored?.voiceSort === 'quality' ? 'quality' : 'name';
+    });
 
     // Display version
     try {
