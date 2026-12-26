@@ -1018,6 +1018,42 @@ describe('overlay playback with the real audio manager', () => {
 
         });
 
+        test('a chapter without text stops the audio, but not autoplay or the timer (#377)', async () => {
+            await openChapter(2, 'Chapter two text.');
+            button('sleepTimer').value = '15';
+            button('sleepTimer').dispatchEvent(new Event('change'));
+            expect(audio.paused).toBe(false);
+            fromReader('STOP_KOKORO_CHAPTER');
+            expect(audio.paused).toBe(true);
+            await sendChapter({
+                ...article('Plate', 'x'), pendingContent: [], pendingAutoplay: false,
+                pendingReaderReloadRevision: 3,
+            });
+            expect(status()).toBe('Done');
+            await openChapter(4, 'Chapter four text.');
+            expect(audio.paused).toBe(false);
+            expect(button('sleepTimer').value).toBe('15');
+        });
+
+        test('Play goes on after a chapter that could not be loaded (#376)', async () => {
+            const empty = {
+                ...article('Damaged', 'x'), pendingContent: [], pendingAutoplay: false,
+                pendingContinuousReader: true, pendingReaderReloadRevision: 2,
+            };
+            await sendChapter(empty);
+            expect(endedMessages()).toHaveLength(1); // of chapter 1
+            button('playPause').click();
+            expect(endedMessages().at(-1)[0].revision).toBe(2);
+            expect(button('playPause').textContent).toBe('Pause');
+            await openChapter(3, 'Chapter three text.');
+            expect(audio.paused).toBe(false);
+
+            // An article of the reading list would be marked as read.
+            await sendChapter({ ...empty, pendingIsReadingList: true, pendingReaderReloadRevision: 4 });
+            button('playPause').click();
+            expect(endedMessages()).toHaveLength(2);
+        });
+
         test('Close cancels the timer, and media keys then start nothing (#204)', async () => {
             button('sleepTimer').value = '15';
             button('sleepTimer').dispatchEvent(new Event('change'));
