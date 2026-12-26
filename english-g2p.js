@@ -273,6 +273,8 @@ function readNumberOrCode(scan, dictionary) {
 /** The A of "Q&A", "Q&As", "A&E" and "Vitamin A" is the letter, not the article. */
 function letterA(word, { input, offset }) {
     if (!/^As?$/.test(word)) return null;
+    // "A. A. Milne", "A, B and C": no article stands before a mark. "A... man" has one.
+    if (word === 'A' && /^(?:\.(?!\.)|[,;:)])/.test(input.slice(offset, offset + 2))) return LETTER_NAMES.A;
     const start = offset - word.length;
     const besideAnd = input[start - 1] === '&' || input[offset] === '&';
     if (word === 'As') return besideAnd ? withSuffixS(LETTER_NAMES.A) : null;
@@ -280,17 +282,57 @@ function letterA(word, { input, offset }) {
     // A Plan") the next word has a capital too.
     const inSentence = /[a-z\d],?\s+$/i.test(input.slice(Math.max(0, start - 4), start)) &&
         /^(?:\s+[a-z]|\s*(?:[.,!?;:)"”]|$))/.test(input.slice(offset, offset + 4));
-    return besideAnd || inSentence ? LETTER_NAMES.A : null;
+    // "A-1" comes here as "A 1". The article has a small letter there too.
+    const beforeNumber = /(?:^|\s)[a-z]+\s+$/.test(input.slice(Math.max(0, start - 20), start)) &&
+        /^\s\d/.test(input.slice(offset, offset + 2));
+    return besideAnd || inSentence || beforeNumber ? LETTER_NAMES.A : null;
+}
+
+const TITLES = Object.freeze({
+    Capt: 'captain', Col: 'colonel', Dr: 'doctor', Gen: 'general', Gov: 'governor', Lt: 'lieutenant',
+    Maj: 'major', Mr: 'mr', Mrs: 'mrs', Ms: 'ms', Prof: 'professor', Rev: 'reverend', Sen: 'senator',
+    Sgt: 'sergeant', St: 'saint',
+});
+/** These are also words or names: "Gen Z", "Rev Up". */
+const TITLES_WITH_DOT = new Set(['Col', 'Gen', 'Gov', 'Maj', 'Rev', 'Sen']);
+/** Words that begin a sentence after "Main St.", and words before a name with "Saint" ("Mount St. Helens"). */
+const SENTENCE_START = /^(?:An?|And|At|But|He|Her|His|I|If|In|It|Its|On|She|That|The|Their|Then|There|They|This|We|When|You)\b/i;
+const BEFORE_SAINT = /^(?:Cape|East|Fort|Lake|Mount|Mt|New|North|Old|Point|Port|South|West)$/;
+
+/** Whether "St." or "Dr." is the end of an address: "on Main St.", "12 Elm Dr.", "42nd St." */
+function isStreet(title, before, after) {
+    if (SENTENCE_START.test(after)) return true;
+    if (/\b(?:first|second|third|[a-z]+th)\s+$/.test(before)) return true;
+    const name = /(?:\d[a-z]*|\b(?:[Oo]n|[Aa]long|[Oo]ff|[Dd]own|[Aa]cross|[Nn]ear))\s+(?:[A-Z][\w']*\s+){0,2}([A-Z][\w']*)\s+$/.exec(before)?.[1];
+    return Boolean(name) && !(title === 'St' && BEFORE_SAINT.test(name));
+}
+
+/** "Dr. Smith" as "doctor Smith", without the pause that the dot would make (#385). */
+function readTitle(scan, dictionary) {
+    const [text, written, dot] = /^([A-Z][A-Za-z]{1,3})(\.?)(?=\s+[A-Z])/.exec(
+        scan.input.slice(scan.offset, scan.offset + 12)) || [];
+    if (!text || !startsToken(scan)) return false;
+    const title = written === written.toUpperCase() ? written[0] + written.slice(1).toLowerCase() : written;
+    const phones = Object.hasOwn(TITLES, title) && dictionary.get(TITLES[title]);
+    if (!phones || (!dot && TITLES_WITH_DOT.has(title))) return false;
+    if ((title === 'St' || title === 'Dr') && isStreet(title, scan.input.slice(Math.max(0, scan.offset - 40), scan.offset),
+        scan.input.slice(scan.offset + text.length).trimStart())) return false;
+    scan.tokens.push({ type: 'word', text: TITLES[title], phones });
+    scan.offset += text.length;
+    return true;
 }
 
 function readWord(scan, dictionary) {
+    if (readTitle(scan, dictionary)) return true;
     WORD.lastIndex = scan.offset;
     const word = WORD.exec(scan.input)?.[0];
     if (!word) return false;
     const start = scan.offset;
     scan.offset += word.length;
     const inCapitals = isInCapitals(scan, start, scan.offset, dictionary);
-    const letters = abbreviationTokens(word, inCapitals);
+    // "AT&T": beside "&" it is not the word "at".
+    const isAtAndT = word === 'AT' && /^\s?&\s?T\b/.test(scan.input.slice(scan.offset, scan.offset + 5));
+    const letters = isAtAndT ? letterTokens(word) : abbreviationTokens(word, inCapitals);
     if (letters) {
         scan.tokens.push(...letters);
         return true;
