@@ -870,7 +870,7 @@ function applyEnglishRules(spokenText, keepWordHyphens) {
 }
 
 /** The language of a Kokoro voice is the first letter of its ID: "a" and "b" are English. */
-const OTHER_LANGUAGE_VOICE = /^\s*[efhijpz][a-z]_/i;
+const OTHER_LANGUAGE_VOICE = /^\s*[efhijpz]/i;
 
 /** For a server mix, the first voice decides, as on the server itself. */
 export function isEnglishVoice(voice) {
