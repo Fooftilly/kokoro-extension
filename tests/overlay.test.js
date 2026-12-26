@@ -1059,6 +1059,35 @@ describe('overlay.js logic', () => {
         expect(values).not.toContain('document');
     });
 
+    test('the audio of the server can be saved as one WAV file (#412)', async () => {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const select = document.getElementById('exportScope');
+        expect([...select.options].map(o => [o.value, o.textContent])).toEqual([
+            ['sentence', 'Current sentence'],
+            ['article', 'Full article (MP3 files)'],
+            ['article:one-file', 'Full article (one WAV)'],
+        ]);
+        const { AudioManager } = require('../audio-manager.js');
+        const manager = AudioManager.mock.results[0].value;
+        manager.generation = 1;
+        const release = jest.fn();
+        manager.exportAudioForText = jest.fn(async () => ({ url: 'blob:pcm', entry: {}, release }));
+        global.fetch = jest.fn(async () => ({
+            ok: true, headers: { get: () => 'audio/pcm' },
+            arrayBuffer: async () => new Int16Array([1, 2, 3]).buffer,
+        }));
+        manager.getAudio.mockClear();
+        installDownloadChangeListeners();
+        select.value = 'article:one-file';
+        document.getElementById('saveAudio').click();
+        await waitForDownloadCalls(1, 1500);
+        expect(manager.exportAudioForText).toHaveBeenCalledWith(
+            expect.any(String), expect.objectContaining({ responseFormat: 'pcm' }));
+        expect(manager.getAudio).not.toHaveBeenCalled();
+        expect(browser.downloads.download.mock.calls[0][0].filename).toMatch(/-article\.wav$/);
+        expect(release).toHaveBeenCalled();
+    });
+
     test('document reader offers entire-document export scope', async () => {
         await withDocumentReaderOverlay(3, async () => {
             const select = document.getElementById('exportScope');
