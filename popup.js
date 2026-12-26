@@ -74,6 +74,27 @@ function normalizeApiUrl(raw) {
     return apiUrl;
 }
 
+/**
+ * A reusable API key sent over plaintext HTTP to a non-loopback host is
+ * observable and replayable by network observers, so that pair requires
+ * HTTPS. Loopback HTTP keeps working for the default local server.
+ * @returns {string|null} error message, or null when the pair is fine
+ */
+function apiKeyUrlProblem(apiUrl, apiKey) {
+    const key = (apiKey || '').trim();
+    if (!key) return null;
+    let protocol;
+    try {
+        protocol = new URL(apiUrl).protocol;
+    } catch {
+        // Malformed URL — let the probe surface that error instead.
+        return null;
+    }
+    if (protocol === 'https:' || isLocalhost(apiUrl)) return null;
+    return 'The API key needs HTTPS: use an https:// address for this server, ' +
+        'or clear the API key for plain HTTP.';
+}
+
 // Loaded via popup.html before this script (Jest assigns KokoroBackendDisclosure).
 const BackendDisclosure = globalThis.KokoroBackendDisclosure;
 if (!BackendDisclosure) {
@@ -1034,6 +1055,15 @@ const saveOptions = async (isDebounced = false, options = {}) => {
         const apiKeyInput = document.getElementById('apiKey');
         settings.apiKey = (apiKeyInput.value || '').trim();
         apiKeyInput.value = settings.apiKey;
+        // A key over plain HTTP to a non-loopback host leaks to observers, so
+        // the pair is never stored and the whole save stops with an explanation.
+        const keyProblem = apiKeyUrlProblem(settings.apiUrl, settings.apiKey);
+        if (keyProblem) {
+            announceStatusToast('Error: ' + keyProblem, {
+                color: 'var(--status-error)',
+            });
+            return { ok: false, error: true, apiKeyUrlProblem: keyProblem };
+        }
     }
     attachVoicePreference(settings, ttsBackend);
 
@@ -2367,6 +2397,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const apiKeyInput = document.getElementById('apiKey');
             const apiKey = (apiKeyInput.value || '').trim();
             apiKeyInput.value = apiKey;
+            // Same rule as Save: never store or probe a key that plain HTTP
+            // would hand to network observers.
+            const keyProblem = apiKeyUrlProblem(url, apiKey);
+            if (keyProblem) {
+                announceStatusToast('Error: ' + keyProblem, {
+                    color: 'var(--status-error)',
+                });
+                return;
+            }
             // User gesture: start request synchronously before any await.
             const permissionRequestPromise = beginHostPermissionRequest(url);
             // Playback must use the server and key that this status describes.
@@ -2519,6 +2558,7 @@ if (typeof module !== 'undefined' && module.exports) {
         saveOptions,
         setApiStatusUI,
         normalizeApiUrl,
+        apiKeyUrlProblem,
         beginHostPermissionRequest,
         syncVoiceUiForBackend,
         syncServerOnlyChrome,

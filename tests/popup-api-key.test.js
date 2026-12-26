@@ -51,15 +51,62 @@ describe('popup API key', () => {
 
     test('Save commits the trimmed key together with the URL', async () => {
         await openPopup();
-        byId('apiUrl').value = 'http://kokoro.example:8880/v1';
+        byId('apiUrl').value = 'https://kokoro.example:8880/v1';
         byId('apiKey').value = '  kok-2  ';
         const result = await popup.saveOptions(false, { commitApiUrl: true });
         expect(result.ok).toBe(true);
         expect(sync).toMatchObject({
-            apiUrl: 'http://kokoro.example:8880/v1/',
+            apiUrl: 'https://kokoro.example:8880/v1/',
             apiKey: 'kok-2',
         });
         expect(byId('apiKey').value).toBe('kok-2');
+    });
+
+    describe('apiKeyUrlProblem (key over plain HTTP)', () => {
+        test('non-loopback HTTP with a key is a problem', () => {
+            expect(popup.apiKeyUrlProblem('http://kokoro.example:8880/v1/', 'k'))
+                .toMatch(/HTTPS/i);
+        });
+
+        test('HTTPS, loopback HTTP, empty key, and bad URLs are fine', () => {
+            expect(popup.apiKeyUrlProblem('https://kokoro.example/v1/', 'k')).toBeNull();
+            expect(popup.apiKeyUrlProblem('http://127.0.0.1:8880/v1/', 'k')).toBeNull();
+            expect(popup.apiKeyUrlProblem('http://localhost:8880/v1/', 'k')).toBeNull();
+            expect(popup.apiKeyUrlProblem('http://kokoro.example/v1/', '')).toBeNull();
+            expect(popup.apiKeyUrlProblem('not a url', 'k')).toBeNull();
+        });
+    });
+
+    test('Save refuses a key on a plain-HTTP non-local URL and stores nothing', async () => {
+        await openPopup();
+        byId('apiUrl').value = 'http://kokoro.example:8880/v1/';
+        byId('apiKey').value = 'kok-2';
+        browser.storage.sync.set.mockClear();
+        const result = await popup.saveOptions(false, { commitApiUrl: true });
+        expect(result.ok).toBe(false);
+        expect(result.apiKeyUrlProblem).toMatch(/HTTPS/i);
+        expect(browser.storage.sync.set).not.toHaveBeenCalled();
+        expect(byId('status').textContent).toMatch(/HTTPS/i);
+    });
+
+    test('Save allows a key on loopback HTTP', async () => {
+        await openPopup();
+        byId('apiUrl').value = 'http://127.0.0.1:8880/v1/';
+        byId('apiKey').value = 'kok-2';
+        const result = await popup.saveOptions(false, { commitApiUrl: true });
+        expect(result.ok).toBe(true);
+        expect(sync.apiKey).toBe('kok-2');
+    });
+
+    test('Retry refuses a key on a plain-HTTP non-local URL', async () => {
+        await openPopup();
+        byId('apiUrl').value = 'http://kokoro.example:8880/v1/';
+        byId('apiKey').value = 'kok-2';
+        browser.storage.sync.set.mockClear();
+        byId('retryApi').click();
+        await flush();
+        expect(browser.storage.sync.set).not.toHaveBeenCalled();
+        expect(byId('status').textContent).toMatch(/HTTPS/i);
     });
 
     test('the connection probe authenticates with the stored key', async () => {

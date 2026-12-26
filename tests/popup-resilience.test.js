@@ -186,13 +186,13 @@ describe('popup backend-loss resilience (#4)', () => {
         document.dispatchEvent(new Event('DOMContentLoaded'));
         await flushAsync();
         browser.storage.sync.set.mockClear();
-        document.getElementById('apiUrl').value = 'http://192.168.1.10:8880/v1/';
+        document.getElementById('apiUrl').value = 'https://192.168.1.10:8880/v1/';
         document.getElementById('apiKey').value = ' kok-9 ';
         document.getElementById('retryApi').click();
         await flushAsync();
         expect(browser.permissions.request).toHaveBeenCalled();
         expect(browser.storage.sync.set).toHaveBeenCalledWith({
-            apiUrl: 'http://192.168.1.10:8880/v1/',
+            apiUrl: 'https://192.168.1.10:8880/v1/',
             apiKey: 'kok-9',
         });
         expect(document.getElementById('apiKey').value).toBe('kok-9');

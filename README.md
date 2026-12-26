@@ -43,7 +43,7 @@ Read highlighted text or a whole article with an in-page overlay and playback co
 
 Verified against the current source (not aspirational):
 
-- **Kokoro-FastAPI TTS** — speech generation via the OpenAI-compatible `/v1/audio/speech` API on a **user-configured** endpoint (default `http://127.0.0.1:8880/v1/`; localhost, LAN, or remote). An optional **API key** can be stored with the URL and is sent to the server as a `Bearer` token; leave it empty for keyless servers.
+- **Kokoro-FastAPI TTS** — speech generation via the OpenAI-compatible `/v1/audio/speech` API on a **user-configured** endpoint (default `http://127.0.0.1:8880/v1/`; localhost, LAN, or remote). An optional **API key** can be stored with the URL and is sent to the server as a `Bearer` token; leave it empty for keyless servers. A key requires **HTTPS** on non-loopback hosts — Save refuses a plain-HTTP address while a key is set, so the key is never sent unencrypted to a remote machine.
 - **Chrome & Firefox (MV3)** — separate builds under `dist/chrome` and `dist/firefox`.
 - **Selection or whole article** — context menus “Send to Kokoro TTS” (selection) and “Read Article with Kokoro TTS” (Readability-based article extract).
 - **Stream or download** — stream audio into the overlay player, or download a file. Server audio starts while the sentence still arrives; if the browser or the server's format does not allow that, it starts once the sentence is complete.
@@ -72,7 +72,7 @@ Verified against the current source (not aspirational):
 
 - The extension does **not** hardcode a vendor cloud TTS API. In **Kokoro server** mode, text you select or extract is sent to the **Kokoro-FastAPI base URL you configure**. In **MediaPipe** or **ONNX** mode, speech text stays on-device and is never sent to that server.
 - That endpoint may be **localhost**, another machine on your **LAN**, or a **remote** host you choose. If you point it at a remote server, text leaves your browser over the network to that server.
-- If the configured URL uses **`http://`** (not **`https://`**) to a non-local host, that text is sent **unencrypted in transit**. LAN HTTP Kokoro setups remain supported; prefer HTTPS whenever the path is not a trusted local network.
+- If the configured URL uses **`http://`** (not **`https://`**) to a non-local host, that text is sent **unencrypted in transit**. LAN HTTP Kokoro setups remain supported; prefer HTTPS whenever the path is not a trusted local network. A configured **API key** is stricter: non-loopback hosts must use **HTTPS** while a key is set, because a reusable key on plain HTTP could be captured and replayed.
 - Settings (API URL, voices, playback options, etc.) are stored primarily via **`browser.storage.sync`** (some values are also kept in `storage.local`). If browser sync is enabled, Chrome/Firefox may sync those settings through your browser account across devices; the extension does not run its own sync backend.
 - Articles in the **reading list** (text, title and web address) are stored in `storage.local`, which is not synced, until you remove them, or until they are finished and a full list needs the space. Reading positions and bookmarks of documents are stored there too.
 - The text and title of a **webpage reading** wait in memory-only `storage.session` until the player has taken them over, or until you close the tab. When you move the player to its own window or back, a copy, with the address of the page, waits there too until the player there has taken it over, or for at most 10 seconds.
