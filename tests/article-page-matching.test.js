@@ -422,6 +422,14 @@ describe('spoken article text is found again on the page', () => {
                 .toEqual(['a', 'b', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
         });
 
+        test('keeps a line of only symbols, for a pronunciation rule', () => {
+            mount('<p id="a">Start</p><p> </p><p>→</p><p id="b">Finish</p>');
+            const blocks = select('a', 0, 'b');
+            expect(blocks.map(b => b.content)).toEqual(['Start', '→', 'Finish']);
+            // Without a rule, it is not read.
+            expect(sentencesOf(blocks).map(s => s.text)).toEqual(['Start', 'Finish']);
+        });
+
         test('has only the selected part of the first and last paragraph', () => {
             mount('<p id="a">One is here. Two is here.</p><p id="b">Three is here. Four is here.</p>');
             const text = id => document.getElementById(id).firstChild;

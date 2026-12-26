@@ -148,7 +148,7 @@ function selectionBlocks(selection) {
     const { leftOutOfSelection, normalizePageText } = globalThis.KokoroPageSpokenHighlight;
     const blocks = [];
     let text = '';
-    let parent = null; // of the first words in `text`
+    let parent = null; // of the first characters in `text`
     const finishBlock = () => {
         if (parent) blocks.push(selectedBlock(normalizePageText(text), parent));
         text = '';
@@ -159,7 +159,7 @@ function selectionBlocks(selection) {
         if (node.nodeType === 3) {
             const end = node === range.endContainer ? range.endOffset : node.length;
             const selected = node.data.slice(node === range.startContainer ? range.startOffset : 0, end);
-            if (/[\p{L}\p{N}]/u.test(selected)) parent ||= node.parentElement;
+            if (/\S/.test(selected)) parent ||= node.parentElement;
             text += selected;
             return;
         }
