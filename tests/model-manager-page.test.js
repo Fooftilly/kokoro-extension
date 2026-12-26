@@ -210,7 +210,8 @@ describe('ONNX model manager English synthesis diagnostics', () => {
         const retained = pruneModels.mock.calls[0][0];
         expect(retained.map(m => m.provider + '-' + m.variant).sort()).toEqual([
             'dictionary-english', 'mediapipe-cpu', 'mediapipe-gpu',
-            'onnx-q8', 'onnx-voice-af-bella',
+            'onnx-q8', 'onnx-voice-af-bella', 'onnx-voice-af-heart', 'onnx-voice-af-nicole',
+            'onnx-voice-am-fenrir', 'onnx-voice-am-michael', 'onnx-voice-am-puck',
         ]);
         expect(document.querySelector('[data-variant="mediapipe-gpu"]')).toBeNull();
         expect(cleanup.disabled).toBe(true);

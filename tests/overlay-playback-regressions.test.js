@@ -196,6 +196,126 @@ describe('overlay playback with the real audio manager', () => {
         expect(fetched('Sentence two is here.')).toHaveLength(1);
     });
 
+    describe('pauses after headings and paragraphs (#413)', () => {
+        const story = (structurePauses, more = {}) => ({
+            ...article('Story'),
+            pendingText: 'All of it',
+            pendingContent: [
+                { type: 'h2', content: 'A heading' },
+                { type: 'text', content: 'Sentence one is here. Sentence two is here.' },
+                { type: 'text', content: 'Sentence three is here.' },
+            ],
+            structurePauses, ...more,
+        });
+        /** Ends the sentence, and returns the milliseconds until the next one is on. */
+        async function gap() {
+            const before = status();
+            const start = performance.now();
+            audio.isPaused = true;
+            audio.dispatchEvent(new Event('ended'));
+            while (status() === before && performance.now() - start < 1500) {
+                await new Promise(resolve => setTimeout(resolve, 5));
+            }
+            const time = performance.now() - start;
+            await flush();
+            return time;
+        }
+        const wait = time => new Promise(resolve => setTimeout(resolve, time));
+
+        test.each([
+            [undefined, 1, [50, 50, 50]], ['off', 1, [50, 50, 50]], ['short', 1, [600, 50, 300]],
+            ['long', 2, [600, 50, 300]],
+        ])('setting %s at speed %s', async (setting, speed, expected) => {
+            await open(story(setting, { defaultSpeed: String(speed.toFixed(1)) }));
+            for (const time of expected) {
+                const measured = await gap();
+                expect(measured).toBeGreaterThanOrEqual(time - 5);
+                expect(measured).toBeLessThan(time + 120);
+            }
+            expect(status()).toBe('Playing sentence 4/4');
+        });
+
+        test('Pause in the gap waits, and Play goes on with the next sentence', async () => {
+            await open(story('short'));
+            audio.dispatchEvent(new Event('ended'));
+            await wait(100);
+            button('playPause').click();
+            await wait(700);
+            expect(audio.play).toHaveBeenCalledTimes(1);
+            expect(button('playPause').textContent).toBe('Play');
+            button('playPause').click();
+            await flush();
+            expect(audio.play).toHaveBeenCalledTimes(2);
+            expect(status()).toBe('Playing sentence 2/4');
+        });
+
+        test('Next in the gap goes on at once, and only one sentence', async () => {
+            await open(story('short'));
+            audio.isPaused = true;
+            audio.dispatchEvent(new Event('ended'));
+            await wait(50);
+            button('seekFwd').click();
+            await flush();
+            expect(status()).toBe('Playing sentence 2/4');
+            await wait(700);
+            expect(status()).toBe('Playing sentence 2/4');
+            expect(audio.play).toHaveBeenCalledTimes(2);
+        });
+
+        test('the next chapter comes after the pause, also when it was interrupted', async () => {
+            const post = jest.spyOn(window.parent, 'postMessage');
+            const asked = () => post.mock.calls
+                .filter(([message]) => message.type === 'KOKORO_READER_CHAPTER_ENDED').length;
+            await openInReader({
+                ...story('short'), pendingContent: [{ type: 'text', content: 'The only sentence.' }],
+                pendingAutoplay: true, pendingContinuousReader: true,
+            });
+            const end = async () => {
+                audio.isPaused = true;
+                audio.dispatchEvent(new Event('ended'));
+                await wait(100);
+            };
+            await end();
+            button('playPause').click(); // Pause
+            await wait(300);
+            expect(asked()).toBe(0);
+            button('playPause').click(); // Play
+            await flush();
+            expect(asked()).toBe(1);
+            post.mockRestore();
+        });
+    });
+
+    test('the time left follows the pace of the voice, the speed and the text (#414)', async () => {
+        const timeLeft = () => button('timeEstimate').textContent;
+        const long = (letter) => `${letter.repeat(8)} `.repeat(100).trim() + '.'; // 900 characters
+        Object.defineProperty(audio, 'duration', { configurable: true, get: () => 120 });
+        await open(article('Story', long('A'), long('B'), long('C')));
+        expect(timeLeft()).toBe('about 3 min left'); // 2700 characters at the typical pace
+        const requested = requests.length;
+
+        button('speed').value = '2.0';
+        button('speed').dispatchEvent(new Event('change'));
+        expect(timeLeft()).toBe('about 2 min left');
+        button('speed').value = '1.0';
+        button('speed').dispatchEvent(new Event('change'));
+        expect(requests).toHaveLength(requested); // nothing is requested for the estimate
+
+        await end();
+        expect(status()).toBe('Playing sentence 2/3');
+        expect(timeLeft()).toBe('about 4 min left'); // the voice needed 120 s for the first 900
+        await end();
+        expect(timeLeft()).toBe('about 2 min left');
+        await end();
+        expect(status()).toBe('Done');
+        expect(timeLeft()).toBe('');
+
+        // Another voice starts again with the typical pace.
+        await reload({ ...article('Next', long('A'), long('B'), long('C')), pendingVoice: 'am_adam' });
+        expect(timeLeft()).toBe('about 3 min left');
+        expect(button('timeEstimate').closest('[aria-live], [role=status]')).toBeNull();
+    });
+
     test('Play after the reader was closed during a gap speaks the pending sentence (#257)', async () => {
         holdSynthesis = true;
         await open(article('Story', 'Sentence one is here.', 'Sentence two is here.',

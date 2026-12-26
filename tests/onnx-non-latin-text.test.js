@@ -20,6 +20,7 @@ const RUSSIAN = 'Это русское предложение. И это тож�
 
 let mockManager;
 jest.mock('../audio-manager.js', () => ({
+    fingerprintAudioSettings: jest.fn(() => 'mock-settings-key'),
     AUDIO_SETTINGS_KEYS: ['pendingTtsBackend'],
     AudioManager: jest.fn(() => mockManager),
 }));
