@@ -38,7 +38,7 @@
         if (backend === 'onnx') {
             return 'ONNX Runtime Web runs on-device via packaged WASM (CPU) in Chrome and Firefox. ' +
                 'Speech text never goes to the Kokoro server and there is no server fallback. ' +
-                'Output is local WAV using a catalogued voice asset (voices/af.bin or voices/af_bella.bin) ' +
+                'Output is local WAV using a catalogued voice asset (voices/af.bin or an optional voice) ' +
                 '— not remote MP3 or weighted mixes. ' +
                 'Supported language: dictionary-backed US English only after the opt-in CMUdict download; ' +
                 'unknown names and words are spelled letter by letter. WebGPU ONNX is not offered. Install and test on the TTS backends page.';
@@ -57,7 +57,7 @@
         if (source.provider === 'onnx' &&
             String(source.variant || '').startsWith('voice-')) {
             return 'Optional ONNX voice download only (no graph). Install ONNX q8 separately; ' +
-                'this row caches a second catalogued voice binary for the popup voice select.';
+                'this row caches one more voice for the voice list of the popup.';
         }
         if (source.provider === 'onnx') {
             return 'Total model-data footprint includes the opt-in download (ONNX graph + voices/af.bin) ' +
