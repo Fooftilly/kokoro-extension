@@ -88,10 +88,12 @@ const START = String.raw`(?<![\p{L}\p{N}/]|\d[.,:])`;
 const END = String.raw`(?![\p{L}\p{N}/²³]|[.,:]\d)`;
 /** No amount has three decimals, so these are always thousands: "1.500", "1,500" and "1 500". */
 const AMOUNT = String.raw`[1-9]\d{0,2}(?:([.,]|${SPACE})\d{3})(?:\1\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?`;
-const THOUSANDS = new RegExp(String.raw`${START}[1-9]\d{0,2}(?:(?:\.\d{3})+|(?:[\u00a0\u202f]\d{3})+)(?=,\d|(?!${SPACE}?\d|[.,:]\d))`, 'gu');
+/** "1.234e-5" and "1,5e3" stay as they are. */
+const NO_EXPONENT = String.raw`(?!e[-+−]?\d)`;
+const THOUSANDS = new RegExp(String.raw`${START}[1-9]\d{0,2}(?:(?:\.\d{3})+|(?:[\u00a0\u202f]\d{3})+)${NO_EXPONENT}(?=,\d+(?!\d)${NO_EXPONENT}|(?!${SPACE}?\d|[.,:]\d))`, 'giu');
 const IP_ADDRESS = /^[12]?\d?\d(?:\.[12]?\d?\d){3}$/;
 /** "3,5", but not the list "1,2,3", and not "1,500", which can be a thousand. */
-const DECIMALS = new RegExp(String.raw`${START}(\d+),(\d+)(?![.,]?\d)`, 'gu');
+const DECIMALS = new RegExp(String.raw`${START}(\d+),(\d+)(?![.,]?\d)${NO_EXPONENT}`, 'giu');
 const DATE = new RegExp(String.raw`${START}(0?[1-9]|[12]\d|3[01])([/.-])(0?[1-9]|1[0-2])\2([12]\d{3})(?![\p{L}\p{N}]|[/.-]\d)`, 'gu');
 const TIME = new RegExp(String.raw`${START}([01]?\d|2[0-4])${SPACE}?h${SPACE}?([0-5]\d)(?:${SPACE}?min)?${END}`, 'gu');
 /** "alle 14.30" and "a las 14.30", but not the number "14.30". */

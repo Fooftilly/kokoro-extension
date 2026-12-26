@@ -55,6 +55,7 @@ describe('sayNumbersInLanguageOf (#447)', () => {
         [SPANISH, '1,500 personas'], // 1.5 in Spain, 1500 in Mexico
         [SPANISH, 'los puntos 1,2,3 y 1.2.3'],
         [SPANISH, 'v1.2.3, 192.168.1.1, 192.168.100.200'],
+        [SPANISH, '1.234e-5, 1.234E5, 1,5e3 y 1.234,5e+3'],
         [SPANISH, '03/04/26, 12/24/2026, 2026-12-24'],
         [SPANISH, '5G, 4 GB, 5 kg/día, src/5 m/x, B2B'],
         [ITALIAN, 'art. 14.30, 1°, R$ 5'],
