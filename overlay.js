@@ -348,6 +348,14 @@ const MOVE_FAILURES = {
     busy: 'The page has another player. Close that one first.',
 };
 
+/** The current sentence by its block: with other skip settings its number changes (#378). */
+function currentPlace() {
+    const sentence = sentences[currentIndex];
+    if (!sentence) return null;
+    const { blockIndex, text } = sentence;
+    return { blockIndex, text, sentence: currentIndex - sentences.findIndex(s => s.blockIndex === blockIndex) };
+}
+
 /**
  * From the page to a window, or back. Fall silent here first, so that two players are
  * never heard at once.
@@ -360,7 +368,7 @@ async function moveElsewhere() {
     const loadId = initializationRequestId;
     const session = {
         data: ownPlaybackData,
-        index: currentIndex,
+        place: currentPlace(),
         position: loadedIndex === currentIndex && !reachedEnd ? audioEl.currentTime : 0,
         isPlaying: !isPaused && !reachedEnd,
         speed: speedSelect.value,
@@ -1521,12 +1529,11 @@ skipRuleToggle.addEventListener('click', toggleSkippedText);
 
 retryBtn.addEventListener('click', () => {
     // Without sentences the text was not loaded, so it starts where it was to start.
-    const failed = sentences[currentIndex];
+    const failed = currentPlace();
     if (failed) {
-        const blockStart = sentences.findIndex(s => s.blockIndex === failed.blockIndex);
         ownPlaybackData = {
             ...ownPlaybackData, pendingAutoplay: true,
-            pendingStartIndex: failed.blockIndex, pendingStartSentence: currentIndex - blockStart,
+            pendingStartIndex: failed.blockIndex, pendingStartSentence: failed.sentence,
         };
     }
     void initialize({ retry: true });
@@ -1816,9 +1823,16 @@ async function initialize({ retry = false, reading = null } = {}) {
     postToHostPage('KOKORO_PLAYER_READY');
     showMoveButtons();
     if (handedOver) {
-        const { index, position, isPlaying } = handedOver;
+        const { place, position, isPlaying } = handedOver;
         handedOver = null;
-        void navigate(index, isPlaying, position);
+        const placeIndex = place ? findStartSentence(place.blockIndex, place.sentence) : 0;
+        if (placeIndex === -1) {
+            showNothingFromStart(Math.max(0, sentences.length - 1));
+            statusEl.textContent = NOTHING_LEFT_TO_READ;
+        } else {
+            const isSameText = sentences[placeIndex]?.text === place?.text;
+            void navigate(placeIndex, isPlaying, isSameText ? position : 0);
+        }
         return;
     }
     // Reader owns previous-book archive URLs. Acknowledge the chapter revision
@@ -1855,8 +1869,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     nothingFromStart = !retry && startSentenceIndex === -1 &&
         result.renderData.some((block) => block.skipped && block.blockIndex >= startBlock);
     if (nothingFromStart) {
-        currentIndex = initialIndex;
-        showPlaybackEnd();
+        showNothingFromStart(initialIndex);
     } else {
         navigate(initialIndex, shouldAutoplay);
     }
@@ -1866,7 +1879,7 @@ async function initialize({ retry = false, reading = null } = {}) {
         if (shouldAutoplay) reportPlaybackFailure();
     } else if (nothingFromStart ||
         (sentences.length === 0 && Object.keys(result.skippedByRule || {}).length > 0)) {
-        statusEl.textContent = 'Your skip settings leave nothing to read here.';
+        statusEl.textContent = NOTHING_LEFT_TO_READ;
     }
     // Reading on also passes a picture page and a chapter that the voice cannot read (#351).
     // The reading list goes on by itself after the failure above.
@@ -1874,6 +1887,15 @@ async function initialize({ retry = false, reading = null } = {}) {
         continuousReaderEnabled && !(isUnreadable && data.pendingIsReadingList)) {
         requestNextChapter();
     }
+}
+
+const NOTHING_LEFT_TO_READ = 'Your skip settings leave nothing to read here.';
+
+/** Everything from the chosen place on is skipped. */
+function showNothingFromStart(lastIndex) {
+    nothingFromStart = true;
+    currentIndex = lastIndex;
+    showPlaybackEnd();
 }
 
 /**
