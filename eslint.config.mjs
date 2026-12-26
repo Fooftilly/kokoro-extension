@@ -95,6 +95,7 @@ export default [
       'pdf-reader.js',
       'audio-manager.js',
       'audio-export.js',
+      'louder-audio.js',
       'sleep-timer.js',
       'player-window.js',
       'active-player.js',

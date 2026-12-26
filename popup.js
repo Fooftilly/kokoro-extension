@@ -1265,6 +1265,13 @@ function applyVoiceFieldsFromSettings(items) {
     renderVoiceMixer();
 }
 
+function showDefaultVolume() {
+    const slider = document.getElementById('defaultVolume');
+    const percent = `${Math.round(slider.value * 100)}%`;
+    document.getElementById('defaultVolumeValue').textContent = percent;
+    slider.setAttribute('aria-valuetext', percent);
+}
+
 function applyGeneralFormFields(items) {
     if (items.mode === 'stream') {
         document.getElementById('modeStream').checked = true;
@@ -1273,6 +1280,7 @@ function applyGeneralFormFields(items) {
     }
     document.getElementById('defaultSpeed').value = items.defaultSpeed;
     document.getElementById('defaultVolume').value = items.defaultVolume;
+    showDefaultVolume();
     document.getElementById('autoScroll').checked = items.autoScroll;
     document.getElementById('highlightOnPage').checked = items.highlightOnPage === true;
     document.getElementById('autoplayReader').checked = items.autoplayReader;
@@ -1701,6 +1709,7 @@ async function applySelectedBackendUi(radio) {
 // --- Voice preview (#206) ---
 
 let previewAudioManager = null;
+let louderAudio = null; // the module, loaded with the first preview
 
 /** Everything one preview needs. The form is read before the first await. */
 async function prepareVoicePreview() {
@@ -1747,7 +1756,14 @@ async function synthesizeVoicePreview(text, settings, signal) {
         const { AudioManager } = await import('./audio-manager.js');
         previewAudioManager ||= new AudioManager();
     }
+    louderAudio ||= await import('./louder-audio.js');
     return previewAudioManager.exportAudioForText(text, { settings, signal });
+}
+
+function setVoicePreviewVolume(audio, volume) {
+    const control = louderAudio.createVolumeControl(audio);
+    control.set(volume);
+    return control;
 }
 
 function showVoicePreviewState(state, message = '') {
@@ -1768,6 +1784,7 @@ const voicePreview = VoicePreview.createVoicePreview({
     prepare: prepareVoicePreview,
     synthesize: synthesizeVoicePreview,
     createAudio: (url) => new Audio(url),
+    setVolume: setVoicePreviewVolume,
     onState: showVoicePreviewState,
 });
 
@@ -2302,6 +2319,7 @@ voiceSort.addEventListener('change', () => {
     void browser.storage.local.set({ voiceSort: voiceSort.value });
 });
 searchInput.addEventListener('input', updateVoiceDropdown);
+document.getElementById('defaultVolume').addEventListener('input', showDefaultVolume);
 searchInput.addEventListener('focus', updateVoiceDropdown);
 searchInput.addEventListener('click', updateVoiceDropdown);
 

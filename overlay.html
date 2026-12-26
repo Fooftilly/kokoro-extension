@@ -51,7 +51,9 @@
             <!-- Volume Control -->
             <div class="volume-container">
                 <label class="volume-label" for="volumeControl">Vol</label>
-                <input type="range" id="volumeControl" min="0" max="1" step="0.1" value="1" class="volume-slider" aria-label="Volume">
+                <input type="range" id="volumeControl" min="0" max="2" step="0.1" value="1" list="volumeMarks" class="volume-slider" aria-label="Volume">
+                <datalist id="volumeMarks"><option value="1"></option></datalist>
+                <span class="volume-value" id="volumeValue" aria-hidden="true">100%</span>
             </div>
 
             <button class="control-btn" id="retry" type="button" aria-label="Retry playback">Retry</button>

@@ -202,8 +202,9 @@
                         </select>
                     </div>
                     <div>
-                        <label for="defaultVolume" class="mt-0">Volume</label>
-                        <input type="range" id="defaultVolume" min="0" max="1" step="0.1" value="1" class="mt-5 h-25">
+                        <label for="defaultVolume" class="mt-0">Volume <span id="defaultVolumeValue" aria-hidden="true">100%</span></label>
+                        <input type="range" id="defaultVolume" min="0" max="2" step="0.1" value="1" list="volumeMarks" class="mt-5 h-25">
+                        <datalist id="volumeMarks"><option value="1"></option></datalist>
                     </div>
                 </div>
                 <div id="playbackModeSection" class="settings-section playback-mode-row">

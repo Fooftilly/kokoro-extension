@@ -11,6 +11,7 @@ import {
     runScopedAudioExport,
     wavFromServerPcm,
 } from './audio-export.js';
+import { createVolumeControl, normalizeVolume } from './louder-audio.js';
 import { createSleepTimer, formatRemaining } from './sleep-timer.js';
 import { createMediaControls } from './media-controls.js';
 import { createActivePlayer } from './active-player.js';
@@ -373,7 +374,7 @@ async function moveElsewhere() {
         position: loadedIndex === currentIndex && !reachedEnd ? audioEl.currentTime : 0,
         isPlaying: !isPaused && !reachedEnd,
         speed: speedSelect.value,
-        volume: audioEl.volume,
+        volume: volumeControl.volume,
         sleep: sleepTimer.current(),
         readingSkippedText,
         isActive: activePlayer.isActive(),
@@ -1524,9 +1525,17 @@ function setSpeed(speed) {
     audioEl.playbackRate = Number.parseFloat(speed);
 }
 
-function setVolume(volume) {
-    audioEl.volume = Number.parseFloat(volume);
-    if (volumeSlider) volumeSlider.value = volume;
+const volumeControl = createVolumeControl(audioEl);
+const volumeValueEl = document.getElementById('volumeValue');
+
+function setVolume(value) {
+    const volume = normalizeVolume(value);
+    volumeControl.set(volume);
+    const percent = `${Math.round(volume * 100)}%`;
+    if (volumeValueEl) volumeValueEl.textContent = percent;
+    if (!volumeSlider) return;
+    volumeSlider.value = volume;
+    volumeSlider.setAttribute('aria-valuetext', percent);
 }
 
 speedSelect.addEventListener('change', () => {
@@ -1819,8 +1828,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     }
     // Nothing is stored until the popup has saved the settings once.
     setSpeed(chosenSpeed ?? (data.defaultSpeed || '1.0'));
-    const volume = chosenVolume ?? data.defaultVolume ?? '';
-    setVolume(volume === '' ? '1' : volume);
+    setVolume(chosenVolume ?? data.defaultVolume);
 
     // Pipeline
     // Use structured content if available, fallback to text
