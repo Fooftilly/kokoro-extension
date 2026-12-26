@@ -1,3 +1,4 @@
+import { pauseAfterBlock, pauseAfterSentence } from './sentence-pauses.js';
 import { isEnglishVoice, processContent } from './text-processor.js';
 import { findSkippedBlocks, normalizeSkipRules } from './skip-rules.js';
 import { AudioManager, AUDIO_SETTINGS_KEYS } from './audio-manager.js';
@@ -1310,6 +1311,7 @@ async function executeScopedSaveAudioExport({
         sentences: sentencesForExport,
         backend: resolveExportBackend(settingsSnapshot),
         isOneFile,
+        pauseAfterMs: index => pauseAfterSentence(sentencesForExport, index, structurePauses),
         title: titleForExport,
         signal: controller.signal,
         isSessionValid: () =>
@@ -1575,6 +1577,11 @@ audioEl.addEventListener('error', () => {
     arrivingClip?.fail(audioEl.error);
 });
 
+const SENTENCE_GAP_MS = 50;
+/** @type {{ timer: number, requestId: number }|null} */
+let sentenceGap = null;
+let structurePauses = 'off';
+
 function reportSentenceEnd() {
     const chapter = currentChapterRange({ sentences, currentIndex, chapterStarts });
     sleepTimer.sentenceEnded({ chapterEnded: currentIndex === chapter.end - 1 });
@@ -1586,16 +1593,35 @@ function goesOnWithNextChapter() {
         currentIndex === sentences.length - 1 && Number.isSafeInteger(activeReaderRevision);
 }
 
+/** Silence before the next sentence: longer where a paragraph or heading ends (#413). */
+function gapAfterSentence() {
+    if (isPaused) return SENTENCE_GAP_MS;
+    const pause = goesOnWithNextChapter()
+        ? pauseAfterBlock(sentences[currentIndex], structurePauses)
+        : pauseAfterSentence(sentences, currentIndex, structurePauses);
+    return Math.max(SENTENCE_GAP_MS, pause / audioEl.playbackRate);
+}
+
+/** Go on now if the player is between two sentences. False if it is not. */
+function endSentenceGap() {
+    if (!sentenceGap) return false;
+    const { timer, requestId } = sentenceGap;
+    sentenceGap = null;
+    clearTimeout(timer);
+    // A manual skip during the gap cancels this obsolete automatic step.
+    if (requestId !== navigationRequestId) return false;
+    if (goesOnWithNextChapter()) requestNextChapter();
+    else void navigate(currentIndex + 1);
+    return true;
+}
+
 audioEl.addEventListener('ended', () => {
-    // A manual skip during the gap must cancel this obsolete automatic step.
-    const endedRequestId = navigationRequestId;
     // Before the step below, which keeps a pause and so starts nothing.
     reportSentenceEnd();
-    setTimeout(() => {
-        if (endedRequestId !== navigationRequestId) return;
-        if (goesOnWithNextChapter()) requestNextChapter();
-        else void navigate(currentIndex + 1);
-    }, 50);
+    clearTimeout(sentenceGap?.timer);
+    sentenceGap = {
+        requestId: navigationRequestId, timer: setTimeout(endSentenceGap, gapAfterSentence()),
+    };
 });
 
 audioEl.addEventListener('play', () => {
@@ -1643,6 +1669,7 @@ let siteSettings = {};
 
 const PREFERENCE_KEYS = [
     'defaultSpeed', 'defaultVolume', 'autoScroll', 'highlightOnPage', 'theme', 'skipRules',
+    'structurePauses',
 ];
 
 /** Synced values win: local copies exist only where the popup saved settings. */
@@ -1753,6 +1780,7 @@ async function initialize({ retry = false, reading = null } = {}) {
     Object.assign(data, data.pendingSiteSettings);
     siteSettings = data.pendingSiteSettings || {};
     skipRules = normalizeSkipRules(data.skipRules);
+    structurePauses = data.structurePauses;
     // The reader keeps this choice for the other chapters of a document.
     if (!retry && !readerSnapshot && !handedOver) readingSkippedText = false;
 
@@ -2227,11 +2255,16 @@ function showBlockedPlayback() {
 }
 
 function pause() {
+    const wasPaused = isPaused;
+    const waitsForNextChapter = goesOnWithNextChapter();
     isPaused = true;
     audioEl.pause();
     playPauseBtn.textContent = "Play";
     syncPlayPauseLabel();
     clearOriginPageHighlight();
+    // Between two sentences: Play then starts the next one, and not the last one again.
+    if (waitsForNextChapter) clearTimeout(sentenceGap?.timer);
+    else if (!wasPaused) endSentenceGap();
 }
 
 /** Nothing plays any more, but Play can repeat the last sentence. */
@@ -2244,6 +2277,10 @@ function showPlaybackEnd() {
 
 function resume() {
     reachedEnd = false;
+    if (sentenceGap) {
+        isPaused = false;
+        if (endSentenceGap()) return;
+    }
     if (canPassEmptyChapter()) {
         isPaused = false;
         playPauseBtn.textContent = 'Pause';
@@ -2526,6 +2563,9 @@ browser.storage.onChanged.addListener((changes, areaName) => {
         highlightOnPageChangeRevision++;
         window.kokoroHighlightOnPage = changes.highlightOnPage.newValue === true;
         syncOriginPageHighlight();
+    }
+    if (areaName === 'local' && changes.structurePauses) {
+        structurePauses = changes.structurePauses.newValue;
     }
     if (areaName === 'local' && changes.theme) {
         if (changes.theme.newValue === 'dark') {
