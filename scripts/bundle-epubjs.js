@@ -8,7 +8,8 @@ const path = require('path');
 const esbuild = require('esbuild');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = path.join(ROOT, 'node_modules');
+const MODULES_NAME = 'node_modules/';
+const MODULES = path.join(ROOT, MODULES_NAME);
 const SOURCE = path.join(MODULES, 'epubjs', 'src');
 
 /** Files that book.js loads and the reader never uses. Everything that only they load goes with them. */
@@ -34,16 +35,23 @@ function checkContents(inputs, replaced) {
     if (unexpected.length) throw new Error('The epub.js bundle contains ' + unexpected.join(', '));
 }
 
+/** "node_modules/type/function/is.js" as "node_modules/type" */
+function findPackageFolder(file) {
+    const start = file.lastIndexOf(MODULES_NAME) + MODULES_NAME.length;
+    const parts = file.slice(start).split('/');
+    return file.slice(0, start) + parts.slice(0, parts[0].startsWith('@') ? 2 : 1).join('/');
+}
+
 /** The licence of each package in the bundle. path-webpack only names it in its package.json. */
 function collectLicenses(inputs) {
-    const names = new Set(inputs.map(file => file.match(/.*node_modules\/((?:@[^/]+\/)?[^/]+)/)[1]));
-    return [...names].sort().map(name => {
-        const folder = path.join(MODULES, name);
+    const folders = [...new Set(inputs.map(findPackageFolder))].sort((a, b) => a.localeCompare(b, 'en'));
+    return folders.map(name => {
+        const folder = path.join(ROOT, name);
         const { version, license, repository } = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
         const file = fs.readdirSync(folder).find(entry => /^licen[sc]e/i.test(entry));
         const text = file ? fs.readFileSync(path.join(folder, file), 'utf8').trim()
             : `Licence: ${license}\nSource: ${repository?.url || repository}`;
-        const title = `${name} ${version}`;
+        const title = `${name.slice(name.lastIndexOf(MODULES_NAME) + MODULES_NAME.length)} ${version}`;
         return `${title}\n${'='.repeat(title.length)}\n\n${text}\n`;
     }).join('\n\n');
 }
@@ -83,7 +91,7 @@ async function bundleEpubjs() {
         metafile: true,
         write: false,
     });
-    const inputs = Object.keys(metafile.inputs).filter(file => file.startsWith('node_modules/'));
+    const inputs = Object.keys(metafile.inputs).filter(file => file.startsWith(MODULES_NAME));
     checkContents(inputs, replaced);
     return { code: outputFiles[0].text, licenses: collectLicenses(inputs) };
 }
