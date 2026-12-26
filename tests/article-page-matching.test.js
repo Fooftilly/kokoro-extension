@@ -270,6 +270,64 @@ describe('spoken article text is found again on the page', () => {
         expect(spoken.map(s => highlight(s)?.text)).toEqual(spoken.map(s => s.sourceText));
     });
 
+    test('code, tables and figures in a list item are blocks of their own (#404)', async () => {
+        mount(`<ol start="3"><li><p>Install the program with this:</p><pre><code>npm install
+  --save kokoro</code></pre><p>Then wait until it ends.</p></li><li>Open this file:<pre>setup.txt</pre>and <code>save</code> it.</li>
+            <li>These sizes are possible.<table><tr><th>Name</th><th>Size</th></tr><tr><td>Small</td><td>17</td></tr></table></li>
+            <li><h3>Clean up</h3>Remove the old files now.</li>
+            <li value="9"><figure><img src="https://example.com/a.png"><figcaption>A drawing</figcaption></figure>Look at it.
+                <ul><li>Nested item<pre>nested code</pre>with an end.</li></ul></li><li>The end of it.</li></ol>`);
+        const { content, sentences } = await readSentences();
+        const start = content.findIndex(b => b.content.startsWith('Install'));
+        const blocks = content.slice(start, start + 17);
+        expect(blocks.map(b => [b.type, b.content, b.number, b.isContinued])).toEqual([
+            ['list-item', 'Install the program with this:', 3, undefined],
+            ['code', 'npm install\n  --save kokoro', undefined, undefined],
+            ['list-item', 'Then wait until it ends.', undefined, true],
+            ['list-item', 'Open this file:', 4, undefined],
+            ['code', 'setup.txt', undefined, undefined],
+            ['list-item', 'and save it.', undefined, true],
+            ['list-item', 'These sizes are possible.', 5, undefined],
+            ['html', 'Table', undefined, undefined],
+            ['list-item', 'Clean up', 6, undefined],
+            ['list-item', 'Remove the old files now.', undefined, true],
+            ['html', 'Figure', undefined, undefined],
+            ['list-item', 'Look at it.', 9, undefined],
+            ['list-item', 'Nested item', undefined, undefined],
+            ['code', 'nested code', undefined, undefined],
+            ['list-item', 'with an end.', undefined, true],
+            ['list-item', 'The end of it.', 10, undefined],
+            ['text', content.at(-1).content, undefined, undefined],
+        ]);
+        expect(blocks.filter(b => b.type === 'html').map(b => b.html)).toEqual([
+            expect.stringContaining('<td>17</td>'), expect.stringContaining('a.png')]);
+        const items = blocks.filter(b => b.type === 'list-item').map(b => b.content);
+        const spoken = sentences.filter(s => items.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(items);
+    });
+
+    test.each([
+        ['a quotation', 'Alpha one.<blockquote>Bravo two.</blockquote>', ['Alpha one.', 'Bravo two.']],
+        ['details', '<details><summary>Alpha one?</summary>Bravo two.</details>', ['Alpha one?', 'Bravo two.']],
+        ['a definition list', '<dl><dt>Alpha</dt><dd>Bravo two.</dd></dl>', ['Alpha', 'Bravo two.']],
+        ['text after a paragraph', '<p>Alpha one.</p>Bravo <b>two</b>.', ['Alpha one.', 'Bravo two.']],
+    ])('no words are joined in a list item with %s (#404)', async (_name, html, expected) => {
+        mount(`<ul><li>${html}</li></ul>`);
+        const { content, sentences } = await readSentences();
+        expect(content.filter(b => b.type === 'list-item').map(b => b.content)).toEqual(expected);
+        const spoken = sentences.filter(s => expected.includes(s.sourceBlockText));
+        expect(spoken.map(s => highlight(s)?.text)).toEqual(expected);
+    });
+
+    test('images of a list item keep their place (#404)', async () => {
+        const image = name => `<img src="https://example.com/${name}.png">`;
+        mount(`<ul><li><p>Alpha one.</p>${image('a')}<p>Bravo two.</p>${image('b')}<pre>code</pre>${image('c')}</li></ul>`);
+        const { content } = await readSentences();
+        const start = content.findIndex(b => b.content === 'Alpha one.');
+        expect(content.slice(start, start + 4).map(b => [b.type, (b.html || b.src).match(/\w+(?=\.png)/)?.[0]])).toEqual([
+            ['list-item', 'a'], ['list-item', 'b'], ['code', undefined], ['image', 'c']]);
+    });
+
     test('text that Readability removes and controls stay out (#372)', async () => {
         mount(`<dl><dt>Alpha term</dt><dd>Bravo ${words}<button>Copy it</button></dd></dl>
             <div style="display:none">Hidden ${words}</div><nav><a href="/x">Menu</a> of the page</nav>`);
