@@ -128,7 +128,9 @@
     /** Whether the reader of the page can see `element`. */
     function isShown(element) {
         const view = element.ownerDocument.defaultView;
-        if (view.getComputedStyle(element).visibility !== 'visible') return false;
+        // A hidden element can have visible ones in it.
+        const isVisible = node => view.getComputedStyle(node).visibility === 'visible';
+        if (!isVisible(element) && ![...element.querySelectorAll('*')].some(isVisible)) return false;
         if (typeof element.checkVisibility === 'function') {
             // With display: contents, an element has no box, but its text is shown in that of its parent.
             let boxed = element;

@@ -147,6 +147,10 @@ describe('skip rules (#203)', () => {
 
     test('a passage that was selected on its own is always read', () => {
         expect(spoken([text('https://example.com/')])).toHaveLength(1);
+        // Also if it has several parts, such as a list of references on a webpage (#398).
+        const selected = ['References', 'Smith wrote a book.', 'https://example.com/']
+            .map((content, i) => text(content, { type: i ? 'text' : 'h2', isSelected: true }));
+        expect(spoken(selected)).toHaveLength(3);
     });
 
     test('Markdown code is skipped, and code words in a sentence are not', () => {

@@ -531,7 +531,20 @@ function downloadSelection(text, settings, apiUrl, title) {
     });
 }
 
-async function handleTtsAction(tab, actionType, selectionText = "") {
+/** Speech blocks of the text that was selected when the context menu was opened (#398). */
+async function selectedContent(tab, { frameId, selectionText }) {
+    // The content script is only in the page itself, not in its frames.
+    if (frameId || !selectionText) return null;
+    try {
+        const answer = await browser.tabs.sendMessage(
+            tab.id, { action: "GET_SELECTION", text: selectionText }, { frameId: 0 });
+        return answer?.content;
+    } catch {
+        return null; // no content script in this page
+    }
+}
+
+async function handleTtsAction(tab, actionType, selectionText = "", selectionContent = null) {
     let text = "";
     let structuredContent = null;
     const isArticleMode = actionType === "read-article-kokoro" || actionType === "read-article";
@@ -543,6 +556,11 @@ async function handleTtsAction(tab, actionType, selectionText = "") {
         structuredContent = article.content;
     } else {
         text = selectionText;
+        if (selectionText && selectionContent?.length) {
+            structuredContent = selectionContent;
+            // The browser can give the text of several paragraphs as one line.
+            if (selectionContent.length > 1) text = selectionContent.map(block => block.content).join('\n\n');
+        }
     }
 
     if (!text) return;
@@ -659,8 +677,10 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
         if (!result.reported) notify("Kokoro TTS", result.message || result.error);
         return;
     }
-    if (info.menuItemId === "send-to-kokoro" || info.menuItemId === "read-article-kokoro") {
-        await handleTtsAction(tab, info.menuItemId, info.selectionText);
+    if (info.menuItemId === "send-to-kokoro") {
+        await handleTtsAction(tab, info.menuItemId, info.selectionText, await selectedContent(tab, info));
+    } else if (info.menuItemId === "read-article-kokoro") {
+        await handleTtsAction(tab, info.menuItemId);
     }
 });
 
@@ -1068,7 +1088,7 @@ const MESSAGE_HANDLERS = {
         if (!request.text || !sender.tab) return;
         // Without the tabs permission, the tab itself may come without its URL.
         await handleTtsAction({ ...sender.tab, url: sender.tab.url || sender.url },
-            "send-to-kokoro", request.text);
+            "send-to-kokoro", request.text, request.content);
     },
     // Extension pages only: a content script must not open players in other tabs.
     async SHOW_PLAYER_IN_TAB(request, sender) {
