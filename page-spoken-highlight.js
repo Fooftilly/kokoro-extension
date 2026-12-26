@@ -129,7 +129,12 @@
     function isShown(element) {
         const view = element.ownerDocument.defaultView;
         if (view.getComputedStyle(element).visibility !== 'visible') return false;
-        if (typeof element.checkVisibility === 'function') return element.checkVisibility();
+        if (typeof element.checkVisibility === 'function') {
+            // With display: contents, an element has no box, but its text is shown in that of its parent.
+            let boxed = element;
+            while (boxed.parentElement && view.getComputedStyle(boxed).display === 'contents') boxed = boxed.parentElement;
+            return boxed.checkVisibility();
+        }
         for (let node = element; node; node = node.parentElement) {
             if (view.getComputedStyle(node).display === 'none') return false;
         }
