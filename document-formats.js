@@ -300,8 +300,11 @@ function stripHtmlTags(text) {
     });
 }
 
-/** Drop HTML tags and comments outside code spans. The result is still escaped. */
-function stripMarkdownHtml(text) {
+/**
+ * Drop HTML tags and comments outside code spans, where keepEscapes() first
+ * sets backslash escapes aside. The result is still escaped.
+ */
+function stripMarkdownHtml(text, keepEscapes) {
     let result = '';
     let position = 0;
     const unclosed = new Set(); // not searched for again, to keep long text fast
@@ -314,11 +317,11 @@ function stripMarkdownHtml(text) {
             unclosed.add(opening);
             continue;
         }
-        result += stripHtmlTags(text.slice(position, index)) +
+        result += stripHtmlTags(keepEscapes(text.slice(position, index))) +
             (isComment ? ' ' : text.slice(index, end));
         position = end;
     }
-    return result + stripHtmlTags(text.slice(position));
+    return result + stripHtmlTags(keepEscapes(text.slice(position)));
 }
 
 /** A code span ends only at a run of equally many backticks. */
@@ -329,12 +332,23 @@ function closingEnd(text, opening, from) {
     return -1;
 }
 
+/** In Markdown, "\*", "\_" or "\<" is the character itself and never markup. */
+const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/g;
+const PRIVATE_USE = /[\uE000-\uF8FF]/;
+
 function cleanMarkdownInline(text) {
-    return stripMarkdownHtml(text)
+    // Each escaped character waits in a private-use character of its own while
+    // the markup is taken out, unless the text already has such characters.
+    const escapes = [];
+    const canKeep = !PRIVATE_USE.test(text);
+    const keepEscapes = (part) => (!canKeep ? part : part.replace(ESCAPED_PUNCTUATION, (match, char) =>
+        (escapes.length > 0x18FF ? match : String.fromCharCode(0xE000 + escapes.push(char) - 1))));
+    return stripMarkdownHtml(text, keepEscapes)
         .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
         .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
         .replace(/(\*\*|__|~~|`)/g, '')
-        .replace(/(?<!\w)[*_](?=\w)|(?<=\w)[*_](?!\w)/g, '');
+        .replace(/(?<!\w)[*_](?=\w)|(?<=\w)[*_](?!\w)/g, '')
+        .replace(/[\uE000-\uF8FF]/g, (char) => escapes[char.charCodeAt(0) - 0xE000] ?? char);
 }
 
 function htmlBlocks(text) {
