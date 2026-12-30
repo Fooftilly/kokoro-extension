@@ -200,6 +200,23 @@ describe('text and markup conversion is inert and speech-safe', () => {
         ]);
     });
 
+    test('Markdown backslash escapes stand for the characters themselves', () => {
+        expect(read('markdown', [
+            '\\# Not a heading', '',
+            'A snake\\_case name, 2 \\* 3 and \\*no emphasis\\*.', '',
+            '1\\. Not a list, \\[no link\\](x), \\<br> and a \\\\ backslash.', '',
+            'Code keeps them: `\\*` and `\\[x\\]`.',
+        ].join('\n'))).toEqual([
+            ['text', '# Not a heading'],
+            ['text', 'A snake_case name, 2 * 3 and *no emphasis*.'],
+            ['text', '1. Not a list, [no link](x), <br> and a \\ backslash.'],
+            ['text', 'Code keeps them: \\* and \\[x\\].'],
+        ]);
+        expect(parseTextDocument('markdown', 'Use \\<br> here.')[0].html).toBe('Use &lt;br&gt; here.');
+        // Private-use characters of the file itself are left as they are.
+        expect(read('markdown', 'An icon \uE001 and \\# here.')).toEqual([['text', 'An icon \uE001 and \\# here.']]);
+    });
+
     test('an unclosed comment in Markdown hides nothing', () => {
         expect(read('markdown', '<!-- open <b>word</b>')).toEqual([['text', '<!-- open word']]);
         expect(parseTextDocument('markdown', '<!-- open')[0].html).toBe('&lt;!-- open');
