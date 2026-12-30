@@ -344,9 +344,10 @@ function htmlBlocks(text) {
     const template = document.createElement('template');
     template.innerHTML = text;
     const results = [];
+    // A template has no head, so its title and meta are among the other elements.
     const ignored = new Set([
         'script', 'style', 'noscript', 'template', 'svg', 'iframe',
-        'object', 'embed', 'head', 'canvas', 'link', 'meta',
+        'object', 'embed', 'head', 'canvas', 'link', 'meta', 'title',
     ]);
     const meaningful = new Set(['p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
     const inlineMedia = new Set(['img', 'picture', 'source', 'video']);

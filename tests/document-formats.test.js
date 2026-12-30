@@ -295,6 +295,13 @@ describe('text and markup conversion is inert and speech-safe', () => {
         ]);
     });
 
+    test('the title of an HTML document is not read as its first paragraph', () => {
+        expect(read('html', '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Saved page</title>' +
+            '</head><body><h1>Chapter One</h1><p>Text.</p></body></html>')).toEqual([
+            ['h1', 'Chapter One'], ['text', 'Text.'],
+        ]);
+    });
+
     test('line breaks and nested paragraphs keep word boundaries', () => {
         const blocks = parseTextDocument('html',
             '<p>First line<br>Second line</p>' +
